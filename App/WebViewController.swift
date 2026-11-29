@@ -187,6 +187,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         if bootHeldForResume, !wentBackground {
             // 只被控制中心/通知栏/来电横幅打断，压根没进后台：立刻撤盖，不留一闪而过的 Wisdom
             bootHeldForResume = false
+            webView?.isHidden = false
             boot?.dropInstant()
             boot = nil
         }
@@ -352,6 +353,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         pushSafeArea()
         pushPendingAlarm()
         autoRetry = 0
+        webView?.isHidden = false      // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
         boot?.finish()
         boot = nil
         // 健康权限不在启动时问：没带 HealthKit 能力的签名会让 requestAuthorization 直接失败，
@@ -911,6 +913,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         if boot == nil { addBoot() }
         guard let b = boot else { return }
         b.hold()
+        // 双保险：内容本身先藏起来。这样即使系统拍照的时机比我们想的更早
+        // （或快照来自上一轮的后台画面），快照里也只有这一层，不可能出现持仓页。
+        webView?.isHidden = true
         if flush {
             // 只加视图不 commit，系统拍照时这一层还在图层树外，快照依旧是网页内容。
             view.bringSubviewToFront(b)
@@ -931,6 +936,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         wv.evaluateJavaScript("1", completionHandler: { [weak self] _, err in
             guard let self else { return }
             guard err == nil, !self.errorShown else { return }
+            self.webView?.isHidden = false
             self.boot?.finishFast()
             self.boot = nil
         })
