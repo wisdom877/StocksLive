@@ -145,7 +145,7 @@ final class CarPlayReceiver {
                         let liveA = self.sessions[a]?.media?.hasEventChannel == true
                         let liveB = self.sessions[b]?.media?.hasEventChannel == true
                         if liveA != liveB { return !liveA }
-                        return (self.sessions[a]?.createdAt ?? .distantPast) < (self.sessions[b]?.createdAt ?? .distantPast)
+                        return (self.sessions[a]?.createdAt ?? DispatchTime(uptimeNanoseconds: 0)) < (self.sessions[b]?.createdAt ?? DispatchTime(uptimeNanoseconds: 0))
                     }).first
                     if let victim {
                         self.log("控制连接已达上限，踢掉一条旧连接以接纳重连")

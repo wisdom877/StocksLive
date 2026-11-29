@@ -5,7 +5,7 @@
 
 ## [0.0.7-b6] 2026-11-29
 
-签发：02 按总裁 16:05 会话令“梳理后发新包”定号 b6。收 b5 后 29 笔已并 main 的 CarPlay 重连/接收端/网页同步改动（caa31aa..84b6d1a，11 文件 +832/−131），构建号 78；并修 `CarPlayReceiver.swift:144` 的 `sorted` 编译错误（显式 `sorted(by:)` 与 UUID 参数类型）。
+签发：02 按总裁 16:05 会话令“梳理后发新包”定号 b6。收 b5 后 29 笔已并 main 的 CarPlay 重连/接收端/网页同步改动（caa31aa..84b6d1a，11 文件 +832/−131），构建号 79；并修 `CarPlayReceiver.swift:144` 的 `sorted` 编译错误（显式 `sorted(by:)` 与 UUID 参数类型）。
 
 ### Changed
 
