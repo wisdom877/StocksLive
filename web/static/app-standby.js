@@ -279,88 +279,6 @@ document.addEventListener("focusout", () => {
   }, 280);
 }, true);
 
-function sbCarPlaySheet(show, ssid, note, wifi) {
-  const sheet = $("#sb-cp-sheet");
-  if (!sheet) return;
-  const box = $("#sb");
-  if (box) box.classList.toggle("sb-cp-sheet-open", !!show);
-  if (!show) {
-    sheet.classList.remove("on");
-    sheet.classList.add("hidden");
-    try { document.activeElement && document.activeElement.blur(); } catch (e) {}
-    return;
-  }
-  sheet.classList.remove("hidden");
-  requestAnimationFrame(() => sheet.classList.add("on"));
-  const has = wifi !== false;
-  const si = $("#sb-cp-ssid"), pw = $("#sb-cp-pwd");
-  const form = $("#sb-cp-form"), nowifi = $("#sb-cp-nowifi");
-  const h1 = $("#sb-cp-h1"), p = $("#sb-cp-p");
-  const peer = $("#sb-cp-peer");
-  if (peer) peer.classList.toggle("hidden", sbCpHd());
-  if (form) form.classList.toggle("hidden", !has);
-  if (nowifi) nowifi.classList.toggle("hidden", has);
-  const body = sheet.querySelector(".sb-cp-body");
-  if (body) body.classList.toggle("sb-cp-empty", !has);
-  if (h1) h1.textContent = sbCpHd() ? "接收 iPhone 的 CarPlay" : "连接 iPad 的 CarPlay";
-  if (p) p.textContent = sbCpHd()
-    ? "iPhone 和 iPad 在同一个 Wi-Fi 下；iPhone 负责真实 CarPlay 会话，这台 iPad 只负责显示、声音和触控。"
-    : "iPhone 和 iPad 在同一个 Wi-Fi 下；输入 iPad 屏幕底部显示的地址即可。Wi-Fi 可以没有互联网。";
-  if (si) si.value = ssid || "";
-  if (pw) pw.value = "";
-  const host = $("#sb-cp-host"), port = $("#sb-cp-port");
-  const saved = sbCpPeer();
-  if (host) host.value = saved.host;
-  if (port) port.value = String(saved.port);
-  if (!has) return;
-  setTimeout(() => {
-    try { (ssid ? pw : (host && !host.value ? host : si))?.focus(); } catch (e) {}
-  }, 360);
-}
-
-function sbCarPlaySubmit() {
-  const si = $("#sb-cp-ssid"), pw = $("#sb-cp-pwd");
-  const ssid = ((si && si.value) || "").trim();
-  if (!ssid) {
-    if (si) {
-      si.classList.add("bad");
-      setTimeout(() => si.classList.remove("bad"), 1200);
-      try { si.focus(); } catch (e) {}
-    }
-    return;
-  }
-  let host = "", port = 7000;
-  const local = !sbCpHd() && sbCpLocalOn();
-  if (!sbCpHd() && !local) {
-    const hi = $("#sb-cp-host"), pi = $("#sb-cp-port");
-    host = ((hi && hi.value) || "").trim();
-    port = Number((pi && pi.value) || 7000);
-    if (!host) {
-      if (hi) {
-        hi.classList.add("bad");
-        setTimeout(() => hi.classList.remove("bad"), 1200);
-        try { hi.focus(); } catch (e) {}
-      }
-      return;
-    }
-    if (!(port >= 1 && port <= 65535)) port = 7000;
-    sbCpPeerSave(host, port);
-  }
-  sbCarPlaySheet(false);
-  if (sbCpHd()) {
-    sbCarPlayMsg(Object.assign({ cmd: "startReceiver" }, sbCpConfig()));
-  } else if (local) {
-    sbCarPlayMsg(Object.assign({ cmd: "startLocal" },
-      sbCpConfig(), { ssid: ssid, password: (pw && pw.value) || "" }));
-  } else {
-    sbCarPlayMsg(Object.assign({ cmd: "startRemote", target: host, port: port, targetName: "iPad" },
-      sbCpConfig(), { ssid: ssid, password: (pw && pw.value) || "" }));
-  }
-  sbCpWantSet(true);
-  sbCarPlaySet("starting", "");
-  sbCarPlayHintPaint();
-}
-
 function sbCpWant() {
   try { return localStorage.getItem("sbCpWant") === "1"; } catch (e) { return false; }
 }
@@ -622,7 +540,6 @@ function sbCarPlaySet(state, message) {
     else if (state === "credentials") text = "需要先连接 Wi-Fi";
     hint.textContent = text;
   }
-  if (state !== "credentials") sbCarPlaySheet(false);
   if (state === "failed" && prev !== "failed") sbCarPlayFailHaptic();
   sbPaintBackMode();
   // 画面接通后原生可能还会补发 ready / geometry，晚一点再压一次，避免 chrome 被后续回调抹掉。
@@ -692,7 +609,9 @@ window.wkCarPlayState = function (payload) {
   const p = typeof payload === "string" ? { state: payload, msg: "" } : (payload || {});
   const st = String(p.state || "idle");
   if (st === "credentials") {
-    sbCarPlaySheet(true, String(p.ssid || ""), String(p.msg || ""), p.wifi !== false);
+    // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址统一在「CarPlay 设置 → 连接信息」里维护。
+    toast(String(p.msg || "先在设置里填好 Wi‑Fi 与 iPad 地址"));
+    sbCarPlaySet("failed", "未配置 Wi‑Fi");
     return;
   }
   if (st === "link") { sbCpLinkShow(p); return; }
@@ -729,11 +648,14 @@ function sbCarPlayStartNow() {
   sbCpAudioYield(false);
   const peer = sbCpPeer();
   if (!peer.host) {
-    sbCarPlaySheet(true, "", "先填写 iPad 屏幕底部显示的地址", true);
-    sbCarPlayHintPaint();
+    // 不弹层：连接信息只有一个入口，就是设置页那张「连接信息」卡。
+    toast("先在设置里填 iPad 地址：iPad 屏幕底部能看到");
+    sbSetOpen();
     return;
   }
-  if (!sbCarPlayMsg(Object.assign({ cmd: "startRemote", target: peer.host, port: peer.port, targetName: "iPad" }, c))) {
+  let ssid = "";
+  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
+  if (!sbCarPlayMsg(Object.assign({ cmd: "startRemote", target: peer.host, port: peer.port, targetName: "iPad", ssid: ssid }, c))) {
     sbCpWantSet(false);
     sbCarPlaySet("failed", "当前壳版本不支持 CarPlay 远程主机"); return;
   }
@@ -774,7 +696,7 @@ function sbCarPlayHintPaint() {
 
 function sbCarPlayForget() {
   sbCarPlayMsg({ cmd: "forget" });
-  sbCarPlaySheet(true, "", "输入要连接的 Wi-Fi", true);
+  toast("已清除 CarPlay 配对，需要时在设置里重新填");
 }
 
 function sbCarPlayPage(idx) {
@@ -802,7 +724,6 @@ function sbCarPlayPage(idx) {
     // 划到别的页面只收起原生画面，不断连接：车机那边继续送流，回来就是活的。
     // 拖动时原生画面已经在滑出去了，等它滑完再收，不要提前隐藏。
     if (sbCpVideo() && !s.cpSettling) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
-    sbCarPlaySheet(false);
     sbDimArm();
   }
   sbPaintBackMode();
@@ -1183,56 +1104,6 @@ function sbBuild() {
       </div>
     </div>
 
-    <div class="sb-cp-sheet hidden" id="sb-cp-sheet">
-      <div class="sheet-body">
-        <div class="sheet-head">
-          <b>CarPlay</b>
-          <button type="button" class="icon-btn" id="sb-cp-x" aria-label="关闭">✕</button>
-        </div>
-        <div class="sb-cp-body">
-          <div class="sb-cp-lead">
-            <div class="sb-cp-eyebrow"><i></i>WI-FI</div>
-            <div class="sb-cp-h1" id="sb-cp-h1">连接 CarPlay</div>
-            <div class="sb-cp-p" id="sb-cp-p">CarPlay 走本机局域网，需要先连一个 Wi-Fi。Wi-Fi 可以没有互联网，手机数据照样走蜂窝。</div>
-            <div class="sb-cp-foot">无需互联网 <i>·</i> 密码只存本机 <i>·</i> 可随时停止</div>
-          </div>
-          <div class="sb-cp-side">
-            <div id="sb-cp-form">
-              <div class="sb-cp-peer" id="sb-cp-peer">
-                <div class="sb-cp-field">
-                  <span>iPad</span>
-                  <input id="sb-cp-host" type="text" placeholder="192.168.1.10" inputmode="decimal" autocapitalize="none" autocorrect="off" spellcheck="false">
-                </div>
-                <div class="sb-cp-field">
-                  <span>端口</span>
-                  <input id="sb-cp-port" type="text" placeholder="7000" inputmode="numeric" autocapitalize="none" autocorrect="off" spellcheck="false">
-                </div>
-              </div>
-              <div class="sb-cp-field">
-                <span>Wi-Fi</span>
-                <input id="sb-cp-ssid" type="text" placeholder="网络名称" autocapitalize="none" autocorrect="off" spellcheck="false">
-              </div>
-              <div class="sb-cp-field">
-                <span>密码</span>
-                <input id="sb-cp-pwd" type="password" placeholder="开放网络留空" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
-              </div>
-              <div class="sb-cp-actions">
-                <button type="button" class="sb-cp-cancel" id="sb-cp-cancel">取消</button>
-                <button type="button" class="sb-cp-ok" id="sb-cp-ok">开始</button>
-              </div>
-            </div>
-            <div id="sb-cp-nowifi" class="hidden">
-              <div class="sb-cp-nowifi-s">去「设置」连接一个 Wi-Fi，再回来重试。</div>
-              <div class="sb-cp-nowifi-actions">
-                <button type="button" class="sb-cp-ok" id="sb-cp-wifi-set">打开 Wi-Fi 设置</button>
-                <button type="button" class="sb-cp-retry" id="sb-cp-retry">重试</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div class="sb-set hidden" id="sb-set">
       <div class="sheet-body">
         <div class="sheet-head">
@@ -1452,19 +1323,6 @@ function sbBuild() {
   if (cpGo) cpGo.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlayStart(); });
   const cpReset = $("#sb-cp-reset");
   if (cpReset) cpReset.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlayForget(); });
-  const cpSheet = $("#sb-cp-sheet");
-  if (cpSheet) cpSheet.addEventListener("pointerdown", (e) => e.stopPropagation(), true);
-  const cpOk = $("#sb-cp-ok"), cpCancel = $("#sb-cp-cancel"), cpX = $("#sb-cp-x");
-  if (cpOk) cpOk.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlaySubmit(); });
-  [cpCancel, cpX].forEach((b) => b && b.addEventListener("click", (e) => {
-    e.stopPropagation(); sbCarPlaySheet(false); sbCarPlayMsg({ cmd: "stop" }); sbCarPlaySet("idle", "");
-  }));
-  const cpWiFi = $("#sb-cp-wifi-set");
-  if (cpWiFi) cpWiFi.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlayMsg({ cmd: "wifiSettings" }); });
-  const cpRetry = $("#sb-cp-retry");
-  if (cpRetry) cpRetry.addEventListener("click", (e) => {
-    e.stopPropagation(); sbCarPlaySheet(false); sbCarPlayStart();
-  });
   const pin = $("#sb-pin");
   if (pin) pin.addEventListener("click", (e) => { e.stopPropagation(); sbPin(); });
 
@@ -2288,7 +2146,7 @@ function sbCpConfig() {
 }
 /* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
 function sbCpHd() { return !!window.wkHD; }
-function sbCpLocalOn() { return sbPref("cpLocal") === "1"; }
+function sbCpLocalOn() { return sbPref("cpLocal") !== "0"; }  /* 默认本机显示；要投 iPad 才去设置里切 */
 function sbCpPeer() {
   let host = "";
   try { host = String(localStorage.getItem("cpHost") || "").trim(); } catch (e) {}
@@ -2563,9 +2421,8 @@ function sbDragTheta() {
 
 function sbDragStart(e) {
   const s = sbState();
-  const sheet = $("#sb-cp-sheet");
   const set = $("#sb-set");
-  if (!s.on || sbLocked() || (sheet && !sheet.classList.contains("hidden")) ||
+  if (!s.on || sbLocked() ||
       (set && !set.classList.contains("hidden")) || e.touches.length !== 1) return;
   const track = $("#sb-track");
   if (!track) return;
@@ -2749,7 +2606,7 @@ function sbTap(e) {
   if (!s.on) return;
   if (e && e.target && e.target.closest && e.target.closest("button")) return;
   // 可跳转的数据块自己处理点击，别顺手把圆点/翻转隐掉
-  if (e && e.target && e.target.closest && (e.target.closest("#sb-peek") || e.target.closest("#sb-due") || e.target.closest("#sb-cp-sheet") || e.target.closest("#sb-set"))) return;
+  if (e && e.target && e.target.closest && (e.target.closest("#sb-peek") || e.target.closest("#sb-due") || e.target.closest("#sb-set"))) return;
   sbIdleReset();
 }
 

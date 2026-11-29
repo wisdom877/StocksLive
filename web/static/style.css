@@ -4594,84 +4594,7 @@ html[data-theme="light"] #sb .sb-hello-t{
   color:var(--sb-3);font-size:calc(var(--sb-u) * 10px);letter-spacing:.03em;box-shadow:var(--sb-pill-sh)}
 #sb .sb-cp-tip b{width:1px;height:calc(var(--sb-u) * 9px);background:var(--sb-rim)}
 
-/* 整屏凭据层：与 #sb-due 同一套 sheet 骨架 */
-#sb .sb-cp-sheet{position:absolute;inset:0;z-index:21;display:flex;
-  opacity:0;transform:translateY(calc(var(--sb-u) * 22px));
-  transition:opacity .2s ease,transform .2s ease}
-#sb .sb-cp-sheet.hidden{display:none}
-#sb .sb-cp-sheet.on{opacity:1;transform:none}
-#sb .sb-cp-sheet .sheet-body{position:relative;flex:1 1 auto;width:100%;max-width:none;max-height:none;
-  border-radius:0;display:block;overflow:hidden;background:var(--sb-bg);padding:0}
-#sb .sb-cp-sheet .sheet-head{position:absolute;z-index:3;margin:0;padding:0;min-height:38px;
-  left:max(24px, calc(env(safe-area-inset-left) + 22px));
-  right:max(24px, calc(env(safe-area-inset-right) + 22px));
-  top:max(12px, calc(env(safe-area-inset-top) + 10px));background:none}
-#sb .sb-cp-body{position:absolute;inset:0;display:flex;align-items:stretch;gap:min(72px, 7vw);
-  overflow-y:auto;-webkit-overflow-scrolling:touch;
-  padding:calc(max(12px, calc(env(safe-area-inset-top) + 10px)) + 54px)
-          max(28px, calc(env(safe-area-inset-right) + 24px))
-          max(22px, calc(env(safe-area-inset-bottom) + 18px))
-          max(28px, calc(env(safe-area-inset-left) + 24px))}
-#sb .sb-cp-lead{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center}
-/* 键盘弹出：左侧说明先让位，表单单列贴顶，底部留出键盘高度让它自己滚，
-   输入行永远在键盘上面。舞台尺寸由 JS 冻结，这里只管排版。 */
-#sb.sb-kb .sb-cp-lead{display:none}
-#sb.sb-kb .sb-cp-body{align-items:flex-start;gap:0;padding-bottom:calc(env(safe-area-inset-bottom) + 46vh)}
-#sb.sb-kb .sb-cp-side{width:100%;max-width:none}
-#sb .sb-cp-eyebrow{display:inline-flex;align-items:center;gap:calc(var(--sb-u) * 7px);align-self:flex-start;
-  height:calc(var(--sb-u) * 26px);padding:0 calc(var(--sb-u) * 12px);border-radius:999px;
-  border:.5px solid var(--line);background:rgba(127,127,127,.10);color:var(--sub);
-  font-size:calc(var(--sb-u) * 10px);letter-spacing:.18em}
-#sb .sb-cp-eyebrow i{width:calc(var(--sb-u) * 6px);height:calc(var(--sb-u) * 6px);border-radius:50%;background:#ff9f0a}
-#sb .sb-cp-h1{margin-top:calc(var(--sb-u) * 14px);font-size:calc(var(--sb-u) * 32px);font-weight:500;
-  color:var(--text);letter-spacing:-.022em;line-height:1.18}
-#sb .sb-cp-p{margin-top:calc(var(--sb-u) * 10px);max-width:calc(var(--sb-u) * 380px);
-  font-size:calc(var(--sb-u) * 12.5px);line-height:1.65;color:var(--sub)}
-#sb .sb-cp-foot{display:flex;align-items:center;flex-wrap:wrap;margin-top:calc(var(--sb-u) * 16px);
-  font-size:calc(var(--sb-u) * 10.5px);line-height:1.5;color:var(--hint);letter-spacing:.01em}
-#sb .sb-cp-foot i{margin:0 calc(var(--sb-u) * 8px);font-style:normal;opacity:.55}
-#sb .sb-cp-side{flex:0 0 min(360px, 38%);min-width:0;display:flex;flex-direction:column;justify-content:center;
-  border-left:1px solid rgba(127,127,127,.12);padding-left:min(48px,5vw)}
-#sb .sb-cp-field{display:flex;align-items:center;gap:calc(var(--sb-u) * 10px);
-  height:calc(var(--sb-u) * 48px);margin-bottom:calc(var(--sb-u) * 10px);
-  padding:0 calc(var(--sb-u) * 15px);border-radius:calc(var(--sb-u) * 16px);
-  background:rgba(127,127,127,.10);border:.5px solid var(--line);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.34),0 7px 18px rgba(0,0,0,.05)}
-#sb .sb-cp-field.bad{box-shadow:0 0 0 1.5px rgba(255,69,58,.55)}
-#sb .sb-cp-field span{flex:0 0 calc(var(--sb-u) * 42px);font-size:calc(var(--sb-u) * 10.5px);
-  color:var(--hint);letter-spacing:.08em}
-#sb .sb-cp-field input{flex:1 1 auto;min-width:0;height:100%;border:0;outline:0;background:transparent;
-  color:var(--text);font-size:calc(var(--sb-u) * 15px);font-family:inherit;letter-spacing:-.01em;
-  -webkit-appearance:none;appearance:none}
-#sb .sb-cp-field input::placeholder{color:var(--hint)}
-#sb .sb-cp-peer{display:block;padding-bottom:calc(var(--sb-u) * 2px)}
-#sb .sb-cp-peer .sb-cp-field{margin-bottom:calc(var(--sb-u) * 8px)}
-#sb .sb-cp-peer .sb-cp-field input{font-size:calc(var(--sb-u) * 12px);letter-spacing:.02em}
-html.wk-hd #sb .sb-cp-peer{display:none}
-#sb .sb-cp-actions{display:flex;align-items:center;gap:calc(var(--sb-u) * 10px);margin-top:calc(var(--sb-u) * 16px)}
-#sb .sb-cp-cancel,#sb .sb-cp-ok{white-space:nowrap}
-#sb .sb-cp-cancel{flex:0 0 auto;height:calc(var(--sb-u) * 48px);padding:0 calc(var(--sb-u) * 20px);
-  border:.5px solid var(--line);border-radius:999px;background:rgba(127,127,127,.10);color:var(--sub);
-  font-size:calc(var(--sb-u) * 13px);box-shadow:inset 0 1px 0 rgba(255,255,255,.3)}
-#sb .sb-cp-ok{flex:1 1 auto;height:calc(var(--sb-u) * 48px);padding:0 calc(var(--sb-u) * 22px);
-  border:0;border-radius:999px;background:var(--sb-inv-bg);color:var(--sb-inv-fg);
-  font-size:calc(var(--sb-u) * 14px);font-weight:500;box-shadow:0 10px 26px rgba(0,0,0,.16)}
-#sb .sb-cp-cancel:active,#sb .sb-cp-ok:active{opacity:.6}
-#sb .sb-cp-nowifi-s{margin:0 0 calc(var(--sb-u) * 16px);max-width:calc(var(--sb-u) * 300px);
-  font-size:calc(var(--sb-u) * 12.5px);line-height:1.65;color:var(--sub)}
-#sb .sb-cp-nowifi-actions{display:flex;align-items:center;gap:calc(var(--sb-u) * 10px);margin-top:0}
-#sb .sb-cp-nowifi-actions .sb-cp-ok{flex:1 1 auto;width:auto;margin:0;
-  border:.5px solid var(--sb-rim);background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  color:var(--text);box-shadow:var(--sb-pill-sh)}
-#sb .sb-cp-nowifi-actions .sb-cp-retry{flex:0 0 min(96px,30%);width:auto;height:calc(var(--sb-u) * 48px);
-  margin:0;padding:0 calc(var(--sb-u) * 12px);border:.5px solid var(--sb-rim);border-radius:999px;
-  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  color:var(--sub);font-size:calc(var(--sb-u) * 13px);font-weight:500;box-shadow:var(--sb-pill-sh);
-  -webkit-appearance:none;appearance:none}
-#sb .sb-cp-nowifi-actions .sb-cp-retry:active{opacity:.55}
-#sb .sb-cp-body.sb-cp-empty{justify-content:center;align-items:center;gap:min(80px,7vw)}
-#sb .sb-cp-body.sb-cp-empty .sb-cp-lead{flex:0 1 min(520px,44vw)}
-#sb .sb-cp-body.sb-cp-empty .sb-cp-side{flex:0 0 min(340px,32vw);border-left:0;padding-left:0}
+
 
 /* 固定：锁当前页 + 禁翻页 + 禁长按退出；再点一下解锁 */
 #sb .sb-pin.on{color:var(--sb-amber)}
@@ -4707,7 +4630,6 @@ html.wk-hd #sb .sb-cp-peer{display:none}
 #sb.sb-land.sb-flip .sb-set-btn{transform:rotate(180deg)}
 #sb.sb-land.sb-flip .sb-set-btn:active{transform:rotate(180deg) scale(.96)}
 #sb.sb-incog .sb-set-btn{opacity:0;pointer-events:none}
-#sb.sb-cp-sheet-open .sb-set-btn{opacity:0 !important;visibility:hidden !important;pointer-events:none !important}
 /* 翻转只转文字，不挪按钮：绕自身中心转 180°，外框位置不变 */
 #sb.sb-land.sb-flip .sb-flip,#sb.sb-land.sb-flip .sb-pin{transform:rotate(180deg)}
 #sb.sb-land.sb-flip .sb-flip:active,#sb.sb-land.sb-flip .sb-pin:active{transform:rotate(180deg) scale(.96)}
@@ -4737,10 +4659,6 @@ html[data-theme="light"] #sb{--sb-1:#000;--sb-2:rgba(0,0,0,.88);--sb-3:rgba(0,0,
 /* 车机页连接期间固定按钮无事可做（该页本来就不参与轮播）：整条收起，
    不再用「已固定」的文案假装锁住。用户之前手动固定过的例外仍显示，留作解除入口。 */
 #sb.sb-cp-nopin .sb-pin{display:none !important}
-#sb.sb-cp-sheet-open .sb-top,
-#sb.sb-cp-sheet-open .sb-back,
-#sb.sb-cp-sheet-open .sb-pin,
-#sb.sb-cp-sheet-open .sb-flip{opacity:0 !important;visibility:hidden !important;pointer-events:none !important}
 
 /* Dancing Script (SIL Open Font License 1.1)，内嵌以消除首次启动的字形跳动 */
 @font-face{font-family:"SB Script";font-style:normal;font-weight:400 700;font-display:block;
