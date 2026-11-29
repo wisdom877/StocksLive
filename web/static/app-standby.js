@@ -2731,6 +2731,7 @@ function sbGo(i, silent, auto) {
 /* 落页：s.page / 圆点 / 各页懒加载只在这里改，避免三处各写一遍各自漂移 */
 function sbPageSet(idx) {
   const s = sbState();
+  const prevPage = s.page;
   s.page = idx;
   try { localStorage.setItem("sbPage", String(idx)); } catch (e) {}
   if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
@@ -2742,6 +2743,12 @@ function sbPageSet(idx) {
   sbCarPlayPage(idx);
   sbPaintPin();
   try { sbSoloSync(); } catch (e) {}
+  // 车机页是唯一「不降亮、不进静帧」的页（画面归原生）。进出这一页要把闲置定时补挂回来，
+  // 否则从车机页轮播/断开回到别的页后，屏幕会一直亮着、也不再有横杠，直到下一次触摸。
+  try {
+    if (idx === 6) { sbStillOff(); sbDimOff(); }
+    else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
+  } catch (e) {}
 }
 
 function sbScroll() {
@@ -3324,8 +3331,8 @@ function sbCpAlarmCover() {
    stage 是原生视图，挂在 WebView 之上，网页里的 sheet / 提醒卡 / 到点面板都会被它挡住、点不到。
    原来的握手协议只覆盖了两处（设置页的 overlay、铃声的 alarm），其余弹层全裸奔：
    专注到点弹「10 分钟后再提醒 / 知道了」、任务到期卡、编辑/预览 sheet、持仓与音乐面板……
-   这里补一层统一兜底：屏上只要存在阻塞弹层，就先让原生画面收起（covered:1 同时会收心率条与关闭键），
-   全部收起后再按当前是否仍在车机页决定要不要放回去（covered:0）。幂等，只在状态变化时发。 */
+   这里补一层统一兜底：屏上只要存在阻塞弹层，就发 sheet open:1 让壳收画面与心率条（壳记 sheetCover），
+   全部收起后发 sheet open:0；壳只按 covered / alarm / 有没有画面三件事还原，不猜网页在哪个页面。幂等，只在状态变化时发。 */
 var sbCpCoverSent = null;
 function sbCpSessionLive() {
   // 会话在不在：HD 退出待机也不拆会话，原生画面会留在主界面上，所以不能拿「在车机页」当条件。
