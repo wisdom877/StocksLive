@@ -1,0 +1,116 @@
+# 变更记录
+
+格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
+本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
+
+## [0.0.7] 2026-11-29
+
+签发：总裁 2026-11-29 09:20 授权发 0.0.7 双端包，**已签发**（D12 结案；0.0.6 停发，b14 降过程包）。四项全在 `App/CarPlay/CarPlayCoordinator.swift`，解决 iPhone 进后台后两端看门狗互拆造成的频繁断连（2026-11-29 00:39–00:49 日志实录：4 轮重建、每轮活不过 11 秒、周期 60–90 秒）。
+
+### Changed
+
+- 后台不当判官：`scheduleRemoteLostRecovery()` 加 `!isBackground` 早退——后台收不到 UDP 心跳是 iOS 冻结接收的正常现象，不再据此拆会话；`didEnterForeground` 里对 `lost` 重新判一次。
+- 拆之前分级：`checkVideoHealth()` 控制连接还在时先 `requestKeyFrame` 并把阈值从 8 秒拉到 30 秒；控制连接也断了才按 8 秒拆。
+- 重建冷却：iPhone 端 60 秒内最多重建 1 次（`lastRemoteLostAt`），防两端对拆。
+- 停接收端保活：`syncCarPlayKeepAlive()` 不再覆盖 `.receiver`，iPad 侧不再挂 `.playback` 静音循环抢 `.playAndRecord`，消掉每轮 3 条 `OSStatus -50`（台账问问题表第 28 行 A 方案）。
+
+### Not included
+
+- 出包：按总裁指示留最后一步，交 02；`project.yml` 实读 `0.0.5`/`b5`（非 0.0.6/b6，01:56 已勘正），出包时按裁定号对齐。
+- 前端改动不在本段：`app-standby.js` 线上在 00:39 已到 `e64e32fa`（非 `e1368e0f`），01:56 后又被本席改到 `607f1b7b5b`（连接卡单按钮），属另行部署、不占版本号。
+
+## [0.0.6] 2026-11-28
+
+签发：项目负责人（01 第 134 行，20:51）。本版六项：① 界面体验席的 HD 背板与缓存键（`style-hd.css` 去背板、`index.html` 缓存键改内容摘要，均已于 20:01/20:12 在 0.0.5 号下上线，本版补号）；② CarPlay 席二轮提速前端 `app-standby.js`（`0db89ac1`，节拍 15→4 秒、等待态 15 秒兜底、退避 3–10/20/60 秒、握手 22→15 秒）；③ CarPlay 席 Swift 二轮提速（`RemoteStatus.swift` lost 12→5 秒、`CarPlayCoordinator.swift` 看门狗/宽限/探针/recover）与 19:55 的 7 项日志字段清单；④ `tools/deploy2.py` static 部署时按 md5 前 10 位自动改写 `index.html` 三处 `css?v=`（默认 dry-run、只改 `?v=` 值、改后回读、副本先演练）；⑤ `project.yml` 三 target 对齐 0.0.6 / b6；⑥ CarPlay 席 20:50 后台自检自连 5 处（`didEnterBackground`、`syncCarPlayKeepAlive`、`onVideo`、`checkVideoHealth`、`didEnterForeground`）。
+
+### Changed
+
+- `static/app-standby.js`：二轮提速前端上线（md5 `0db89ac1`）。
+- `static/index.html`：三处 `css?v=` 改为内容 md5 前 10 位（`style.css?v=472f323721`、`glass.css?v=8251065301`、`style-hd.css?v=708645e7a3`），以后由 `deploy2.py` 自动维护。
+- `tools/deploy2.py`：新增 `css?v=` 自动改写与回读校验、`--apply` 开关、副本演练。
+
+### Not included
+
+- 音频 `OSStatus -50` 修复与 iPad 后台保活音频共存评估：等动效与待机席结论，若判抢断则 ⑥ 单独剔除。
+- 壳侧待机亮度 28%→12%：随 0.0.6 壳一起编入，但属 0.0.4 批次遗留，单独记在此处。
+
+## [0.0.5] 2026-11-28
+
+签发：项目负责人。本版为「先上线、后补号」：下列改动已于 17:43–18:21 期间上线运行，此前挂在 0.0.3 号下，现确认为 0.0.5，用于消除「0.0.3 号挂 0.0.4 内容」的错配。0.0.4 号保持空置。
+
+### Changed
+
+- `static/style.css`、`static/glass.css`、`static/app-chart.js`、`static/app-base.js`：待机预模糊小图、静态帧、待机 `standby/pack` 合并、主站轮询降频等性能与能耗整改。
+- `stock-site/app.py`：`/api/v1/standby/pack` 与 `standby/cal` 合并、服务端月历。
+
+### Packaging
+
+- 包已按 0.0.5 重出（b5，双端未签名，2026-11-28 19:41 CI 成功；包内不含前端资源，壳是纯 WebView、页面全取线上，前端版本跟随线上不随包走）：`黄杨科技-0.0.5-b5.ipa` 972,590 B / `黄杨科技-HD-0.0.5-b5.ipa` 874,744 B，sha256 存档在 `_archive/ipa/v51/SHA256SUMS`，已发布并在版本页可下载。
+
+### Not included
+
+- 壳侧待机亮度 28%→12%、自动锁屏档：源码未提交到仓库，本版不含。
+- 说明（事后订正，2026-11-28 20:52）：本版 `deploy2 all` 是全量 static，04 席 18:55 落码的 `app-standby.js`（线上 md5 `23fd5447`）已随本版上线，也在 0.0.5·b5 包内；「不夹带 04 改动」对本版不成立，该改动按 0.0.5 名下内容记账，待下一个签发号补签流程。
+
+## [0.0.4] 空置
+
+该编号未签发：性能整改内容先上线后补号，编号由负责人裁定空置不占。内容留档见 `docs/history/0.0.4-未签发-性能整改.md`。
+
+## [0.0.3] 2026-11-28
+
+### Added
+
+- 「更多 → 版本」新增安装包下载：按设备自动取 iPhone 包或 iPad 包，点击后交给系统 Safari 下载，自签安装，应用内不再需要另找链接。
+- 后端新增 `GET /api/v1/release`（登录态，返回版本、双端 ipa 的大小、sha256、发布时间与下载路径）与 `GET /dl/<token>/<file>`（令牌 + 文件名双校验，令牌每版轮换）。
+- `tools/publish_ipa.py`：一条命令上传两个 ipa 并回读校验，写 `data/release.json`，旧版本文件保留可回滚。
+
+### Changed
+
+- GitHub Actions 历史全部清空（135 次运行、138 个制品），旧工作流 `build-ipa.yml` 删除，重建为 `.github/workflows/ipa.yml`，运行号从 #1 重新开始。
+- 打包脚本改为读仓库根 `VERSION` 注入 `CFBundleShortVersionString`，`CURRENT_PROJECT_VERSION` 取运行号；产物命名 `StocksLive-<ver>-b<run>.ipa`，不再出现 `-unsigned` 这类无版本名。
+- 新增 `tools/make_manifest.py`，每次构建产出 `release-manifest.json`（版本、构建号、提交号、双端 sha256）。
+- 包名由「黄杨 / 黄杨 HD」对齐为「黄杨工作台 / 黄杨工作台 HD」。
+- `tools/publish_ipa.py` 支持 `--manifest`：发布前用清单核对大小与 sha256，不一致直接拒绝。
+
+### Note
+
+- 纯前端 + 后端 + CI 配置，无 Swift 代码改动。
+- ipa 落在 `data/release/`，不进 `static/`（那里无需登录即可下载）。
+- 首个包：0.0.3 / b2 / 提交 7a4e89f，iPhone 与 iPad 各一份。
+
+## [0.0.2] 2026-11-28
+
+### Added
+
+- 日志总目录 `/www/wwwroot/stock-site/logs`：`app` / `jobs` / `tts` / `carplay` / `http` / `archive` 六个分区，四个 systemd 单元用 drop-in 改输出，旧路径留软链兼容，统一按天轮转保留 14 天。
+- `logs/carplay/` 车机侧诊断目录，随附接收接口 `POST /api/v1/diag/carplay`（500 行 / 每行 500 字上限，凭证入库前抹掉，14 天轮转）。
+- `/api/v1/health` 返回 `ver` 字段，读 `stock-site/VERSION`，线上可回读当前版本。
+- 「更多 → 最近错误」改为累计异常次数 `errlog_total`，不再受 20 行环形缓冲限制。
+
+### Changed
+
+- `native/repo/project.yml` 三个 target 的 `MARKETING_VERSION` 由 1.0.0 对齐到 0.0.2，`CURRENT_PROJECT_VERSION` 1 → 2。
+- `tools/stock-site-logrotate` 换成覆盖 `logs/` 全局的新规则；`deploy2.py` 的启动日志提示与 `VERSION` 上传一并跟进（不改闸门逻辑）。
+
+### Fixed
+
+- 0.0.1 遗留：`/api/v1/health` 无 `ver` 字段、`project.yml` 版本号未对齐，本版补齐。
+- 0.0.1 的 `VERSION` 只存在本地，服务器缺失；本版随后端一起上线。
+
+### Note
+
+- 纯前端 + 后端接口，未出包；CarPlay 侧 `CarPlayLog` 源码已提交，等多端构建编译验证。
+- journald 占用未动（服务器上还有其他项目，按用户要求不碰）。
+
+## [0.0.1] 2026-11-28
+
+### Added
+
+- 建立版本号单一真源 `stock-site/VERSION`，起始值 0.0.1。
+- 建立本变更记录，此后每次发布必须同步追加。
+
+### Note
+
+- 基线版本，不含业务代码变更。
+- `/api/v1/health` 尚未返回 `ver` 字段，待接口服务管理员补入后再具备线上版本回读能力。
+- `native/repo/project.yml` 的 `MARKETING_VERSION` 待多端构建管理员对齐 0.0.1；`CURRENT_PROJECT_VERSION` 保持独立递增。
