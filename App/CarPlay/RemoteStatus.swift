@@ -46,6 +46,7 @@ final class RemoteStatusListener {
                 guard let self else { return }
                 switch state {
                 case .failed, .cancelled:
+                    // 单条 UDP 连接被拆不代表对端没了：只移除这一条，判死交给 1.6 秒无包。
                     self.connections.removeValue(forKey: id)
                 default: break
                 }
@@ -95,7 +96,7 @@ final class RemoteStatusListener {
         }
     }
 
-    /// 回前台时重新给心跳一个完整的 5 秒窗口；后台被系统冻住期间的时间差
+    /// 回前台时重新给心跳一个完整窗口（1.6 秒判丢 + tick 0.5 秒）；后台被系统冻住期间的时间差
     /// 不能拿来判定“iPad 掉线”，否则一解锁就闪一下等待连接。
     func markFresh() {
         queue.async { [weak self] in
@@ -119,28 +120,13 @@ final class RemoteStatusBeacon {
     private var timer: DispatchSourceTimer?
     private var state = "connected"
     private var ready = false
+    private var host: String?
+    private var generation = UUID()
 
     func start(peer: String, port: UInt16 = RemoteStatusPacket.port, state: String = "connected") {
         stop()
         self.state = state
-        let target = NWEndpoint.Host(peer)
-        let endpoint = NWEndpoint.hostPort(host: target, port: NWEndpoint.Port(rawValue: port) ?? .any)
-        let candidate = NWConnection(to: endpoint, using: .udp)
-        connection = candidate
-        candidate.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            self.queue.async {
-                switch state {
-                case .ready:
-                    self.ready = true
-                    self.sendNow()
-                case .failed, .cancelled:
-                    self.ready = false
-                default: break
-                }
-            }
-        }
-        candidate.start(queue: queue)
+        open(host: peer, port: port)
 
         let beat = DispatchSource.makeTimerSource(queue: queue)
         // 心跳必须快过对端判丢阈值：原来 2 秒一包，而 iPhone 侧 1.6 秒就判丢，
@@ -152,6 +138,38 @@ final class RemoteStatusBeacon {
         beat.resume()
     }
 
+    /// UDP 连接被系统拆掉不会自己回来：以前只在 .failed 把 ready 置假，心跳从此永久停，
+    /// iPhone 侧每 6 秒判一次丢失、把会话反复拆。这里按同一目标 1 秒后重建。
+    private func open(host peer: String, port: UInt16 = RemoteStatusPacket.port) {
+        host = peer
+        generation = UUID()
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(peer),
+                                          port: NWEndpoint.Port(rawValue: port) ?? .any)
+        let candidate = NWConnection(to: endpoint, using: .udp)
+        connection = candidate
+        let token = generation
+        candidate.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            self.queue.async {
+                guard self.generation == token else { return }
+                switch state {
+                case .ready:
+                    self.ready = true
+                    self.sendNow()
+                case .failed, .cancelled:
+                    self.ready = false
+                    self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                        guard let self, self.generation == token, self.timer != nil,
+                              let target = self.host else { return }
+                        self.open(host: target, port: RemoteStatusPacket.port)
+                    }
+                default: break
+                }
+            }
+        }
+        candidate.start(queue: queue)
+    }
+
     func update(_ state: String) {
         queue.async { [weak self] in
             self?.state = state
@@ -160,6 +178,7 @@ final class RemoteStatusBeacon {
     }
 
     func stop() {
+        generation = UUID()
         timer?.cancel(); timer = nil
         connection?.cancel(); connection = nil
         ready = false

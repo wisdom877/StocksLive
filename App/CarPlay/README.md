@@ -61,6 +61,7 @@ App/CarPlay/
 画面存活不再由「8 秒没帧就拆」判定，会话存活也不再由「待机页是否打开」决定：
 
 - **看门狗分级**（`CarPlayCoordinator.checkVideoHealth`）：1 秒心跳；`video` 状态下 **1 秒**无新帧写一行「画面 N 秒无新帧」并立刻 `requestKeyFrame`（0.8 秒节流），控制连接仍在时**不按秒数硬拆**（30 秒兜底），真断流由关键帧重试链判死（0.45 秒 × 3 ≈ 0.9 秒，`CarPlayReceiver.sendKeyFrameRequest`）；控制连接已断则 2 秒收掉；启动后 12 秒仍无画面直接重建。**为什么不按 2 秒拆**：14:35 实测 iPhone 在后台会合法降帧，常态就有 3～7 秒不出帧，且关键帧一请求 0.1 秒就到——按 2 秒拆会把降帧误判成断流，反复闪断。
+- **心跳自重建**：iPad 侧 UDP 心跳连接被系统拆掉时不再把 `ready` 置假就完事（那会让心跳永久停、iPhone 每 6 秒判一次丢失），1 秒后按同一目标重建；iPhone 侧单条接收连接失败只移除该条，判死交给 1.6 秒无包。
 - **心跳与判丢（2026-11-29 全量校验改）**：`RemoteStatusBeacon` **0.8 秒**一包，`RemoteStatusListener` tick 0.5 秒、**1.6 秒**无包报 `lost`（= 连丢两包）；`remoteHost` 只再留 **0.8 秒**宽限（一次掉包不当断流，两次就动手），到点发 `recover`。**旧的「2 秒一包 + 1.6 秒判丢」是矛盾的**：阈值短于包间隔，每包之间必报一次 lost。
 - **发现即连（2026-11-29 加）**：iPhone 的 `PeerFinder` 每 2 秒问一句 7001，iPad 应答说明它正开着待机在等——这时若这段还没连上，**0.3 秒**就补发一次请求（`handleDiscoveredPeer`），并把应答里的地址写回 `remoteTarget`（DHCP 换址后重建不再打旧 IP）。
 - **`recover` 指令（新）**：`RemoteControlPacket` 除 `stop` 外新增 `recover`。`stop` 仍是「iPhone 切回本机显示、iPad 下线」；`recover` 表示「会话已死、立刻重建」——iPad 侧 `startReceiver()` 本地 **0.4 秒**重启监听，iPhone 等 **1.6 秒**再发探针。以前靠网页退避 4 秒才重启（`sbCpRetryArm` 首档），白等近 4 秒。
