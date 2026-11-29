@@ -590,16 +590,32 @@ function sbBindHelloHold() {
   if (!h) return;
   // 只有压在 Hello 标题上才算；整页空白不再响应长按
   const hit = h.querySelector(".sb-hello-t") || h;
-  let timer = 0, pid = null, hapticTimers = [];
-  const cancel = () => {
-    clearTimeout(timer); timer = 0; pid = null;
+  let timer = 0, pid = null, hapticTimers = [], t0 = 0, fired = false;
+  const cleanup = () => {
+    clearTimeout(timer); timer = 0; pid = null; t0 = 0;
     hapticTimers.forEach(clearTimeout); hapticTimers = [];
     h.classList.remove("press");
+  };
+  const fire = () => {
+    if (fired) return;
+    fired = true;
+    cleanup();
+    // 把「按到没到」写在屏幕上：只剩震动时人看不出走到哪一步，这句是最好的现场证据。
+    const hint = $("#sb-cp-hint");
+    if (hint) hint.textContent = "已触发 · 正在连接…";
+    sbCarPlayStart();
+  };
+  const end = () => {
+    // iOS 常把长按判成文本选择而发 pointercancel：只要手指按满 0.9 秒，抬起/取消也算触发。
+    if (!fired && t0 && Date.now() - t0 >= 900) { fire(); return; }
+    cleanup();
   };
   const begin = (e, id) => {
     if (pid !== null) return;
     e.preventDefault();
     pid = id;
+    fired = false;
+    t0 = Date.now();
     if (typeof id === "number") { try { hit.setPointerCapture(id); } catch (err) {} }
     h.classList.add("press");
     clearTimeout(timer);
@@ -608,20 +624,14 @@ function sbBindHelloHold() {
     hapticTimers = SB_MID_HAPTIC.map((step) => setTimeout(() => {
       if (pid !== null) sbHoldHaptic(step.style, step.i);
     }, step.p * 1000));
-    timer = setTimeout(() => {
-      timer = 0; pid = null;
-      h.classList.remove("press");
-      // 不再按状态早退：上一轮会话若停在 starting/ready 没收到 idle，长按就被
-      // 永久挡在门外。统一交给 sbCarPlayStart，它自带 1.2 秒节流与「先 stop 再重起」收敛。
-      sbCarPlayStart();
-    }, 1000);
+    timer = setTimeout(fire, 1000);
   };
   hit.addEventListener("pointerdown", (e) => begin(e, e.pointerId));
   hit.addEventListener("touchstart", (e) => begin(e, "touch"), { passive: false });
-  hit.addEventListener("pointerup", (e) => { if (pid === null || e.pointerId === pid) cancel(); });
-  hit.addEventListener("pointercancel", cancel);
-  hit.addEventListener("touchend", () => { if (pid === "touch") cancel(); }, { passive: true });
-  hit.addEventListener("touchcancel", () => { if (pid === "touch") cancel(); }, { passive: true });
+  hit.addEventListener("pointerup", end);
+  hit.addEventListener("pointercancel", end);
+  hit.addEventListener("touchend", end, { passive: true });
+  hit.addEventListener("touchcancel", end, { passive: true });
   hit.addEventListener("contextmenu", (e) => e.preventDefault());
 }
 
