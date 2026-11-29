@@ -3,6 +3,21 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b5] 2026-11-29
+
+签发：02 按总裁 13:30 会话令定号 b5。收 b4 后 9 笔已并 main 改动（a1b337e..3e3e47a，Swift 3 文件 + 前端 3 文件），构建号 48；并修 3e3e47a CI 的 `WebViewController.swift:356` 编译错误（delegate 参数遮蔽属性，去掉多余 `?.`）。
+
+### Changed
+
+- `App/BootSplashView.swift`：失败态标题/正文不再叠字；回前台封面在失活前上屏、失活时连网页内容一起藏，回前台第一帧就是 Wisdom。
+- `App/WebViewController.swift`：配合失活藏内容；修 `webView` 参数遮蔽导致的编译错误。
+- `App/CarPlay/CarPlayCoordinator.swift`：远程心跳丢失恢复不再挡后台，锁屏/切走后壳自行重连。
+- `web/static/app-standby.js`、`style.css`、`style-hd.css`：CarPlay 后台 15 秒重连、HD 底栏 v50、心率条幂等收回、设置页保存即回 Hello；线上已部署，随包不生效。
+
+### Not included
+
+- D00 市场页指数失真按总裁令不修；12 席真机 6 项待 b5 复测。
+
 ## [0.0.7-b4] 2026-11-29
 
 签发：总裁 12:12 授权发 b4。承接 b3 后再入 main 的失败态改造（4105df8，2 文件 +97/−61），构建号 38。

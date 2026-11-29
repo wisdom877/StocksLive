@@ -353,7 +353,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         pushSafeArea()
         pushPendingAlarm()
         autoRetry = 0
-        webView?.isHidden = false      // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
+        webView.isHidden = false       // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
         boot?.finish()
         boot = nil
         // 健康权限不在启动时问：没带 HealthKit 能力的签名会让 requestAuthorization 直接失败，
