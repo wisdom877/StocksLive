@@ -247,6 +247,8 @@ var SB_CP_LAST = -1;
 /* 壳报上来的能力位：目前只有 stage（原生画面能跟手滑出 / 滑回）。旧壳没有这一位，
    网页就退回原来「一把收起」的做法，不能对着不认识的壳发新指令。 */
 var sbCpCaps = {};
+/* 读不到系统 SSID 时的占位网络名：壳的 ReceiverConfiguration 只要求非空且 ≤32 字节。 */
+var SB_CP_PLACEHOLDER = "CarPlay";
 
 /* 现场取证：长按到连接这条链上每一步都发一个 1px 请求，落到 nginx access log，
    这样不必靠猜——哪一步没打出来，断点就是哪一步。目标路径是 404，不影响业务。 */
@@ -692,8 +694,11 @@ function sbCarPlayStartNow() {
     // 之前这里没把设置页填过的 SSID 带上去，等于每次长按都在原地打转。
     let localSSID = "";
     try { localSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
+    // 系统常不给读当前 SSID，人也不该被逼着去设置页填一次：壳对 ssid 只校验「非空且 ≤32 字节」，
+    // 所以名称为空时先用占位名 CarPlay 起一次（本次不写 localStorage，填过真名的仍优先用真名）。
+    if (!localSSID) localSSID = SB_CP_PLACEHOLDER;
     sbCpAudioYield(true);
-    sbCpTrace(localSSID ? "localSendSsid" : "localSendNoSsid");
+    sbCpTrace("localSendSsid");
     if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c, localSSID ? { ssid: localSSID } : {}))) {
       sbCpTrace("localNoBridge");
       sbCpWantSet(false);
