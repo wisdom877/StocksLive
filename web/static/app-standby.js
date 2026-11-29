@@ -317,6 +317,9 @@ function sbCpWant() {
 function sbCpWantSet(on) {
   try { localStorage.setItem("sbCpWant", on ? "1" : "0"); } catch (e) {}
   if (on) sbCpBeatStart(); else sbCpBeatStop();
+  // 「想连车机」是视频态判定的一部分：意图一变，专用档与降亮要立刻重判，不等 60 秒那一拍
+  try { sbSoloSync(); } catch (e) {}
+  try { sbDimArm(); sbStillArm(); } catch (e) {}
 }
 
 /* CarPlay 里左上角就是右上角那颗叉：和待机返回键一样长按走满一圈才退出。 */
@@ -340,7 +343,9 @@ function sbCarPlayVideoOn() {
   const s = sbState();
   if (!s.on || s.page !== 6) return false;
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  return !!page && page.dataset.cp === "video";
+  // data-cp 是上一次会话留下的残影也可能还是 "video"：必须同时有「这一轮想要车机」的意图，
+  // 否则重开待机后会误判成画面还在，降亮/轮询全被压住。
+  return !!page && page.dataset.cp === "video" && sbCpWant();
 }
 
 function sbPaintBackMode() {
@@ -750,6 +755,7 @@ window.wkCarPlayState = function (payload) {
 /* 用户一旦开始过这一轮 CarPlay，就把 Want 留着：壳被系统停掉、网断掉、
    App 被杀掉再开，都靠它自动把同一角色重新拉起来，不再让人滑回本页长按。 */
 function sbCarPlayStartNow() {
+  sbBlurActive();
   sbCpTrace("now");
   const c = sbCpConfig();
   sbCpRetryClear();
@@ -1982,7 +1988,7 @@ function sbOpen() {
   sbAskBatt();
   sbPaintBatt();
   sbMuSync();   // 只有停在音乐页才开 1Hz 镜像；其余页按需再由翻页/歌词层打开
-  try { sbBuildCheck(true); } catch (e) {}   // 进待机先比一次构建：设备长期不重载，靠这条自更新
+  try { sbBuildCheck(); } catch (e) {}   // 进待机顺手比一次（受 30 分钟闸约束，不会每次都发 HEAD）
   s.lastTouch = Date.now();
   s.lastAct = Date.now();       // 刚进待机一定算「人在」，别让旧时间戳直接判成闲置
   s.lastTurn = Date.now();
@@ -2123,27 +2129,43 @@ var SB_BUILD_ETAG = { value: "", at: 0 };
 var SB_BUILD_BUSY = false;
 function sbBuildCheck(force) {
   try {
-    if (window.__sbSolo) return;   // 车机专用档：连一次 HEAD 都不发
+    if (window.__sbSolo) return;   // 车机专用档：一次 HEAD 都不发
     if (SB_BUILD_BUSY) return;
     if (!force && Date.now() - (SB_BUILD_ETAG.at || 0) < 30 * 60000) return;
     SB_BUILD_BUSY = true;
-    fetch("static/app-standby.js?probe=" + Date.now(), { method: "HEAD", cache: "no-store" })
-      .then(function (r) {
-        var et = r.headers.get("etag") || "";
-        var prev = SB_BUILD_ETAG.value;
-        // 没拿到 ETag 也要落时间戳，否则闸门永远不过、每拍都会再发一次 HEAD
-        SB_BUILD_ETAG = { value: et || prev, at: Date.now() };
-        SB_BUILD_BUSY = false;
-        if (!et) return;
-        // 车机画面在放 / 歌词正看着 / 车机会话还在：不 reload（会打断会话与歌词），只更新基线
-        const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
-        const cpBusy = (typeof sbCpWant === "function" && sbCpWant()) || sbCarPlayVideoOn();
-        if (prev && prev !== et && !cpBusy && !lyrOn) location.reload();
-      })
-      .catch(function () { SB_BUILD_BUSY = false; SB_BUILD_ETAG = { value: SB_BUILD_ETAG.value, at: Date.now() }; });
+    // 只盯 app-standby.js 会漏：真正上线的改动经常落在 base/work/chart/detail/tag/boot/css。
+    // 取这几份的 ETag 拼成一个指纹，任何一份变了都算新构建。
+    const files = ["app-standby.js", "app-base.js", "app-work.js", "app-boot.js",
+      "app-chart.js", "app-detail.js", "app-tag.js", "style.css"];
+    const one = function (n) {
+      const ctl = typeof AbortController === "function" ? new AbortController() : null;
+      const t = ctl ? setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 8000) : 0;
+      return fetch("static/" + n + "?probe=" + Date.now(), {
+        method: "HEAD", cache: "no-store", signal: ctl ? ctl.signal : undefined,
+      }).then(function (r) {
+        clearTimeout(t);
+        const et = (r && r.headers && r.headers.get("etag")) || "";
+        return et ? { et: et, ok: true } : { et: "", ok: false };
+      }).catch(function () { clearTimeout(t); return { et: "", ok: false }; });
+    };
+    Promise.all(files.map(one)).then(function (list) {
+      const allOk = list.every(function (x) { return x.ok; });
+      const prev = SB_BUILD_ETAG.value;
+      // 只要有一份没拿到，就不改基线：否则半失败一次、恢复又一次，会被误当成两次新构建反复 reload
+      const fp = allOk ? list.map(function (x) { return x.et; }).join("|") : prev;
+      SB_BUILD_ETAG = { value: fp, at: Date.now() };
+      SB_BUILD_BUSY = false;
+      if (!allOk) return;
+      // 车机画面在放 / 歌词正看着 / 车机会话还在：不 reload（会打断会话与歌词），只更新基线
+      const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
+      const cpBusy = (typeof sbCpWant === "function" && sbCpWant()) || sbCarPlayVideoOn();
+      if (prev && prev !== fp && !cpBusy && !lyrOn) location.reload();
+    }).catch(function () {
+      SB_BUILD_BUSY = false;
+      SB_BUILD_ETAG = { value: SB_BUILD_ETAG.value, at: Date.now() };
+    });
   } catch (e) { SB_BUILD_BUSY = false; }
 }
-
 /* 看门狗：任何一次异常把自排队带走，10 秒内自己接回来，别等下一次触摸 */
 setInterval(function () {
   const s = sbState();
@@ -2195,7 +2217,9 @@ function sbMuSync() {
   const playing = !!(typeof state !== "undefined" && state.music && state.music.state === "playing");
   // 车机页 / 想连车机时不收这一路：stop 会让原生把音频会话降级（idleAudioSession），
   // 而壳的 CarPlay 后台存活正是靠「在放音频」这条声明，收了会话回连更容易被挂起。
-  const cp = (typeof sbCpWant === "function" && sbCpWant()) || s.page === 6;
+  // 只有「真想连车机」或「画面真在放」才保这路 1Hz；只是停在车机页（没连、已断开）不该空跑音频会话
+  const cp = (typeof sbCpWant === "function" && sbCpWant())
+    || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn());
   // 放歌 / 车机两条与「静帧」无关：静帧只冻画面动画，这两路推送要留着，否则会话降级会掐歌、影响 CarPlay 后台
   const want = !!(s.on && (playing || cp || (!s.still && (s.page === 4 || lyr))));
   if (s.muOn === want) return;
@@ -2437,8 +2461,8 @@ function sbSoloWant() {
   try {
     const s = sbState();
     if (!window.wkHD || !s.on || s.page !== 6) return false;
-    const page = document.querySelector('#sb .sb-p[data-p="6"]');
-    return !!page && page.dataset.cp === "video";
+    // 以 sbCarPlayVideoOn 为准：页 6 + data-cp=video + 本轮真的想连车机
+    return !!sbCarPlayVideoOn();
   } catch (e) { return false; }
 }
 function sbSoloSync() {
@@ -2528,6 +2552,17 @@ function sbCpPeerHint() {
    会一直占着 AVAudioSession，把它压掉。这里在本机会话期间把待机保活临时关掉，
    会话结束再按原状态还回去。只发壳已有的 standby 命令，不改壳。 */
 var sbCpAudioYieldPrev = null;
+/* iOS 的「撤销键入」提示：只要 WebView 里还留着一个 first responder 输入框，车机画面
+   在车上被一直震，就会触发 shake-to-undo，弹「取消 / 撤销」盖住整块导航（iPad 端截图实锤）。
+   进车机、关设置面板时统一失焦；壳侧同时把 applicationSupportsShakeToEdit 关掉。 */
+function sbBlurActive() {
+  try {
+    var el = document.activeElement;
+    if (el && el !== document.body && el.blur) el.blur();
+    if (window.getSelection) window.getSelection().removeAllRanges();
+  } catch (e) {}
+}
+
 function sbCpAudioYield(on) {
   try {
     const st = (typeof state !== "undefined" && state) || {};
@@ -3291,6 +3326,7 @@ function sbSetOpen() {
   sbIdleReset();
 }
 function sbSetClose(instant) {
+  sbBlurActive();
   const box = $("#sb-set");
   if (!box || box.classList.contains("hidden")) return;
   box.classList.remove("on");

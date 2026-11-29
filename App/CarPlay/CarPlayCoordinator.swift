@@ -635,6 +635,7 @@ final class CarPlayCoordinator: NSObject {
         }
 
         active = true
+        suppressShakeUndo(true)
         // 主会话已经起来了：守护退场，别让两套发现同时广播。
         stopAutoReconnectGuard()
         remoteStartedAt = CACurrentMediaTime()
@@ -712,6 +713,19 @@ final class CarPlayCoordinator: NSObject {
         scheduleRemoteWaitRecovery(after: 0.3)
     }
 
+    // MARK: - 关掉「摇一摇撤销键入」
+
+    /// 车机画面在车上长期被震：只要 WebView 里还留着一个 first responder 输入框，
+    /// iOS 的 shake-to-undo 就会反复弹「取消 / 撤销」盖住整块导航（iPad 端截图实锤）。
+    /// 会话期间关掉应用级开关并让 WebView 失焦，收会话时恢复，不影响主站页面。
+    private func suppressShakeUndo(_ on: Bool) {
+        let apply = { [weak self] in
+            UIApplication.shared.applicationSupportsShakeToEdit = !on
+            if on { self?.webView?.endEditing(true) }
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
     // MARK: - 断线常驻守护（非待机页 / 后台也能自己连回去）
 
     /// 只要「用户开着投屏」且「会话已经收掉」，就由壳自己守着重连，不再等网页发下一次 startRemote。
@@ -781,6 +795,7 @@ final class CarPlayCoordinator: NSObject {
         }
 
         active = true
+        suppressShakeUndo(true)
         syncCarPlayKeepAlive()
         displayedVideo = false
         controlConnected = false
@@ -1013,7 +1028,7 @@ final class CarPlayCoordinator: NSObject {
 
     private func stop(reason: String?, state: String = "idle", keepRecovery: Bool = false) {
         // 会话收掉后按用户意图决定是否开启常驻重连守护（defer 保证早退路径也走到）。
-        defer { syncAutoReconnectGuard() }
+        defer { suppressShakeUndo(false); syncAutoReconnectGuard() }
         alarmCover = false
         // 会话收掉时把「弹层让位」也清干净：否则下一轮起画面会被上一轮的 sheet 状态挡着不显。
         sheetCover = false
