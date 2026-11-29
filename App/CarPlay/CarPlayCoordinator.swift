@@ -106,6 +106,8 @@ final class CarPlayCoordinator: NSObject {
     /// 后台态：iPhone 侧靠保活继续守会话；iPad 侧只守控制连接、不按「无帧」拆，
     /// 回前台再 requestKeyFrame 补帧。
     private var isBackground = false
+    /// iPad 在后台时被要求重启接收端：先压住，回前台再做（否则一回来就得重新握手）。
+    private var pendingReceiverRestart = false
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
@@ -479,6 +481,12 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func startReceiver() {
+        if isBackground {
+            pendingReceiverRestart = true
+            log("后台收到重启接收端请求，先压住等回前台（后台拆会话会让 iPad 一回来就要重新握手）")
+            return
+        }
+        pendingReceiverRestart = false
         if active {
             push(state: "starting", message: "正在重启 iPad 接收端…")
             stop(reason: nil, keepRecovery: false)
@@ -931,9 +939,6 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func checkVideoHealth() {
-        // 切到后台本来就不出帧（iOS 不给后台解码画面），这不是断流。真机 14:58:19 进后台、
-        // 14:58:21 就被 watchdog 判死重启了接收端，iPad 一回来就得重新握手——就是「一切后台就断」。
-        guard !isBackground else { return }
         guard active, !covered, !recovering else { return }
         // 接收端还在等 iPhone 连入时没有控制连接，不能按“20 秒没画面”去重连，
         // 否则会每 20 秒重启一次监听，永远等不到第一台手机。
@@ -1224,6 +1229,12 @@ final class CarPlayCoordinator: NSObject {
     private func didEnterForeground() {
         isBackground = false
         if active, role == .receiver {
+            if pendingReceiverRestart {
+                pendingReceiverRestart = false
+                log("回到前台，补做后台压下的接收端重启")
+                startReceiver()
+                return
+            }
             // 后台丢掉的帧不补发，回前台主动要一个关键帧，别让画面停在旧帧上。
             lastVideoAt = CACurrentMediaTime()
             receiver.requestKeyFrame(reason: "回前台补帧")

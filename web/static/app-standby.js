@@ -422,6 +422,10 @@ function sbCpRetryClear() {
   sbState().cpRetryN = 0;
 }
 function sbCpRetryArm() {
+  // iPad 的后台宽限期（约几秒）里网页定时器还会跑一拍：这一拍要是发了 startReceiver，
+  // 就把自己这边还活着的会话拆了——真机 14:58:19 进后台、14:58:21 就是这样重启的。
+  // iPhone 不拦，它要靠后台重连；iPad 一律等回前台再说。
+  if (document.hidden && sbCpHd()) return;
   const s = sbState();
   if (sbCpRetryTimer) return;
   if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
@@ -457,6 +461,7 @@ var sbCpBeatTimer = 0;
 function sbCpBeatStart() {
   if (sbCpBeatTimer) return;
   sbCpBeatTimer = setInterval(() => {
+    if (document.hidden && sbCpHd()) return;
     const s = sbState();
     if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
     // 后台不拦：外放音响在放时 App 带音频存活，定时器照走；真挂了也不会执行。
@@ -2158,11 +2163,12 @@ function sbMuSync() {
 /* ---------- 静态帧：闲置两分钟后停掉所有常驻动画 ----------
    屏幕仍然常亮（awake 那套不变），但不再有漂移、呼吸、秒数与歌词跟手；
    只留每分钟一次时钟刷新。任何触摸 / 翻页都立刻退出静态帧。 */
-function sbStillOn() {
+function sbStillOn(force) {
   const s = sbState();
   if (!s.on || s.still) return;
-  // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧
-  if (Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
+  // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧。
+  // force=true 只给「降亮到点」用——那一刻已经明确闲置满档，不受这条兜底干扰。
+  if (!force && Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
   if (s.page === 6 || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;  // 车机画面不冻
   // 正在放歌时也不进静帧：一停推送就要发 stop，audio session 会被降级，歌会断
   if (typeof state !== "undefined" && state.music && state.music.state === "playing") return;
@@ -2916,6 +2922,8 @@ function sbDimArm() {
     if (typeof window.wkBrightness !== "function") return;
     s.dimmed = true;
     try { window.wkBrightness(true); } catch (e) { s.dimmed = false; }
+    // 降亮这一拍就是「闲置到点」：同一时刻进静帧，秒/剩余换成横杠
+    try { sbStillOn(true); } catch (e) {}
   }, SB_DIM_AFTER);
 }
 
@@ -3702,7 +3710,7 @@ function sbPaintTime(n) {
   const hm = `${sbPad(n.hh)}:${sbPad(n.mm)}`;
   $("#sb-hm").textContent = hm;
   $("#sb-hm2").textContent = hm;
-  $("#sb-sec").textContent = sbPad(n.ss);
+  $("#sb-sec").textContent = s.still ? "–" : sbPad(n.ss);
   // 列宽对齐只在布局变化时算：这里每秒量两次 getBoundingClientRect，等于每秒强制一次重排
 }
 
@@ -4328,7 +4336,7 @@ function sbPaintWorkout() {
   } else {
     const left = Math.max(0, info.endMs - (typeof wkNowMs === "function" ? wkNowMs() : Date.now()));
     const mm = Math.floor(left / 60000), ss = Math.floor((left % 60000) / 1000);
-    if (timeEl) timeEl.textContent = `${mm}:${sbPad(ss)}`;
+    if (timeEl) timeEl.textContent = s.still ? "–:–" : `${mm}:${sbPad(ss)}`;
     if (subEl) subEl.textContent = "剩余";
     if (stepEl) stepEl.textContent = `第 ${info.idx + 1}/${info.total} 步 · ${(info.step && info.step.title) || "专注"}`;
     if (noteEl) {
@@ -5087,7 +5095,7 @@ function sbPaintFocus() {
   let info = null;
   try { info = focusStepInfo(run); } catch (e) { info = null; }
   if (!info) { bar.hidden = true; return; }
-  const left = sbLeftText(info.endMs - (typeof wkNowMs === "function" ? wkNowMs() : Date.now()));
+  const left = s.still ? "–" : sbLeftText(info.endMs - (typeof wkNowMs === "function" ? wkNowMs() : Date.now()));
   const title = (info.step && info.step.title) || "专注";
   // 快照里没有 anchor 的老场次 endMs 会是 NaN：只报步次和标题，不硬编一个「剩 NaN」
   const leftOk = isFinite(info.endMs);
