@@ -497,6 +497,7 @@ function sbCarPlaySet(state, message) {
     if (s.pinAuto) sbPinAuto(false);
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
   }
+  if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
   page.dataset.cp = state;
   page.classList.toggle("sb-cp-live", state === "video");
   sbPaintPin();
@@ -654,9 +655,11 @@ window.wkCarPlayState = function (payload) {
     // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址只有「设置 → 连接信息」一个入口。
     // 壳缺 Wi-Fi 凭据时先停掉自动重试（重试也起不来），直接把人送到设置页，填完长按即可。
     sbCpTrace("cred");
+    window.__sbCpNeedWifi = true;
+    window.__sbCpHoldAt = Date.now();
     sbCpWantSet(false);
-    sbCarPlaySet("failed", "未配置 Wi-Fi");
-    toast(String(p.msg || "先去设置填 Wi-Fi 名和密码"));
+    sbCarPlaySet("failed", "需要 Wi-Fi 名与密码");
+    toast("本机 CarPlay 要 Wi-Fi 名和密码：点提示行进设置填一次");
     sbSetOpen();
     return;
   }
@@ -747,6 +750,12 @@ function sbCarPlayHintPaint() {
   if (window.__sbCpHoldAt && Date.now() - window.__sbCpHoldAt < 6000) return;
   const hint = $("#sb-cp-hint");
   if (!hint) return;
+  // 壳明确回过「未读到当前 Wi‑Fi」：这一行就不再是干等的「长按」，而是去设置填凭据的入口。
+  if (window.__sbCpNeedWifi) {
+    hint.textContent = "点这里填 Wi‑Fi 名和密码";
+    hint.onclick = () => sbSetOpen();
+    return;
+  }
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
   if (page && page.dataset.cp && page.dataset.cp !== "idle" && page.dataset.cp !== "failed") return;
   hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay" : sbCpPeerHint();
@@ -2349,6 +2358,8 @@ function sbCpLinkSave() {
   const pw = $("#sb-set-link-pwd");
   if (pw) pw.value = "";
   sbSetPaint();
+  window.__sbCpNeedWifi = false;
+  sbCarPlayHintPaint();
   if (sbCpWant() && sbCpAutoOn()) {
     sbSetClose(true);
     sbCarPlayStartNow();
