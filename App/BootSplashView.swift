@@ -121,6 +121,30 @@ final class BootSplashView: UIView {
         }
     }
 
+    /// 切后台前预置：不播入场动画、不挂 8 秒提示，就位等回前台。
+    /// 这样系统留下的快照里就是这一层，回前台第一帧不会再闪一下网页内容。
+    func hold() {
+        hintTimer?.invalidate()
+        hintTimer = nil
+        hint.alpha = 0
+        layer.removeAllAnimations()
+        alpha = 1
+        word.transform = .identity
+        sub.alpha = 1
+    }
+
+    /// 回前台且无需重载：0.2 秒内让开，别让人等一段动画。
+    func finishFast() {
+        hintTimer?.invalidate()
+        hintTimer = nil
+        guard superview != nil else { return }
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.alpha = 0
+        } completion: { _ in
+            self.removeFromSuperview()
+        }
+    }
+
     /// 这一层被当作错误页的底：别让那行"长时间没反应"再冒出来和错误卡抢话。
     func quiet() {
         hintTimer?.invalidate()

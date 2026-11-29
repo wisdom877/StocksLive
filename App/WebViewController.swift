@@ -199,6 +199,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private var boot: BootSplashView?
     private var errorBox: UIView?
 
+    /// 切后台时预置的启动层：回前台用来接住系统快照，避免"先看到网页内容、再出加载动画"。
+    private var bootHeldForResume = false
+
     private func addBoot() {
         // 已经盖着启动层就不再重建：重试/网络恢复时重播一遍淡入，看起来像"又启动了一次"。
         if let b = boot, b.superview != nil { return }
@@ -919,11 +922,40 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     @objc private func enterBackground() {
         setStandbyDim(false)          // 切后台先还原系统亮度，别把整块屏留在暗档
         syncStandbyPlayer()
+        holdBootForResume()
+    }
+
+    /// 进后台就把启动层"就位"盖上（不播动画）：系统留下的快照因此是这一层，
+    /// 回前台第一帧直接是它，不会再先闪一下上次的网页内容。
+    private func holdBootForResume() {
+        guard errorBox == nil else { return }   // 错误卡正在显示时别盖住它
+        guard !standbyOn else { return }         // 待机/床头钟在跑时不盖：快照要留住表盘，不能变成 Wisdom
+        if boot == nil { addBoot() }
+        boot?.hold()
+        bootHeldForResume = true
+    }
+
+    /// 回前台：先确认网页还活着，活着就 0.2 秒内让开；真需要重载（进程被回收）就留着盖到加载完。
+    private func releaseBootAfterResumeIfAlive() {
+        guard bootHeldForResume else { return }
+        bootHeldForResume = false
+        guard let wv = webView, wv.url != nil, !wv.isLoading, errorBox == nil else { return }
+        // 用一次极短的 JS 探活再决定：进程被回收时这条会失败，那就把启动层留给重载用
+        wv.evaluateJavaScript("1", completionHandler: { [weak self] _, err in
+            guard let self else { return }
+            guard err == nil, self.errorBox == nil else { return }
+            self.boot?.finishFast()
+            self.boot = nil
+        })
     }
     @objc private func enterForeground() {
         syncStandbyPlayer()
         sendForeground()      // 网页可能被系统冻住，主动叫醒它撤掉待机品牌卡
         reportNativeState()   // 回到前台把权限 / 已排条数刷新给页面
+        // 留一小拍给快照交棒：快照一撤，这一层已经在位，然后活着就立刻让开
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.releaseBootAfterResumeIfAlive()
+        }
     }
 
     private func sendForeground() {
