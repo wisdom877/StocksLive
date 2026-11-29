@@ -537,6 +537,23 @@ function sbCarPlaySet(state, message) {
     // 视频层已经在了，底部心率胶囊必须复位；之前拖动离页发过 show:0 的会话不该一直吞掉它。
     if (sbCpHd()) sbCarPlayMsg({ cmd: "rail", show: 1 });
   }
+  if (state === "waiting" && !sbCpHd()) {
+    // iPhone 投 iPad 卡在「等待 iPad 确认连接」：最常见不是网络，是人把 iPad 地址填成了旧的。
+    // 6 秒还等不到，就把「你填的是哪个地址」摆到提示行上，并让人能一点进设置改。
+    clearTimeout(window.__sbCpWaitHintT);
+    window.__sbCpWaitHintT = setTimeout(() => {
+      const p = document.querySelector('#sb .sb-p[data-p="6"]');
+      if (!p || p.dataset.cp !== "waiting") return;
+      const hint = $("#sb-cp-hint");
+      if (!hint) return;
+      const peer = sbCpPeer();
+      hint.textContent = `一直等不到：核对 iPad 屏幕底部的地址（现在填 ${peer.host || "空"}:${peer.port}）`;
+      hint.onclick = () => sbSetOpen();
+      sbCpTrace("waitHint");
+    }, 6000);
+  } else {
+    clearTimeout(window.__sbCpWaitHintT);
+  }
   if (state === "connected") {
     sbCpWantSet(true);
     sbCpRetryClear();
