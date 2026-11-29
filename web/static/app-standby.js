@@ -400,8 +400,6 @@ function sbCpResume() {
   sbCarPlayStart();
 }
 
-/* 断网 / 对端先停 / 系统杀会话之后的重连：不要求人再滑回本页长按。
-   退避从 3 秒起、前 8 次最长 10 秒，之后 20 秒、60 秒；用户主动停止或关掉自动续连就停。 */
 /* iPad 横屏的心率一律用网页那条。壳在 beginReceiver / beginRemote 时会把 railShow 重置回 true，
    光在 video 回调里发一次 show:0 不够——新会话一开原生条又会冒出来跟网页条叠一起。
    这里在视频期间每 8 秒幂等补一次，离开视频自己停。 */
@@ -417,6 +415,8 @@ function sbCpRailHold(on) {
   sbCpRailHoldTimer = setInterval(tick, 8000);
 }
 
+/* 断网 / 对端先停 / 系统杀会话之后的重连：不要求人再滑回本页长按。
+   前台退避 3–6 秒（前 20 次），之后 20 秒、>24 次 60 秒；后台统一放慢到 15 秒一次。 */
 var sbCpRetryTimer = 0;
 function sbCpRetryClear() {
   clearTimeout(sbCpRetryTimer); sbCpRetryTimer = 0;
@@ -426,37 +426,41 @@ function sbCpRetryArm() {
   const s = sbState();
   if (sbCpRetryTimer) return;
   if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
-  if (document.hidden || !sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
+  if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
+  // 后台也守：外放音响在放时 App 靠音频维持存活，网页定时器不会被冻；
+  // 真被系统挂起时定时器本来就不走，这里放行不会有多余动作。
   // iPad 接收端的画面只存在于待机第 7 页，退出待机就没地方放，不盲起重连；
   // iPhone 远程主机不发画面，退出待机也该继续守着重连（以前这里要求 s.on，退待机就永不重连）。
   if (!s.on && sbCpHd()) return;
   const n = (Number(s.cpRetryN) || 0) + 1;
   s.cpRetryN = n;
-  // 前 8 次 3–10 秒快退避（断了就别让人干等）；第 9–12 次 20 秒；之后固定 60 秒，
+  // 前 20 次 3–6 秒快退避（断了就别让人干等）；第 21–24 次 20 秒；之后 60 秒，
   // 对端真关机也不会把电耗光，回来还能自己接上。
   const delay = (n > 24 ? 60 : (n <= 20 ? Math.min(6, 1 + n * 2) : 20)) * 1000;
+  // 后台（锁屏/被切走）时放慢到 15 秒一次：能连就自己连上，连不上也不至于耗电。
+  const wait = document.hidden ? Math.max(delay, 15000) : delay;
   sbCpRetryTimer = setTimeout(() => {
     sbCpRetryTimer = 0;
     const cur = sbState();
-    if (document.hidden || !sbCpWant() || !sbCpAutoOn() || cur.cpClosing) return;
+    if (!sbCpWant() || !sbCpAutoOn() || cur.cpClosing) return;
     if (!cur.on && sbCpHd()) return;
     const page = document.querySelector('#sb .sb-p[data-p="6"]');
     const st = (page && page.dataset.cp) || "idle";
     if (st !== "idle" && st !== "failed") return;
     sbCarPlayStart();
-  }, delay);
+  }, wait);
 }
 
 /* 与待机页解耦的兜底节拍：iPhone 退出待机后没有任何页面事件会再触发重连，
    这里每 4 秒看一眼：状态掉回 idle/failed 就交给 sbCpRetryArm 按退避重来；
-   卡在 starting/auth/ready/waiting 超过 15 秒也当断了处理，不在等待态里干耗。 */
+   卡在 starting/auth/ready/waiting 超过 8 秒也当断了处理，不在等待态里干耗。 */
 var sbCpBeatTimer = 0;
 function sbCpBeatStart() {
   if (sbCpBeatTimer) return;
   sbCpBeatTimer = setInterval(() => {
     const s = sbState();
     if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
-    if (document.hidden) return;                 // 后台交给原生探针，网页定时器会被系统冻结
+    // 后台不拦：外放音响在放时 App 带音频存活，定时器照走；真挂了也不会执行。
     if (sbSetIsOpen()) return;                    // 设置页开着：别把人在改的连接信息顶掉
     const page = document.querySelector('#sb .sb-p[data-p="6"]');
     const st = (page && page.dataset.cp) || "idle";
