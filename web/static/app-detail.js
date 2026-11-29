@@ -173,6 +173,8 @@ function closeSheet() {
   wkAlarmFlush();
   stopSheetQuote();
   stopKlineTimer();
+  // 2026-11-29 性能：面板里那颗 1 秒心率卡定时器跟着关，别在看不见的地方继续重绘
+  if (window.__moreHrT) { clearInterval(window.__moreHrT); window.__moreHrT = null; }
   // 弹层打开期间主列表暂停轮询；关掉后立即补一次，不用再等下一拍
   if (isQuoteView()) {
     refreshVisible(true).catch(() => {}).finally(() => schedulePoll());
