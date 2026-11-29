@@ -2969,17 +2969,28 @@ function sbSetPaint() {
   if (apply) apply.onclick = (e) => {
     e.stopPropagation();
     sbCpConfigSend();
-    sbSetClose(true);
-    // 画面参数或本机/远程角色只能在会话开始前生效：让壳收掉旧会话，
-    // 本机切换会先通知 iPad 释放控制连接，再起本机探针。
-    const restart = sbCpWant() || sbCpVideo();
-    if (restart) {
-      sbCarPlayStartNow();
-      toast("正在用新设置重连 CarPlay");
+    // 2026-11-29：这里以前会「顺手重连」——先关设置，再立刻按新角色起一次会话。
+    // 一旦角色改成「iPad」而地址还是空的，startRemote 分支会把设置页再打开一次，
+    // 人看到的就是「点一下闪一下」，而且永远回不到 Hello 页自己长按。
+    // 设置页只负责保存：配置下发 + 角色落本地，再收掉旧会话回待机，连不连由长按决定。
+    const had = sbCpWant() || sbCpVideo();
+    if (had) {
+      try { sbCarPlayMsg({ cmd: "stop" }); } catch (err) {}
+      sbCpWantSet(false);
+      sbCarPlaySet("idle", "");
+      // 旧会话的原生画面盖在 WKWebView 之上，先请壳收掉，否则回 Hello 页看到的还是上一轮画面。
+      if (sbState().page === 6) sbCarPlayMsg({ cmd: "overlay", covered: 0 });
     } else {
       sbCarPlaySet("idle", "");
-      toast("CarPlay 设置已保存");
     }
+    sbSetClose(true);
+    const peerNow = sbCpPeer();
+    const to = sbCpHd() ? "已保存 · 长按 Hello 接收 iPhone"
+             : sbCpLocalOn() ? "已保存 · 长按 Hello 连接"
+             : peerNow.host ? "已保存 · 长按 Hello 连接 iPad"
+             : "已保存 · 长按 Hello 后填 iPad 地址";
+    toast(to);
+    if (sbState().on && sbState().page === 6) sbCarPlayHintPaint();
   };
 }
 function sbSetIsOpen() {
