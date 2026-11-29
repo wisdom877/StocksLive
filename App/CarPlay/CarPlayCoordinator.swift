@@ -717,7 +717,13 @@ final class CarPlayCoordinator: NSObject {
     /// 只要「用户开着投屏」且「会话已经收掉」，就由壳自己守着重连，不再等网页发下一次 startRemote。
     /// 判据：remoteAutoKeep（用户意图，点停止/点叉会清）+ 有 iPad 地址 + 当前无会话。
     private func syncAutoReconnectGuard() {
-        let want = remoteAutoKeep && remoteTarget != nil && !active && !resolvingSSID
+        // stop() 的 defer 可能从非主线程的路径进来（接收端/发现回调的队列）；守护要建
+        // DispatchSource、还要 push 状态，统一回主线程。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.syncAutoReconnectGuard() }
+            return
+        }
+        let want = remoteAutoKeep && remoteTarget != nil && !active && !resolvingSSID && !recovering
         if want {
             guard autoGuardFinder == nil else { return }
             let finder = PeerFinder()
