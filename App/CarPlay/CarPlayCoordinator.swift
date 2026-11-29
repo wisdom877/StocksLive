@@ -79,6 +79,8 @@ final class CarPlayCoordinator: NSObject {
     /// 网页可以整条关掉右侧心率栏：出画面时右侧只留画面，不再挂心率胶囊。
     private var railShow = true
     private var covered = false
+    /// 网页整屏提醒卡（#wk-alarm）在的时候要把原生画面让开，否则卡片被压住、点不到「知道了」。
+    private var alarmCover = false
     private var flip = false
     /// 原生画面在屏幕正中时的位置：拖动时只改 center.x，旋转矩阵保持不动。
     private var stageRestCenter = CGPoint.zero
@@ -264,6 +266,11 @@ final class CarPlayCoordinator: NSObject {
             let seconds = rawAt > 1_000_000_000_000 ? rawAt / 1000 : rawAt
             let date = seconds > 0 ? Date(timeIntervalSince1970: seconds) : Date()
             HeartRateCenter.shared.ingest(bpm, at: date)
+        case "alarm":
+            // 网页弹出「知道了 / 10 分钟后再提醒」这张整屏卡时，原生 stage 在网页之上，
+            // 会把卡整个压住。这里只把画面让开，连接与解码都不动，关掉再放回来。
+            alarmCover = (body["hide"] as? Int ?? 0) != 0
+            applyStageVisibility()
         case "overlay":
             // 网页要压一层整屏设置：先把原生视频层与心率栏收走，关掉设置再放回来。
             covered = (body["covered"] as? Int ?? 0) != 0
@@ -271,7 +278,7 @@ final class CarPlayCoordinator: NSObject {
                 stageDragOffset = 0
                 stage.center = stageRestCenter
             }
-            stage.isHidden = covered || !displayedVideo
+            applyStageVisibility()
             closeButton.isHidden = true
             syncHeartRailVisibility(animated: covered)
             relayout()
@@ -281,7 +288,7 @@ final class CarPlayCoordinator: NSObject {
             stageGrab = true
             stageSettling = false
             stageDragOffset = CGFloat(body["x"] as? Double ?? 0)
-            stage.isHidden = false
+            applyStageVisibility()
             stage.center = CGPoint(x: stageRestCenter.x + stageDragOffset, y: stageRestCenter.y)
         case "stageMove":
             guard stageGrab else { break }
@@ -302,7 +309,7 @@ final class CarPlayCoordinator: NSObject {
                 self.covered = out
                 self.stageSettling = false
                 self.stageDragOffset = 0
-                self.stage.isHidden = out
+                self.applyStageVisibility()
                 self.stage.center = self.stageRestCenter
                 self.syncHeartRailVisibility(animated: out)
             }
@@ -696,7 +703,7 @@ final class CarPlayCoordinator: NSObject {
                 }
                 if !self.displayedVideo {
                     self.displayedVideo = true
-                    self.stage.isHidden = self.covered
+                    self.applyStageVisibility()
                     self.closeButton.isHidden = true
                     self.heartRail.refresh()
                     self.relayout()
@@ -794,7 +801,7 @@ final class CarPlayCoordinator: NSObject {
                 self.lastVideoAt = CACurrentMediaTime()
                 if !self.displayedVideo {
                     self.displayedVideo = true
-                    self.stage.isHidden = self.covered
+                    self.applyStageVisibility()
                     self.closeButton.isHidden = true
                     self.heartRail.refresh()
                     self.relayout()
@@ -857,6 +864,7 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func stop(reason: String?, state: String = "idle", keepRecovery: Bool = false) {
+        alarmCover = false
         guard active || !stage.isHidden || resolvingSSID else { return }
         // 收会话前先把这一轮日志发出去：断开之后再发就没上下文了。
         CarPlayLog.shared.upload(webView: webView, reason: "stop:\(reason ?? "-")")
@@ -1004,6 +1012,11 @@ final class CarPlayCoordinator: NSObject {
             guard let self, !self.active, self.recovering else { return }
             self.restartCurrent(resetRecovery: false)
         }
+    }
+
+    /// 原生画面是否该显示：网页没压层、有画面、网页也没弹出整屏提醒卡。
+    private func applyStageVisibility() {
+        stage.isHidden = alarmCover || covered || !displayedVideo
     }
 
     private func openWiFiSettings() {

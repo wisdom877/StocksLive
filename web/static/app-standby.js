@@ -1940,6 +1940,7 @@ function sbOpen() {
   sbPaintBatt();
   sbMuSync();   // 只有停在音乐页才开 1Hz 镜像；其余页按需再由翻页/歌词层打开
   s.lastTouch = Date.now();
+  s.lastAct = Date.now();       // 刚进待机一定算「人在」，别让旧时间戳直接判成闲置
   s.lastTurn = Date.now();
   sbLayout();
   sbPaintAll();
@@ -2151,6 +2152,8 @@ function sbMuSync() {
 function sbStillOn() {
   const s = sbState();
   if (!s.on || s.still) return;
+  // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧
+  if (Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
   if (s.page === 6 || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;  // 车机画面不冻
   // 正在放歌时也不进静帧：一停推送就要发 stop，audio session 会被降级，歌会断
   if (typeof state !== "undefined" && state.music && state.music.state === "playing") return;
@@ -2847,11 +2850,21 @@ function sbPaintDots() {
   $$("#sb-dots [data-dot]").forEach((b) => b.classList.toggle("on", Number(b.dataset.dot) === s.page));
 }
 
+/* 待机开着时，把四种「人在动」的事件都接到 sbAct：原来只有按下才算，
+   纯滑动看页面、滚轮翻页、键盘上下都会漏掉，于是被当成闲置。 */
+(function () {
+  const evs = ["pointerdown", "touchstart", "wheel", "keydown"];
+  evs.forEach((ev) => {
+    document.addEventListener(ev, () => { try { if (sbState().on) sbAct(); } catch (e) {} }, { capture: true, passive: true });
+  });
+  document.addEventListener("scroll", () => { try { if (sbState().on) sbAct(); } catch (e) {} }, { capture: true, passive: true });
+})();
+
 /* ---------- 点击 / 长按 ---------- */
 function sbDown(e) {
   const s = sbState();
   s.downX = e.clientX; s.downY = e.clientY; s.downAt = Date.now(); s.downEl = e.target;
-  s.lastTouch = Date.now();
+  s.lastTouch = Date.now(); s.lastAct = Date.now();
   sbIdleReset();
 }
 
@@ -2895,6 +2908,17 @@ function sbDimArm() {
     s.dimmed = true;
     try { window.wkBrightness(true); } catch (e) { s.dimmed = false; }
   }, SB_DIM_AFTER);
+}
+
+/* 唯一的「人还在」判定：任何触摸/滑动/滚轮/按键都算。400ms 内重复事件不重复处理。 */
+function sbAct() {
+  const s = sbState();
+  const now = Date.now();
+  s.lastAct = now;
+  if (now - (s.actAt || 0) < 400) { s.lastTouch = now; return; }
+  s.actAt = now;
+  s.lastTouch = now;
+  sbIdleReset();            // 里面会 sbStillOff + sbStillArm + sbDimArm
 }
 
 function sbIdleReset() {
@@ -3166,9 +3190,15 @@ function sbSetClose(instant) {
 /* ---------- 待处理：到点时待机自己上滑，不退出待机 ----------
    以前一到点就 sbClose 掉待机、整屏切到工作页，用户手上正看着待机就被弹走；
    现在改成底部上滑一张面板，当前这条能直接「稍后 / 知道了」，下面顺带列出今天还没做的事。 */
+function sbCpAlarmCover(on) {
+  if (!sbCpVideo() || !sbCpWant()) return;
+  try { sbCarPlayMsg({ cmd: "alarm", hide: on ? 1 : 0 }); } catch (e) {}
+}
+
 function sbDueShow(a) {
   const s = sbState();
   if (!s.on || !a) return;
+  sbCpAlarmCover(true);
   s.due = a;
   const box = $("#sb-due");
   if (!box) return;
@@ -3183,6 +3213,7 @@ function sbDueHide() {
   const box = $("#sb-due");
   if (!box || box.classList.contains("hidden")) return;
   box.classList.remove("on");
+  sbCpAlarmCover(false);
   sbIdleReset();                   // 收起后这一小段先别重排心率/曲线
   setTimeout(() => { if (box && !box.classList.contains("on")) box.classList.add("hidden"); }, 170);
 }
