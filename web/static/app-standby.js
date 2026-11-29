@@ -611,9 +611,8 @@ function sbBindHelloHold() {
     timer = setTimeout(() => {
       timer = 0; pid = null;
       h.classList.remove("press");
-      const page = document.querySelector('#sb .sb-p[data-p="6"]');
-      const st = page && page.dataset.cp;
-      if (st === "starting" || st === "auth" || st === "ready" || st === "video") return;
+      // 不再按状态早退：上一轮会话若停在 starting/ready 没收到 idle，长按就被
+      // 永久挡在门外。统一交给 sbCarPlayStart，它自带 1.2 秒节流与「先 stop 再重起」收敛。
       sbCarPlayStart();
     }, 1000);
   };
