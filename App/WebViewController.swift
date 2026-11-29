@@ -109,15 +109,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         carPlay?.relayout()
-        // 转屏 / 分屏会让 bounds 变，键盘还开着就得按新高度重算一次
-        if kbOverlap > 0, let wv = webView {
-            let target = max(120, view.bounds.height - kbOverlap)
-            if abs(wv.frame.height - target) > 0.5 {
-                var f = wv.frame
-                f.size.height = target
-                wv.frame = f
-            }
-        }
     }
 
     override func viewDidLoad() {

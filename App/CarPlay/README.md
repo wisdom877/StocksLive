@@ -137,3 +137,20 @@ App/CarPlay/
 - 私有 API（`CoreAccessories`）随 iOS 版本可能失效；失败时页面会停在「启动失败」，不会影响其它待机页。
 
 许可：本目录整体按 AGPL-3.0-only 使用；`Vendor/BigInt` 为 MIT；`CarPlayInfo`/`Pairing` 等文件含 GPL-3.0-or-later 来源，详见 `Licenses/`。
+
+## 后台静默与防拆（2026-11-29 01:00 加，0.0.7）
+
+11-29 00:39–00:49 的线上日志是一份反面教材：iPhone 00:41:34 进后台后，四轮会话建立各活 5–11 秒就被拆，
+之后每 60–90 秒重建一次。拆的人不是用户，是两端看门狗——iPhone 收不到心跳（后台被冻结）判 lost，
+iPad 等不到新帧判画面中断，于是互相拆。
+
+四条约束（都在 `CarPlayCoordinator.swift`）：
+
+- **后台不判死**：`scheduleRemoteLostRecovery()` 见 `isBackground` 直接 return；回前台由 `didEnterForeground` 重新判。
+- **先探再拆**：`checkVideoHealth()` 控制连接还在时只 `requestKeyFrame`、阈值拉到 30 秒；控制连接也断才按 8 秒拆。
+- **重建冷却**：iPhone 端 60 秒内最多重建 1 次，两端不会再对着拆。
+- **接收端不保活**：`syncCarPlayKeepAlive()` 只管 `.remoteHost`。iPad 侧那条 `.playback` 静音循环会抢占接收端的
+  `.playAndRecord`，每轮 3 条 `OSStatus -50` 就是它，去掉。
+
+边界：iPhone 进后台时 iOS 本身会停掉画面合成，iPad 上必然没有新帧，这是系统限制，本轮只保证「不瞎拆」，
+不承诺后台继续出画面。要一直有画面，iPhone 得保持前台常亮。

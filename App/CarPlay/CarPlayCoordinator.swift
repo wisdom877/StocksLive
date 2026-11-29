@@ -93,6 +93,8 @@ final class CarPlayCoordinator: NSObject {
     private var lastVideoStallLogAt: CFTimeInterval = 0
     private var videoStartAt: CFTimeInterval = 0
     private var lastRecoveryAt: CFTimeInterval = 0
+    private var lastKeyFrameAskAt: CFTimeInterval = 0
+    private var lastRemoteLostAt: CFTimeInterval = 0
     private var recoveryCount = 0
     private var recovering = false
     /// 后台态：iPhone 侧靠保活继续守会话；iPad 侧只守控制连接、不按「无帧」拆，
@@ -504,9 +506,10 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func syncCarPlayKeepAlive() {
-        // iPhone 远程主机与 iPad 接收端都要后台存活：任何一头一进后台就被挂起，
-        // 另一端就只能干等、最后靠人工长按。本机显示仍只在前台跑。
-        (host as? WebViewController)?.setCarPlayKeepAlive(active && (role == .remoteHost || role == .receiver))
+        // 只有 iPhone 远程主机需要后台保活：它一被挂起，iPad 就没画面。
+        // iPad 接收端不再保活——它本来就靠前台显示，再挂一条 .playback 静音循环
+        // 会抢占接收端的 .playAndRecord，音频包全部 -50（台账第 28 行那条）。
+        (host as? WebViewController)?.setCarPlayKeepAlive(active && role == .remoteHost)
     }
 
     private func beginRemote(target: (host: String, port: UInt16), ssid: String, password: String,
@@ -906,11 +909,26 @@ final class CarPlayCoordinator: NSObject {
             }
             // 每秒一行运行状态：既是验收口径，也替代必须连 Xcode 看 Console 的现状。
             push(state: "stats", message: stage.surface.statsLine())
-            // 分级：3 秒无帧记一笔，8 秒仍无帧才重建。
-            // 3 秒只是「记一笔」不做动作，足够容忍切页/锁屏的瞬时停顿；
-            // 真断了就 8 秒内收掉重来，不让人对着冻屏等二十秒。
+            // 分级：3 秒只记一笔；控制连接还在时先要关键帧、撑到 30 秒；
+            // 控制连接也断了才按 8 秒收掉重来。
             let stalled = now - lastVideoAt
             guard stalled > 3 else { return }
+            // 控制连接还在 = 对端没放手，只是暂时不出帧（多半是 iPhone 进了后台、
+            // 或那头切了页面）。这种静默不能按 8 秒拆：先主动要一帧，再拉到 30 秒。
+            if controlConnected {
+                if now - lastVideoStallLogAt > 3 {
+                    lastVideoStallLogAt = now
+                    log("画面 \(Int(stalled)) 秒无新帧，控制连接仍在，等待对端补帧")
+                }
+                if stalled > 8, now - lastKeyFrameAskAt > 8 {
+                    lastKeyFrameAskAt = now
+                    receiver.requestKeyFrame(reason: "长时间无新帧")
+                }
+                if stalled <= 30 { return }
+                requestRecovery("30 秒没有新画面")
+                return
+            }
+            // 控制连接也断了：对端真放手了，8 秒收掉重来。
             if stalled <= 8 {
                 if now - lastVideoStallLogAt > 3 {
                     lastVideoStallLogAt = now
@@ -1153,6 +1171,8 @@ final class CarPlayCoordinator: NSObject {
         }
         guard active, role == .remoteHost else { return }
         remoteStatusListener?.markFresh()
+        // 后台期间心跳丢了但按规矩没拆；回到前台再判一次，真死才重建。
+        if lastRemoteStatus == "lost" { scheduleRemoteLostRecovery() }
         // WKWebView 在后台可能收不到 evaluateJavaScript；回前台补一次当前状态，
         // 避免页面停在进入后台前的“正在启动/等待”。
         if !lastHealthyRemoteStatus.isEmpty {
@@ -1188,8 +1208,16 @@ final class CarPlayCoordinator: NSObject {
     private func scheduleRemoteLostRecovery() {
         remoteLostWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.active, self.role == .remoteHost,
+            guard let self, self.active, self.role == .remoteHost, !self.isBackground,
                   self.lastRemoteStatus == "lost", !self.recovering else { return }
+            // 后台收不到 UDP 心跳本就正常（iOS 会冻结接收），这时候拆会话等于自己拆自己；
+            // 回前台交给 didEnterForeground 重新判一次。
+            let now = CACurrentMediaTime()
+            guard now - self.lastRemoteLostAt > 60 else {
+                self.log("距上次重建 \(Int(now - self.lastRemoteLostAt)) 秒，先不拆：避免两端对拆")
+                return
+            }
+            self.lastRemoteLostAt = now
             self.log("iPad 心跳持续丢失，重建远程 CarPlay 会话")
             // 发 recover 而不是 stop：iPad 收到后自己 0.4 秒重启接收端，
             // 不再走「网页退避 4 秒再 startReceiver」那条慢路径。
