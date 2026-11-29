@@ -151,7 +151,8 @@ iPad 等不到新帧判画面中断，于是互相拆。
 - **后台不判死**：`scheduleRemoteLostRecovery()` 见 `isBackground` 直接 return；回前台由 `didEnterForeground` 重新判。
 - **先探再拆**：`checkVideoHealth()` 控制连接还在时只 `requestKeyFrame`、阈值拉到 30 秒；控制连接也断才按 8 秒拆。
 - **重建冷却**：iPhone 端 60 秒内最多重建 1 次，两端不会再对着拆。
-- **接收端不保活**：`syncCarPlayKeepAlive()` 只管 `.remoteHost`。iPad 侧那条 `.playback` 静音循环会抢占接收端的
+- **保活只看两个条件**：`syncCarPlayKeepAlive()` 的 `keep = active && .remoteHost || remoteAutoKeep`。前者是「正在投 iPad」，后者是「用户确实要连着、只是这一轮断了」——断线期间也挂着 audio 保活，进程活着才有机会自己连回去；点停止、切本机、切接收端三处都把 `remoteAutoKeep` 清掉。
+- **接收端不保活**：`.receiver` 不挂保活，等连靠 PeerAnnouncer 与定时器。iPad 侧那条 `.playback` 静音循环会抢占接收端的
   `.playAndRecord`，每轮 3 条 `OSStatus -50` 就是它，去掉。
 
 边界：iPhone 进后台时 iOS 本身会停掉画面合成，iPad 上必然没有新帧，这是系统限制，本轮只保证「不瞎拆」，

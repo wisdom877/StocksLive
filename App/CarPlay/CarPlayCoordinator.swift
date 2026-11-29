@@ -212,6 +212,9 @@ final class CarPlayCoordinator: NSObject {
         case "startReceiver":
             // iPad 只做接收端，不启动本机探针。
             role = .receiver
+            // 接收端不留「断线保活」意图：它的等连靠 PeerAnnouncer 与定时器，
+            // 再叠一条 .playback 静音循环只会去抢接收端的 .playAndRecord（OSStatus -50）。
+            remoteAutoKeep = false
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0

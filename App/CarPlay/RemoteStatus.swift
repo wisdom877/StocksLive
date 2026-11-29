@@ -63,7 +63,7 @@ final class RemoteStatusListener {
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
             // 2026-11-29：5 秒判丢改成 1.6 秒，tick 同步压到 0.5 秒（1 秒 tick 下 1.6 会落成 2 秒）。
-            // 桥接是同屋 Wi-Fi，1 秒一个包，连丢两拍就够判定。
+            // 桥接是同屋 Wi-Fi，心跳 0.8 秒一个包，连丢两拍（1.6 秒）就够判定。
             guard let self, !self.reportedLost, Date().timeIntervalSince(self.lastPacketAt) > 1.6 else { return }
             self.reportedLost = true
             self.report("lost")
