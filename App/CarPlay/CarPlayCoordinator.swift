@@ -81,6 +81,10 @@ final class CarPlayCoordinator: NSObject {
     private var covered = false
     /// 网页整屏提醒卡（#wk-alarm）在的时候要把原生画面让开，否则卡片被压住、点不到「知道了」。
     private var alarmCover = false
+    // 网页上的普通弹层（提醒卡、到点面板、持仓/提醒/待机设置等 sheet）：这里单独记一遍，
+    // 关掉时只恢复到「打开前」的样子，不去动 covered 的语义，免得和设置页那套互相踩。
+    private var sheetCover = false
+    private var stageHiddenBeforeSheet = false
     private var flip = false
     /// 原生画面在屏幕正中时的位置：拖动时只改 center.x，旋转矩阵保持不动。
     private var stageRestCenter = CGPoint.zero
@@ -285,6 +289,25 @@ final class CarPlayCoordinator: NSObject {
             // 会把卡整个压住。这里只把画面让开，连接与解码都不动，关掉再放回来。
             alarmCover = (body["hide"] as? Int ?? 0) != 0
             applyStageVisibility()
+        case "sheet":
+            // 任意网页弹层压上来：原生 stage 永远在 WebView 之上，只能先让开；
+            // open:0 时只还原到打开前的可见性，不猜页面状态。
+            let sheetOpen = (body["open"] as? Int ?? 0) != 0
+            if sheetOpen != sheetCover {
+                if sheetOpen {
+                    stageHiddenBeforeSheet = stage.isHidden
+                    sheetCover = true
+                    closeButton.isHidden = true
+                } else {
+                    sheetCover = false
+                }
+                applyStageVisibility()
+                if !sheetOpen {
+                    stage.isHidden = stageHiddenBeforeSheet || covered || alarmCover || !displayedVideo
+                    relayout()
+                }
+                syncHeartRailVisibility(animated: sheetOpen)
+            }
         case "overlay":
             // 网页要压一层整屏设置：先把原生视频层与心率栏收走，关掉设置再放回来。
             covered = (body["covered"] as? Int ?? 0) != 0
@@ -1057,7 +1080,7 @@ final class CarPlayCoordinator: NSObject {
 
     /// 原生画面是否该显示：网页没压层、有画面、网页也没弹出整屏提醒卡。
     private func applyStageVisibility() {
-        stage.isHidden = alarmCover || covered || !displayedVideo
+        stage.isHidden = sheetCover || alarmCover || covered || !displayedVideo
     }
 
     private func openWiFiSettings() {
@@ -1175,7 +1198,7 @@ final class CarPlayCoordinator: NSObject {
     /// 没出画面、或不在横向留白里时收起。心率暂时为空也保留胶囊：
     /// 网页会把最新样本同步进来，先显示「—」比整条消失更像一个稳定的仪表。
     private func syncHeartRailVisibility(animated: Bool = false) {
-        let visible = active && displayedVideo && railAllowed && railShow && !covered
+        let visible = active && displayedVideo && railAllowed && railShow && !covered && !sheetCover
         if visible {
             heartRail.isHidden = false
             if animated {
