@@ -6,8 +6,11 @@ if (!window.__wkTickStarted) {
     try { wkTickAll(); } catch (e) {}
     const strip = document.getElementById("wk-next");
     const cd = !!(strip && strip.querySelector("[data-cd]"));
-    const fast = (typeof state !== "undefined" && (state.view === "work" || state.wkRing || cd));
-    setTimeout(tickLoop, fast ? 1000 : 4000);
+    // 页面不可见时不再按 1 秒走：隐藏的界面没有秒要看，后台只留 20 秒一次的空转兜底
+    const sbOn = typeof sbIsOn === "function" && sbIsOn();
+    const fast = !document.hidden && !sbOn && (typeof state !== "undefined" && (state.view === "work" || state.wkRing || cd));
+    // 待机整屏盖着时主界面没人看：降回 20 秒，别和待机自己的拍子叠成两套 1Hz
+    setTimeout(tickLoop, (document.hidden || sbOn) ? 20000 : (fast ? 1000 : 4000));
   };
   setTimeout(tickLoop, 1000);
   setTimeout(() => { wkRenderNext(); }, 800);

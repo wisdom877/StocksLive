@@ -702,7 +702,7 @@ let autoNoteTimer = null;
 function watchAutoNotes() {
   if (autoNoteTimer) return;
   autoNoteTimer = setInterval(async () => {
-    if (state.view !== "note" || document.hidden) return;
+    if (state.view !== "note" || document.hidden || window.__sbSolo) return;
     const ae = document.activeElement;
     if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
     const sh = $("#sheet");
@@ -1072,10 +1072,12 @@ function nextResumeAt() {
 }
 
 function pollDelay() {
+  // HD 车机专用档：CarPlay 连着且车机页定住，行情轮询全停（退出由 sbSoloSync 调 schedulePoll 恢复）
+  if (window.__sbSolo) return 3600000;
   if (!isQuoteView()) return 60000;
-  // 盘中 8 秒一拍：原来 5 秒会让基带一直醒着，行情半天也不见得变一次；
-  // 详情页还有 SSE 3 秒推送兜住细看，列表页没必要这么密。
-  if (marketOpen()) return 8000;
+  // 盘中 15 秒一拍：列表本身已经是单元格级更新（patchBoardQuotes），一秒内价格变不动几次；
+  // 详情页还有 SSE 3 秒推送兜住细看，列表按 15 秒刷新，射频唤醒直接砍半。
+  if (marketOpen()) return 15000;
   if (!state.resumeAt) state.resumeAt = nextResumeAt();
   const until = state.resumeAt - Date.now();
   // 距开盘/午休恢复不到 1 分钟：精确睡到边界；已经过点则 15s 后复查，
@@ -1102,6 +1104,7 @@ async function refreshVisible(silent) {
 
 async function runPoll() {
   if (!["feed", "hold", "watch"].includes(state.view)) return;
+  if (window.__sbSolo) return schedulePoll(3600000);   // 车机专用档：一个字节都不拉
   // 页面在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着
   if (document.hidden) return schedulePoll(60000);
   // 待机整屏盖着时 #app 只是 visibility:hidden，DOM 还在：别再按盘中节奏拉数据、重建隐藏列表
@@ -2923,9 +2926,12 @@ function muFetchLyric(m) {
     state.lyric = (d && d.ok && d.hit) ? { key, entries: lrcParse(d.lrc), msg: "" }
       : { key, entries: [], msg: (d && d.error) || "没匹配到歌词" };
     if (typeof sbMuPaint === "function") sbMuPaint();
+    // 歌词一到就重画歌词层：以前只靠待机 1 秒 tick 顺带刷，节流后首开要等下一拍
+    if (typeof sbLyrPaint === "function") { try { sbLyrPaint(); } catch (e) {} }
   }).catch(() => {
     state.lyric = { key, entries: [], msg: "歌词接口取不到" };
     if (typeof sbMuPaint === "function") sbMuPaint();
+    if (typeof sbLyrPaint === "function") { try { sbLyrPaint(); } catch (e) {} }
   });
 }
 
