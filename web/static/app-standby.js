@@ -248,6 +248,16 @@ var SB_CP_LAST = -1;
    网页就退回原来「一把收起」的做法，不能对着不认识的壳发新指令。 */
 var sbCpCaps = {};
 
+/* 现场取证：长按到连接这条链上每一步都发一个 1px 请求，落到 nginx access log，
+   这样不必靠猜——哪一步没打出来，断点就是哪一步。目标路径是 404，不影响业务。 */
+function sbCpTrace(tag) {
+  try {
+    const img = new Image();
+    img.width = 1; img.height = 1;
+    img.src = "/stocks/cptrace/" + tag + ".gif?t=" + Date.now();
+  } catch (e) {}
+}
+
 function sbCarPlayMsg(payload) {
   try {
     const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkCarPlay;
@@ -600,6 +610,8 @@ function sbBindHelloHold() {
     if (fired) return;
     fired = true;
     cleanup();
+    window.__sbCpHoldAt = Date.now();
+    sbCpTrace("hold");
     // 把「按到没到」写在屏幕上：只剩震动时人看不出走到哪一步，这句是最好的现场证据。
     const hint = $("#sb-cp-hint");
     if (hint) hint.textContent = "已触发 · 正在连接…";
@@ -641,6 +653,7 @@ window.wkCarPlayState = function (payload) {
   if (st === "credentials") {
     // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址只有「设置 → 连接信息」一个入口。
     // 壳缺 Wi-Fi 凭据时先停掉自动重试（重试也起不来），直接把人送到设置页，填完长按即可。
+    sbCpTrace("cred");
     sbCpWantSet(false);
     sbCarPlaySet("failed", "未配置 Wi-Fi");
     toast(String(p.msg || "先去设置填 Wi-Fi 名和密码"));
@@ -654,6 +667,7 @@ window.wkCarPlayState = function (payload) {
 /* 用户一旦开始过这一轮 CarPlay，就把 Want 留着：壳被系统停掉、网断掉、
    App 被杀掉再开，都靠它自动把同一角色重新拉起来，不再让人滑回本页长按。 */
 function sbCarPlayStartNow() {
+  sbCpTrace("now");
   const c = sbCpConfig();
   sbCpRetryClear();
   if (sbCpHd()) {
@@ -674,7 +688,9 @@ function sbCarPlayStartNow() {
     let localSSID = "";
     try { localSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
     sbCpAudioYield(true);
+    sbCpTrace(localSSID ? "localSendSsid" : "localSendNoSsid");
     if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c, localSSID ? { ssid: localSSID } : {}))) {
+      sbCpTrace("localNoBridge");
       sbCpWantSet(false);
       sbCarPlaySet("failed", "当前壳版本不支持本机 CarPlay"); return;
     }
@@ -702,6 +718,7 @@ function sbCarPlayStartNow() {
 
 var sbCarPlayStartAt = 0;
 function sbCarPlayStart() {
+  sbCpTrace("start");
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
   const st = (page && page.dataset.cp) || "idle";
   // 上一次会话停在 starting/auth/ready/waiting/video 时，壳里其实还占着 active，
@@ -710,6 +727,7 @@ function sbCarPlayStart() {
   const busy = st === "starting" || st === "auth" || st === "ready" ||
                st === "waiting" || st === "video" || st === "connected";
   if (busy && Date.now() - sbCarPlayStartAt > 1200) {
+    sbCpTrace("startBusy");
     sbCarPlayStartAt = Date.now();
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("idle", "");
@@ -718,12 +736,15 @@ function sbCarPlayStart() {
     }, 360);
     return;
   }
-  if (Date.now() - sbCarPlayStartAt < 1200) return;
+  if (Date.now() - sbCarPlayStartAt < 1200) { sbCpTrace("startThrottle"); return; }
   sbCarPlayStartAt = Date.now();
   sbCarPlayStartNow();
 }
 
 function sbCarPlayHintPaint() {
+  // 刚长按触发过的 6 秒内不覆盖提示，否则「已触发 · 正在连接…」会被这条立刻刷回「长按…」，
+  // 人看到的就是「按了没反应」。
+  if (window.__sbCpHoldAt && Date.now() - window.__sbCpHoldAt < 6000) return;
   const hint = $("#sb-cp-hint");
   if (!hint) return;
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
