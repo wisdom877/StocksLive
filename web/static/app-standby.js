@@ -659,6 +659,8 @@ window.wkCarPlayState = function (payload) {
     window.__sbCpHoldAt = Date.now();
     sbCpWantSet(false);
     sbCarPlaySet("failed", "需要 Wi-Fi 名与密码");
+    const hNow = $("#sb-cp-hint");
+    if (hNow) { hNow.textContent = "点这里填 Wi-Fi 名和密码"; hNow.onclick = () => sbSetOpen(); }
     toast("本机 CarPlay 要 Wi-Fi 名和密码：点提示行进设置填一次");
     sbSetOpen();
     return;
@@ -2339,7 +2341,14 @@ function sbSetLinkSaveState() {
   if (b) b.disabled = !sbSetLinkDirty();
 }
 function sbCpLinkSave() {
-  const ssid = ((($("#sb-set-link-ssid") || {}).value) || "").trim();
+  // 系统不给读当前 SSID 时，本机路径只需要一个合法的网络标识（壳只校验非空且 ≤32 字节）。
+  // 空着就不让人干等：先按占位名 CarPlay 存一次，点一下保存即可开跑；连不上再换成手机顶部的真实 Wi‑Fi 名。
+  let ssid = ((($("#sb-set-link-ssid") || {}).value) || "").trim();
+  if (!ssid && sbCpLocalOn()) {
+    ssid = "CarPlay";
+    const el = $("#sb-set-link-ssid");
+    if (el) el.value = ssid;
+  }
   const password = (($("#sb-set-link-pwd") || {}).value) || "";
   const host = ((($("#sb-set-link-host") || {}).value) || "").trim();
   let port = Number((($("#sb-set-link-port") || {}).value) || 7000);
@@ -2939,6 +2948,11 @@ function sbSetOpen() {
   requestAnimationFrame(() => { if (box && !box.classList.contains("hidden")) box.classList.add("on"); });
   // 原生 CarPlay 画面是 UIView，盖在 WKWebView 之上；设置要看得见，必须先请壳把画面收起来。
   if (sbCpVideo()) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
+  // 本机缺凭据时，焦点直接落在 Wi‑Fi 名那一行：四行并排，人找不着要填哪一个。
+  setTimeout(() => {
+    const ssidEl = $("#sb-set-link-ssid");
+    if (ssidEl && !ssidEl.value) { try { ssidEl.focus(); } catch (e) {} }
+  }, 260);
   sbIdleReset();
 }
 function sbSetClose(instant) {
