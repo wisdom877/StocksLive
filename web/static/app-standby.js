@@ -1862,9 +1862,13 @@ function sbClose(instant) {
   clearInterval(s.pinTimer); s.pinTimer = null;
   // 人可能正停在别的轮播页上，会话照样要收干净，不能留下没人管的 CarPlay 连接。
   const cpLive = sbCpVideo() || sbCpWant();
+  // 本机显示（local）没有对端可留：退出待机后没有任何页面承载它，原生画面会直接
+  // 盖在主界面上（2026-11-29 实测）。所以先收画面，再按下面那条 stop 收掉会话。
+  const cpLocalNow = !sbCpHd() && sbCpLocalOn();
+  if (cpLocalNow && cpLive) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
   // iPhone 远程主机退出待机不该拆会话：它不负责画面，拆了以后对端会静默挂死，
   // 而且重连入口都挂在待机页上。保留意图、留着重试，回到待机页再自动续上。
-  const cpKeep = cpLive && !sbCpHd();
+  const cpKeep = cpLive && !sbCpHd() && !cpLocalNow;
   if (cpKeep) {
     sbCpRetryArm();
   } else {
