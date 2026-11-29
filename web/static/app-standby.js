@@ -2450,7 +2450,10 @@ function sbCpPeerAuto(host, port) {
     hint.onclick = () => sbSetOpen();
     sbCpRetryClear();
   }
-  if (changed && st === "waiting" && !sbCpHd() && Date.now() - sbCpPeerAutoAt > 3000) {
+  // 地址变了就重开一次——但只在「网页自己守」的时候（本机/无壳场景）。
+  // iPhone 投 iPad 时壳自己会在发现到新地址 0.3 秒内用新地址重建（handleDiscoveredPeer），
+  // 网页再插一脚就会把壳那个刚要起来的会话又拆掉。
+  if (changed && st === "waiting" && !sbCpHd() && !sbCpNativeOwns() && Date.now() - sbCpPeerAutoAt > 3000) {
     sbCpPeerAutoAt = Date.now();
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("idle", "");
