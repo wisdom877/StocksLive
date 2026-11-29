@@ -684,6 +684,7 @@ window.wkCarPlayState = function (payload) {
     sbSetOpen();
     return;
   }
+  if (st === "peer") { sbCpPeerAuto(p.ip, p.port); return; }
   if (st === "link") { sbCpLinkShow(p); return; }
   sbCarPlaySet(st, String(p.msg || ""));
 };
@@ -2260,6 +2261,37 @@ function sbCpPeerSave(host, port) {
     localStorage.setItem("cpHost", h);
     localStorage.setItem("cpPort", String(p));
   } catch (e) {}
+}
+/* 壳在局域网里问「谁在等连」，iPad 把自己的真实地址回过来，这里自动填上。
+   只在「本来就没连上」时接管并重启一次：已经出画面的会话绝不打断。
+   地址来源是壳的实时应答，所以热点重开、DHCP 换号也能自己纠正。 */
+var sbCpPeerAutoAt = 0;
+function sbCpPeerAuto(host, port) {
+  const h = String(host || "").trim();
+  if (!h) return;
+  let p = Number(port);
+  if (!(p >= 1 && p <= 65535)) p = 7000;
+  const old = sbCpPeer();
+  const changed = old.host !== h || old.port !== p;
+  sbCpPeerSave(h, p);
+  const hi = $("#sb-set-link-host"), pi = $("#sb-set-link-port");
+  if (hi) hi.value = h;
+  if (pi) pi.value = String(p);
+  sbCpTrace("peer");
+  const page = document.querySelector('#sb .sb-p[data-p="6"]');
+  const st = (page && page.dataset.cp) || "idle";
+  const hint = $("#sb-cp-hint");
+  if (hint && !sbCpHd() && (changed || st === "waiting")) {
+    hint.textContent = `已自动找到 iPad · ${h}:${p}`;
+    hint.onclick = () => sbSetOpen();
+    sbCpRetryClear();
+  }
+  if (changed && st === "waiting" && !sbCpHd() && Date.now() - sbCpPeerAutoAt > 3000) {
+    sbCpPeerAutoAt = Date.now();
+    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
+    sbCarPlaySet("idle", "");
+    setTimeout(() => { if (sbState().on) sbCarPlayStartNow(); }, 360);
+  }
 }
 function sbCpPeerHint() {
   if (sbCpLocalOn()) return "长按 Hello 在本机显示 CarPlay";

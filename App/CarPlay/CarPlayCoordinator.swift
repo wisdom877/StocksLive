@@ -58,6 +58,10 @@ final class CarPlayCoordinator: NSObject {
     private var remoteStatusListener: RemoteStatusListener?
     private var remoteStatusBeacon: RemoteStatusBeacon?
     private var remoteControlListener: RemoteControlListener?
+    /// 局域网自动发现：iPad 应答「谁在等连」，iPhone 侧据此拿到当前真实地址。
+    private var peerAnnouncer: PeerAnnouncer?
+    private var peerFinder: PeerFinder?
+    private var discoveredPeer = ""
     private var localStallRetries = 0
     private var remoteLostWork: DispatchWorkItem?
     /// iPad 接收端 watchdog 会重启监听，iPhone 的 iAP2 探针不会自动再发
@@ -584,6 +588,28 @@ final class CarPlayCoordinator: NSObject {
         do { try listener.start(port: RemoteStatusPacket.port) }
         catch { log("远程状态监听失败：\(error.localizedDescription)") }
         remoteStatusListener = listener
+
+        // 自动发现 iPad：广播问一句，iPad 用真实地址回一句，拿到就推给网页自动填写。
+        // 不挡在握手前面：发现失败只影响「自动填」，不影响用户手填的地址。
+        let finder = PeerFinder()
+        finder.onPeer = { [weak self] ip, port in
+            guard let self, self.active, self.role == .remoteHost else { return }
+            self.handleDiscoveredPeer(ip: ip, port: port)
+        }
+        finder.start()
+        peerFinder = finder
+    }
+
+    /// iPad 报上来的「当前真实地址」：和网页里填的不一样才推，
+    /// 避免每 2 秒一次发现把提示行一直刷。
+    private func handleDiscoveredPeer(ip: String, port: UInt16) {
+        guard !ip.isEmpty, port > 0 else { return }
+        let key = "\(ip):\(port)"
+        guard key != discoveredPeer else { return }
+        discoveredPeer = key
+        log("自动发现 iPad \(key)")
+        push(state: "peer", message: "已自动找到 iPad · \(key)",
+             extra: ["ip": ip, "port": Int(port), "peer": 1])
     }
 
     private func beginReceiver() {
@@ -627,6 +653,12 @@ final class CarPlayCoordinator: NSObject {
         push(state: "caps", message: "stage")
         push(state: "starting", message: "正在启动 iPad 接收端…")
         log("会话开始 role=receiver 监听端口 7000")
+
+        // 先开始应答广播询问：iPhone 一进门就能拿到「这台 iPad 现在在哪个地址」，
+        // 免得人对着屏幕抄一个 DHCP 已经换掉的旧地址。
+        let announcer = PeerAnnouncer()
+        announcer.start(address: address, port: 7000)
+        peerAnnouncer = announcer
 
         receiver.onLog = { [weak self] line in self?.log(line) }
         receiver.onFailure = { [weak self] message in
@@ -843,6 +875,9 @@ final class CarPlayCoordinator: NSObject {
         remoteStatusBeacon?.stop(); remoteStatusBeacon = nil
         remoteStatusListener?.stop(); remoteStatusListener = nil
         remoteControlListener?.stop(); remoteControlListener = nil
+        peerAnnouncer?.stop(); peerAnnouncer = nil
+        peerFinder?.stop(); peerFinder = nil
+        discoveredPeer = ""
         lastRemoteStatus = ""
         lastHealthyRemoteStatus = ""
         probe.stop()
