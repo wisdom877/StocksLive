@@ -121,6 +121,11 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(enterForeground),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
+        // 系统是在「失活之后」才给窗口拍照留快照的。要盖住网页内容，就必须在 willResignActive
+        // 这一刻把启动层落到屏幕上；等 didEnterBackground 再盖，快照已经是上一帧的持仓页了——
+        // 回前台第一眼还是内容，随后才冒出 Wisdom，顺序正好倒过来。
+        NotificationCenter.default.addObserver(self, selector: #selector(willResignActive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
 
@@ -179,6 +184,13 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     @objc private func onActive() {
+        if bootHeldForResume, !wentBackground {
+            // 只被控制中心/通知栏/来电横幅打断，压根没进后台：立刻撤盖，不留一闪而过的 Wisdom
+            bootHeldForResume = false
+            boot?.dropInstant()
+            boot = nil
+        }
+        wentBackground = false
         sendForeground()
         guard errorShown else { return }
         autoRetry = 0
@@ -202,6 +214,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     /// 切后台时预置的启动层：回前台用来接住系统快照，避免"先看到网页内容、再出加载动画"。
     private var bootHeldForResume = false
+    /// 这一轮失活有没有真的进到后台：只被控制中心/通知栏打断时，回前台要立刻撤盖，不留闪
+    private var wentBackground = false
 
     private func addBoot() {
         // 已经盖着启动层就不再重建：重试/网络恢复时重播一遍淡入，看起来像"又启动了一次"。
@@ -217,6 +231,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             b.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         b.start()
+        view.bringSubviewToFront(b)   // 原生浮层（键盘/工具条）后加过，封面必须压在最上面
         boot = b
     }
 
@@ -876,7 +891,13 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         syncStandbyPlayer()
     }
 
+    @objc private func willResignActive() {
+        // 抢在系统拍照之前把封面提交上屏（见 viewDidLoad 里的说明）
+        holdBootForResume(flush: true)
+    }
+
     @objc private func enterBackground() {
+        wentBackground = true
         setStandbyDim(false)          // 切后台先还原系统亮度，别把整块屏留在暗档
         syncStandbyPlayer()
         holdBootForResume()
@@ -884,11 +905,20 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     /// 进后台就把启动层"就位"盖上（不播动画）：系统留下的快照因此是这一层，
     /// 回前台第一帧直接是它，不会再先闪一下上次的网页内容。
-    private func holdBootForResume() {
+    private func holdBootForResume(flush: Bool = false) {
         guard !errorShown else { return }         // 失败态正写着，别把她盖掉
         guard !standbyOn else { return }         // 待机/床头钟在跑时不盖：快照要留住表盘，不能变成 Wisdom
         if boot == nil { addBoot() }
-        boot?.hold()
+        guard let b = boot else { return }
+        b.hold()
+        if flush {
+            // 只加视图不 commit，系统拍照时这一层还在图层树外，快照依旧是网页内容。
+            view.bringSubviewToFront(b)
+            b.setNeedsLayout()
+            b.layoutIfNeeded()
+            view.layoutIfNeeded()
+            CATransaction.flush()
+        }
         bootHeldForResume = true
     }
 

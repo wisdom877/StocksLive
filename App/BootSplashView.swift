@@ -230,6 +230,15 @@ final class BootSplashView: UIView {
         sub.alpha = 1
     }
 
+    /// 立刻撤盖、不播动画：只给"假失活"用（控制中心/通知栏），多留一帧都会看着像闪屏。
+    func dropInstant() {
+        hintTimer?.invalidate()
+        hintTimer = nil
+        layer.removeAllAnimations()
+        alpha = 0
+        removeFromSuperview()
+    }
+
     /// 回前台且无需重载：0.2 秒内让开，别让人等一段动画。
     func finishFast() {
         hintTimer?.invalidate()
