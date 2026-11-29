@@ -204,7 +204,10 @@ final class CarPlayAudio {
 
         } catch {
             rejected += 1
-            if rejected <= 3 { onLog?(CWL("音频数据包被拒绝：{1}", [String(describing: error.localizedDescription)])) }
+            if rejected <= 3 {
+                let ns = error as NSError
+                onLog?(CWL("音频数据包被拒绝：{1}（{2} {3}）", [String(describing: error.localizedDescription), String(describing: ns.domain), String(describing: ns.code)]))
+            }
         }
     }
     #if os(iOS)
@@ -439,18 +442,44 @@ final class NativeAudioDecoder {
             guard let input = AVAudioFormat(streamDescription: &description), let codec = AVAudioConverter(from: input, to: output) else {
                 throw ProtocolError.malformed(CWL("{1} 解码器不可用", [String(describing: format.name)]))
             }
-            if format.isAAC { codec.magicCookie = Data(format.sampleRate == 44100 ? [0x12, 0x10] : [0x11, 0x90]) }
-            codec.primeMethod = .none
+            if format.isAAC { codec.magicCookie = Self.aacCookie(rate: format.sampleRate, channels: format.channels) }
+            // .none 会让第一包被当成“还没预热”直接失败；AAC-LC 每包独立，.normal 更稳。
+            codec.primeMethod = .normal
             compressed = input; converter = codec
         }
     }
+    /// AAC 的 AudioSpecificConfig（两字节）：objectType=2(AAC-LC) + 频率索引 + 声道配置。
+    /// 之前按 44.1k/48k 写死两个常量，换采样率或声道就直接解不动。
+    static func aacCookie(rate: Int, channels: Int) -> Data {
+        let frequency: Int
+        switch rate {
+        case 96000: frequency = 0
+        case 88200: frequency = 1
+        case 64000: frequency = 2
+        case 48000: frequency = 3
+        case 44100: frequency = 4
+        case 32000: frequency = 5
+        case 24000: frequency = 6
+        case 22050: frequency = 7
+        case 16000: frequency = 8
+        case 12000: frequency = 9
+        case 11025: frequency = 10
+        case 8000: frequency = 11
+        default: frequency = rate >= 48000 ? 3 : 4
+        }
+        let value = (2 << 11) | ((frequency & 0xF) << 7) | ((max(1, min(2, channels)) & 0xF) << 3)
+        return Data([UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)])
+    }
+
     func decode(_ payload: Data) throws -> AVAudioPCMBuffer? {
         guard !payload.isEmpty, payload.count <= 65507 else { throw ProtocolError.malformed(CWL("音频载荷大小")) }
         if let converter, let compressed {
             let input = AVAudioCompressedBuffer(format: compressed, packetCapacity: 1, maximumPacketSize: payload.count)
             input.packetCount = 1; input.byteLength = UInt32(payload.count)
             payload.withUnsafeBytes { input.data.copyMemory(from: $0.baseAddress!, byteCount: payload.count) }
-            input.packetDescriptions?.pointee = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: format.isOpus ? 0 : 1024, mDataByteSize: UInt32(payload.count))
+            // AAC 每包固定 1024 帧由 format 的 mFramesPerPacket 表达；这里再写 1024 会让
+            // 某些解码器按“变长包”校验失败，返回 OSStatus -50（iPad 端一直没声就是它）。
+            input.packetDescriptions?.pointee = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(payload.count))
             guard let pcm = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: format.isOpus ? AVAudioFrameCount(format.sampleRate * 120 / 1000) : 1024) else { throw ProtocolError.malformed(CWL("AAC 输出缓冲区")) }
             var supplied = false, error: NSError?
             let status = converter.convert(to: pcm, error: &error) { _, state in
