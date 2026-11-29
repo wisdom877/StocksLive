@@ -4937,3 +4937,12 @@ html:not(.wk-hd) #sb .sb-top{height:calc(var(--sb-u) * 38px)}
 /* 左栏整体下移让开顶部条（10–48），日历页上下内边距同步：日期从 52 起，心率胶囊跟着下移 */
 html:not(.wk-hd) #sb .sb-p.sb-cal{padding-top:calc(var(--sb-u) * 52px)}
 html:not(.wk-hd) #sb .sb-cal-hr{top:calc(var(--sb-u) * 52px)}
+
+/* ================= 车机页：固定键收起时，翻转键占掉空出来的槽位 =================
+   左列按「返回 / 设置 / [固定] / 翻转」竖排；车机页固定键收起后，那个 42u 的槽位
+   就空着，下方翻转孤零零悬在底边。这里让翻转上移一格、高度补成两格，
+   底边不动、左右不动，只改上下与高度。手动固定过（固定键仍在）时不生效。 */
+#sb.sb-cp-video.sb-cp-nopin .sb-flip{
+  top:calc(100% - var(--sb-u) * 117px);
+  height:calc(var(--sb-u) * 92px);
+}

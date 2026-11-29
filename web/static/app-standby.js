@@ -385,9 +385,16 @@ function sbCpResume() {
   if (sbSetIsOpen()) return;                      // 设置页里改信息时先别自动续连
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
   const st = (page && page.dataset.cp) || "idle";
-  // waiting / listening 也是活着的会话：最多是等对端，不能再发一条 start 把原会话顶掉。
-  if (st === "video" || st === "starting" || st === "auth" || st === "ready" ||
-      st === "waiting" || st === "listening" || st === "connected") return;
+  // 视频/已连接不打扰；等待态（starting/auth/ready/waiting/listening）只有在原地卡了
+  // 8 秒以上才算「对端没了」——iPad 被清后台、断网时壳不一定立刻回错误，
+  // 界面就一直停在「等待 iPad 确认」，人只能手动点。回到前台也走这条，自动重来。
+  if (st === "video" || st === "connected") return;
+  if (st === "starting" || st === "auth" || st === "ready" || st === "waiting" || st === "listening") {
+    const at = Number((page && page.dataset.cpat) || 0);
+    if (!at || Date.now() - at < 8000) return;
+    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
+    sbCarPlaySet("idle", "");
+  }
   if (Date.now() - sbCpResumeAt < 2600) return;
   sbCpResumeAt = Date.now();
   sbCarPlayStart();
@@ -412,7 +419,7 @@ function sbCpRetryArm() {
   s.cpRetryN = n;
   // 前 8 次 3–10 秒快退避（断了就别让人干等）；第 9–12 次 20 秒；之后固定 60 秒，
   // 对端真关机也不会把电耗光，回来还能自己接上。
-  const delay = (n > 12 ? 60 : (n <= 8 ? Math.min(10, 1 + n * 2) : 20)) * 1000;
+  const delay = (n > 24 ? 60 : (n <= 20 ? Math.min(6, 1 + n * 2) : 20)) * 1000;
   sbCpRetryTimer = setTimeout(() => {
     sbCpRetryTimer = 0;
     const cur = sbState();
@@ -442,7 +449,7 @@ function sbCpBeatStart() {
     // 等待态卡住：握手没有回调就自己收掉重来，不用等人滑回待机页按 22 秒长等。
     if (waiting) {
       const at = Number(page.dataset.cpat) || 0;
-      if (at && Date.now() - at > 15000) {
+      if (at && Date.now() - at > 8000) {
         try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
         sbCarPlaySet("failed", "连接超时，正在自动重试");
       }
@@ -470,7 +477,7 @@ function sbCpWaitArm(state) {
     // 原生探测/握手没有回调时，网页不能陪着无限等。到点主动收掉会话，再自动重来。
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("failed", "连接超时，正在自动重试");
-  }, 15000);
+  }, 8000);
 }
 
 function sbCarPlaySet(state, message) {
@@ -805,7 +812,11 @@ function sbCarPlayPage(idx) {
     // 滑回/停在本页，右侧心率胶囊复位。
     // 等卡片滑完再让胶囊淡回来，别在补间中途突然弹出。
     setTimeout(() => {
-      if (sbCpVideo() && sbState().page === 6) sbCarPlayMsg({ cmd: "rail", show: 1 });
+      if (!sbCpVideo() || sbState().page !== 6) return;
+      // 2026-11-29：iPad 横屏的心率是网页自绘的 #sb-cp-hband，原生条必须一直收着；
+      // 这里原来无条件 show:1，滑回车机页就把原生条又放出来，和新条叠成两条。
+      sbCarPlayMsg({ cmd: "rail", show: sbCpHd() ? 0 : 1 });
+      if (sbCpHd()) sbCpHeartBandPaint();
     }, 460);
     // 轮播回来时把画面放回去：这一轮会话从头到尾没停过，不需要重新握手。
     // 拖动补完动画期间由原生自己归位，这里别再插一条 overlay 把它拽回正中。
@@ -2207,6 +2218,8 @@ window.sbForeground = function () {
   sbSnapHide();
   sbResyncMusic();
   if (sbBoot && !sbBoot.finished && sbBoot.minOk && window.innerWidth > window.innerHeight + 1) sbBootFinish();
+  // 车机页守着重连时，壳一叫醒就先试一次：人打开 App 就该自己连上，不用再点长按。
+  if (sbCpWant()) setTimeout(() => { if (!document.hidden) sbCpResume(); }, 600);
 };
 
 function sbKey(e) {
