@@ -84,7 +84,6 @@ final class CarPlayCoordinator: NSObject {
     // 网页上的普通弹层（提醒卡、到点面板、持仓/提醒/待机设置等 sheet）：这里单独记一遍，
     // 关掉时只恢复到「打开前」的样子，不去动 covered 的语义，免得和设置页那套互相踩。
     private var sheetCover = false
-    private var stageHiddenBeforeSheet = false
     private var flip = false
     /// 原生画面在屏幕正中时的位置：拖动时只改 center.x，旋转矩阵保持不动。
     private var stageRestCenter = CGPoint.zero
@@ -294,18 +293,12 @@ final class CarPlayCoordinator: NSObject {
             // open:0 时只还原到打开前的可见性，不猜页面状态。
             let sheetOpen = (body["open"] as? Int ?? 0) != 0
             if sheetOpen != sheetCover {
-                if sheetOpen {
-                    stageHiddenBeforeSheet = stage.isHidden
-                    sheetCover = true
-                    closeButton.isHidden = true
-                } else {
-                    sheetCover = false
-                }
+                sheetCover = sheetOpen
+                if sheetOpen { closeButton.isHidden = true }
+                // 回来时不靠“打开前的样子”回忆——那会在“弹层开着时画面才开始”这一路里记成 hidden，
+                // 关掉后就再也不显。可见性只由三件事决定：设置页压层、铃声卡、有没有画面。
                 applyStageVisibility()
-                if !sheetOpen {
-                    stage.isHidden = stageHiddenBeforeSheet || covered || alarmCover || !displayedVideo
-                    relayout()
-                }
+                if !sheetOpen { relayout() }
                 syncHeartRailVisibility(animated: sheetOpen)
             }
         case "overlay":
@@ -929,7 +922,6 @@ final class CarPlayCoordinator: NSObject {
         alarmCover = false
         // 会话收掉时把「弹层让位」也清干净：否则下一轮起画面会被上一轮的 sheet 状态挡着不显。
         sheetCover = false
-        stageHiddenBeforeSheet = false
         guard active || !stage.isHidden || resolvingSSID else { return }
         // 收会话前先把这一轮日志发出去：断开之后再发就没上下文了。
         CarPlayLog.shared.upload(webView: webView, reason: "stop:\(reason ?? "-")")
