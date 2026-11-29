@@ -3,6 +3,19 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b7] 2026-11-29
+
+签发：02 按总裁 16:45 会话令“检查后重构建出包”定号 b7。收 b6 后 3 笔已并 main 的 CarPlay 音频与断线守护改动（3ec2be4..00ecd5c，4 文件 +132/−8），构建号 83。
+
+### Changed
+
+- `App/CarPlay/Receiver/CarPlayAudio.swift`：修 AAC 解码 -50（包描述符变长帧与 primeMethod），按采样率/声道生成 ASC，失败日志补 domain/code。
+- `App/CarPlay/CarPlayCoordinator.swift`、`PeerDiscovery.swift`：新增断线常驻守护，非待机页/后台/冷启动都能自己连回 iPad；意图与目标地址落盘；守护自检回主线程，重连中不启守护。
+
+### Not included
+
+- 线上 static 与 main 快照仍有差异，IPA 不含 web；D00 按令未修；12 席真机未复测。
+
 ## [0.0.7-b6] 2026-11-29
 
 签发：02 按总裁 16:05 会话令“梳理后发新包”定号 b6。收 b5 后 29 笔已并 main 的 CarPlay 重连/接收端/网页同步改动（caa31aa..84b6d1a，11 文件 +832/−131），构建号 79；并修 `CarPlayReceiver.swift:144` 的 `sorted` 编译错误（显式 `sorted(by:)` 与 UUID 参数类型）。
