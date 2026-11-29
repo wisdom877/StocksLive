@@ -4,7 +4,7 @@
 var SB_MID_HOLD = 1200;
 var sbMidHeld = false;
 var SB_DIM_AFTER = 30000;            // 待机闲置 30 秒后降亮，碰一下立刻恢复
-var SB_STILL_AFTER = 30000;          // 与降亮同一档：闲置 30 秒进静态帧（只停背景动画/推送，秒和读数照走）
+var SB_STILL_AFTER = 30000;          // 与降亮同一档：闲置 30 秒进静态帧（停动画；秒/剩余换横杠，一碰即回）
 var SB_STILL_TICK = 60000;           // 静态帧里只剩每分钟一次时钟刷新
 
 /* 长按进入待机的手感：越接近闭合，脉冲越密、越重；闭合那一下单独来一记重击。
@@ -550,6 +550,7 @@ function sbCarPlaySet(state, message) {
   if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
   page.dataset.cp = state;
   page.classList.toggle("sb-cp-live", state === "video");
+  try { sbSoloSync(); } catch (e) {}
   sbPaintPin();
   sbCpWaitArm(state);
   if (state === "idle" || state === "failed") {
@@ -894,7 +895,10 @@ function sbLocked() {
 function sbPinSave() {
   const s = sbState();
   try {
-    localStorage.setItem("sbPin", (s.pinned || s.pinAuto) ? "1" : "0");
+    // 只持久化「用户手动点过的固定」：系统自动固定（车机连着时的临时冻页）
+    // 绝不能写进 localStorage，否则自动固定一解除，sbLocked() 仍然为真、
+    // 而 s.pinned 已是 false → 固定按钮被 sb-cp-nopin 收起，页面锁死又找不到解除入口。
+    localStorage.setItem("sbPin", (s.pinned && !s.pinAuto) ? "1" : "0");
     localStorage.setItem("sbPage", String(s.page));
   } catch (e) {}
 }
@@ -918,7 +922,9 @@ function sbPaintPin() {
   const box = $("#sb"), b = $("#sb-pin");
   // 车机页连接期间本来就不会被轮播带走，固定按钮在这页没有可做的事，直接收起。
   // 例外：用户之前手动固定过（从别页带过来/开机恢复），按钮必须留着当解除入口，不能把人锁死。
-  const hidePin = sbCpPageBusy() && !s.pinned;
+  // 只在「没有任何锁定」时才收起：手动固定、自动固定、或 localStorage 里还留着的手动固定，
+  // 都必须把解除入口挂在屏上，不能出现「锁着但没按钮」。
+  const hidePin = sbCpPageBusy() && !sbLocked();
   // sb-pinned 会顺带藏掉圆点/翻转/返回，这里只跟随用户手动固定，别让车机页的 chrome 消失
   if (box) {
     box.classList.toggle("sb-pinned", !!s.pinned);
@@ -969,7 +975,16 @@ function sbPinAuto(on) {
 
 function sbPin() {
   const s = sbState();
-  if (s.pinAuto) return;                      // 壳层自动固定期间不动它
+  // 自动固定也要能被点掉：车机连着时页面被系统冻住，如果这颗按钮不响应，
+  // 人就只能看着车机画面、连退出待机都做不到（真机反馈的原话）。
+  if (s.pinAuto) {
+    s.pinAuto = false;
+    s.pinned = false;
+    sbPinSave();
+    sbPaintPin();
+    sbIdleReset();
+    return;
+  }
   if (sbCpPageBusy() && !s.pinned) return;    // 车机页连接中按钮已收起，兜底拦住误触
   s.pinned = !s.pinned;
   clearInterval(s.pinTimer);
@@ -2020,6 +2035,7 @@ function sbClose(instant) {
   sbPaintPin();
   if (!cpKeep && (SB_CP_LAST === 6 || cpLive)) sbCarPlayMsg({ cmd: "stop" });
   s.on = false;
+  try { sbSoloSync(); } catch (e) {}   // 退出待机=专用档条件不再成立，立刻解除，否则行情会停一小时
   sbBootAbort();
   sbDimOff();
   if (typeof muSend === "function") muSend("stop");
@@ -2100,6 +2116,7 @@ function sbAutoWait() {
 var SB_BUILD_ETAG = "";
 function sbBuildCheck(force) {
   try {
+    if (window.__sbSolo) return;   // 车机专用档：连一次 HEAD 都不发
     if (!force && Date.now() - (SB_BUILD_ETAG.at || 0) < 30 * 60000) return;
     fetch("static/app-standby.js?probe=" + Date.now(), { method: "HEAD", cache: "no-store" })
       .then(function (r) {
@@ -2107,7 +2124,8 @@ function sbBuildCheck(force) {
         if (!et) return;
         var prev = SB_BUILD_ETAG.value;
         SB_BUILD_ETAG = { value: et, at: Date.now() };
-        if (prev && prev !== et) location.reload();
+        // 车机画面正在放：不 reload（会把视频层和这会话打断），只更新基线，等退出车机页再比
+        if (prev && prev !== et && !sbCarPlayVideoOn()) location.reload();
       })
       .catch(function () {});
   } catch (e) {}
@@ -2133,11 +2151,13 @@ function sbTickLoop() {
   s.tickTimer = null;
   if (!s.on) return;
   // 一拍出错不能把整条链带走：以前任何一次异常都会让自排队断在这一拍，待机时钟就永久停了
+  try { sbSoloSync(); } catch (e) {}
   try { sbTick(); } catch (e) {}
-  // 拍子：只要待机开着、不在车机页，一律 1 秒。静帧只负责停背景动画与推送，
-  // 不再把读数冻成横杠——「人正在看却自以为我闲置」比省那点电更伤体验。
+  // 拍子：活跃时 1 秒；静帧（降亮同刻起）30 秒一拍，横杠不需要每秒重画。
+  // 触摸由 sbAct 当场重画并把拍子重置回 1 秒，不会出现「碰了还等 30 秒」。
   if (s.on) {
-    const delay = (s.page === 6) ? SB_STILL_TICK : 1000;
+    const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
+    const delay = (s.still && !lyrOn) ? 30000 : ((s.page === 6) ? SB_STILL_TICK : 1000);
     try { s.tickTimer = setTimeout(sbTickLoop, delay); } catch (e) { s.tickTimer = setTimeout(sbTickLoop, 1000); }
   }
 }
@@ -2162,7 +2182,8 @@ function sbMuSync() {
   // 车机页 / 想连车机时不收这一路：stop 会让原生把音频会话降级（idleAudioSession），
   // 而壳的 CarPlay 后台存活正是靠「在放音频」这条声明，收了会话回连更容易被挂起。
   const cp = (typeof sbCpWant === "function" && sbCpWant()) || s.page === 6;
-  const want = !!(s.on && !s.still && (s.page === 4 || lyr || playing || cp));
+  // 放歌 / 车机两条与「静帧」无关：静帧只冻画面动画，这两路推送要留着，否则会话降级会掐歌、影响 CarPlay 后台
+  const want = !!(s.on && (playing || cp || (!s.still && (s.page === 4 || lyr))));
   if (s.muOn === want) return;
   s.muOn = want;
   try { muSend(want ? "start" : "stop"); } catch (e) {}
@@ -2179,8 +2200,6 @@ function sbStillOn(force) {
   // force=true 只给「降亮到点」用——那一刻已经明确闲置满档，不受这条兜底干扰。
   if (!force && Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
   if (s.page === 6 || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;  // 车机画面不冻
-  // 正在放歌时也不进静帧：一停推送就要发 stop，audio session 会被降级，歌会断
-  if (typeof state !== "undefined" && state.music && state.music.state === "playing") return;
   s.still = true;
   document.documentElement.setAttribute("data-sb", "still");
   // 立刻把秒/剩余换成横杠，不等 60 秒后的下一拍
@@ -2395,6 +2414,31 @@ function sbCpConfig() {
   const d = sbCpDims();
   return { width: d.width, height: d.height, maxFPS: sbCpFps(), codec: sbCpCodec(), audio: sbCpAudio() ? 1 : 0 };
 }
+
+/* HD（iPad）车机专用档：CarPlay 已连 + 停在第 7 页（车机页定住不轮播）
+   两条同时满足 → 行情/资讯轮询全停，射频与主线程让给车机画面。
+   任一条不成立（离页、断开、退出待机）立刻恢复轮询。 */
+var sbSoloOn = false;
+function sbSoloWant() {
+  try {
+    const s = sbState();
+    if (!window.wkHD || !s.on || s.page !== 6) return false;
+    const page = document.querySelector('#sb .sb-p[data-p="6"]');
+    return !!page && page.dataset.cp === "video";
+  } catch (e) { return false; }
+}
+function sbSoloSync() {
+  const want = sbSoloWant();
+  if (want === sbSoloOn) return;
+  sbSoloOn = want;
+  window.__sbSolo = want;
+  try { document.documentElement.setAttribute("data-sb-solo", want ? "1" : "0"); } catch (e) {}
+  try {
+    if (want) { if (typeof stopPoll === "function") stopPoll(); }
+    else if (typeof schedulePoll === "function" && sbState().on) schedulePoll();
+  } catch (e) {}
+}
+
 /* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
 function sbCpHd() { return !!window.wkHD; }
 function sbCpLocalOn() { return sbPref("cpLocal") !== "0"; }
@@ -2697,6 +2741,7 @@ function sbPageSet(idx) {
   // 车机原生层要跟着收/放，返回键也要跟着换形态，绝不能只挂在 sbGo 上。
   sbCarPlayPage(idx);
   sbPaintPin();
+  try { sbSoloSync(); } catch (e) {}
 }
 
 function sbScroll() {
@@ -2944,7 +2989,7 @@ function sbDimArm() {
     s.dimmed = true;
     try { window.wkBrightness(true); } catch (e) { s.dimmed = false; }
     // 降亮这一拍就是「闲置到点」：同一时刻进静帧，秒/剩余换成横杠
-    try { sbStillOn(true); } catch (e) {}
+    try { sbStillOn(true); sbLockArm(); } catch (e) {}
   }, SB_DIM_AFTER);
 }
 
@@ -3252,8 +3297,59 @@ function sbCpAlarmCover() {
 }
 (function () {
   if (!window.MutationObserver) return;
+  var timer = 0;
+  new MutationObserver(function () {
+    if (timer) return;
+    timer = setTimeout(function () {
+      timer = 0;
+      try { sbCpCoverSync(); } catch (e) {}
+    }, 300);
+  }).observe(document.body, {
+    subtree: true, attributes: true, childList: true,
+    attributeFilter: ["class", "style", "hidden", "open"]
+  });
+})();
+
+
+/* ---------- 统一让位：任何“要人点”的弹层都压不过车机画面 ----------
+   stage 是原生视图，挂在 WebView 之上，网页里的 sheet / 提醒卡 / 到点面板都会被它挡住、点不到。
+   原来的握手协议只覆盖了两处（设置页的 overlay、铃声的 alarm），其余弹层全裸奔：
+   专注到点弹「10 分钟后再提醒 / 知道了」、任务到期卡、编辑/预览 sheet、持仓与音乐面板……
+   这里补一层统一兜底：屏上只要存在阻塞弹层，就先让原生画面收起（covered:1 同时会收心率条与关闭键），
+   全部收起后再按当前是否仍在车机页决定要不要放回去（covered:0）。幂等，只在状态变化时发。 */
+var sbCpCoverSent = null;
+function sbCpSessionLive() {
+  // 会话在不在：HD 退出待机也不拆会话，原生画面会留在主界面上，所以不能拿「在车机页」当条件。
+  var s = sbState();
+  var page = $("#sb");
+  return sbCpWant() || sbCpVideo() || !!(page && page.dataset.cp && page.dataset.cp !== "idle" && page.dataset.cp !== "failed");
+}
+function sbCpBlockingOpen() {
+  if (document.body.classList.contains("wk-ringing")) return true;
+  var ids = ["#wk-alarm", "#sb-due", "#sb-set", "#sb-peek", "#sb-mup", "#sb-mlyr"];
+  for (var i = 0; i < ids.length; i++) {
+    var el = document.querySelector(ids[i]);
+    if (el && el.getClientRects().length) return true;
+  }
+  var sheets = document.querySelectorAll(".sheet");
+  for (var j = 0; j < sheets.length; j++) {
+    if (sheets[j].getClientRects().length) return true;
+  }
+  return false;
+}
+function sbCpCoverSync() {
+  // 没有会话时原生没有画面，不必参与，也省掉每秒时钟变更带来的布局量取。
+  if (!sbCpSessionLive()) { sbCpCoverSent = null; return; }
+  var open = sbCpBlockingOpen();
+  if (open === sbCpCoverSent) return;
+  sbCpCoverSent = open;
+  try { sbCarPlayMsg({ cmd: "sheet", open: open ? 1 : 0 }); } catch (e) {}
+}
+(function () {
+  if (!window.MutationObserver) return;
   new MutationObserver(sbCpAlarmCover).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 })();
+
 
 function sbDueShow(a) {
   const s = sbState();
