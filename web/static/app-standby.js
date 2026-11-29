@@ -49,8 +49,29 @@ function sbHoldHaptic(style, intensity) {
     ring.id = "sb-mid-ring";
     mid.appendChild(ring);
     sbBindMidHold(mid);
-    // 没新样本时也要把「已经停了」画出来，所以慢拍重绘一次
-    setInterval(() => { if (document.hidden) return; try { sbPaintHr(); } catch (e) {} }, 15000);
+    // 没新样本时也要把「已经停了」画出来，所以慢拍重绘一次。
+    // 原来是死 15 秒一拍（240 次/小时）：没样本、待机也没开时这一拍什么都画不出来，
+    // 却要查 10 个节点、写 4 条 path、跑两遍子绘制。改成自排队按需：
+    // 待机开着或顶栏胶囊亮着才 15 秒一拍，否则 60 秒一拍且不碰 DOM；
+    // 由亮转灭那一拍仍补画一次，页面在后台只挂 60 秒复查、不重绘。
+    let wasLive = false;
+    const hrRepaintLoop = () => {
+      let live = false;
+      if (!document.hidden) {
+        try {
+          const s = sbState();
+          live = !!s.on || (s.hr || []).some((x) => Date.now() - x.t < 90 * 1000);
+          const th = $("#sb-hint-hr");
+          if (th && !th.hidden) live = true;
+        } catch (e) { live = true; }   // 状态取不到时退回老节奏，宁可多画
+        if (live || wasLive) { try { sbPaintHr(); } catch (e) {} }
+        wasLive = live;
+        setTimeout(hrRepaintLoop, live ? 15000 : 60000);
+        return;
+      }
+      setTimeout(hrRepaintLoop, 60000);
+    };
+    setTimeout(hrRepaintLoop, 15000);
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", add);
   else add();
