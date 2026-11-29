@@ -999,7 +999,9 @@ final class CarPlayCoordinator: NSObject {
                     lastVideoStallLogAt = now
                     log("画面 \(Int(stalled)) 秒无新帧，控制连接仍在，等待对端补帧")
                 }
-                if now - lastKeyFrameAskAt > 0.8 {
+                // 2 秒才发一次请求：1 秒一发会在 iPhone 合法降帧（3～7 秒不出帧）时
+                // 把关键帧请求打成风暴，重编码反而更热更卡。
+                if stalled > 2, now - lastKeyFrameAskAt > 0.8 {
                     lastKeyFrameAskAt = now
                     receiver.requestKeyFrame(reason: "长时间无新帧")
                 }

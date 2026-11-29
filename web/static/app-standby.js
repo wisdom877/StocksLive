@@ -430,6 +430,11 @@ function sbCpRetryArm() {
   if (sbCpRetryTimer) return;
   if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
   if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
+  // iPhone 投 iPad：正常断流由壳拉回（心跳 + 发现 + recover），网页只在壳明确放弃时接手。
+  if (sbCpNativeOwns()) {
+    const p0 = document.querySelector('#sb .sb-p[data-p="6"]');
+    if (((p0 && p0.dataset.cp) || "idle") !== "failed") return;
+  }
   // 后台也守：外放音响在放时 App 靠音频维持存活，网页定时器不会被冻；
   // 真被系统挂起时定时器本来就不走，这里放行不会有多余动作。
   // iPad 接收端的画面只存在于待机第 7 页，退出待机就没地方放，不盲起重连；
@@ -473,7 +478,10 @@ function sbCpBeatStart() {
     if (waiting) {
       if (document.hidden) return;
       const at = Number(page.dataset.cpat) || 0;
-      if (at && Date.now() - at > 5000) {
+      // iPhone 投 iPad 时壳自己每 3 秒重发、最多 8 轮才放弃，网页 12 秒才收一次兜底，
+      // 否则两边一起拆，永远停在「开始—拆掉—再开始」。
+      const limit = sbCpNativeOwns() ? 12000 : 5000;
+      if (at && Date.now() - at > limit) {
         try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
         sbCarPlaySet("failed", "连接超时，正在自动重试");
       }
@@ -492,6 +500,7 @@ var sbCpWaitTimer = 0, sbCpWaitAt = 0;
 function sbCpWaitArm(state) {
   clearTimeout(sbCpWaitTimer); sbCpWaitTimer = 0;
   if (state !== "starting" && state !== "auth" && state !== "ready" && state !== "waiting") return;
+  if (sbCpNativeOwns()) return;        // 壳主导：握手慢由壳 3 秒重发，网页不拆
   sbCpWaitAt = Date.now();
   sbCpWaitTimer = setTimeout(() => {
     const page = document.querySelector('#sb .sb-p[data-p="6"]');
@@ -2388,7 +2397,16 @@ function sbCpConfig() {
 }
 /* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
 function sbCpHd() { return !!window.wkHD; }
-function sbCpLocalOn() { return sbPref("cpLocal") !== "0"; }  /* 默认本机显示；要投 iPad 才去设置里切 */
+function sbCpLocalOn() { return sbPref("cpLocal") !== "0"; }
+/* iPhone 投 iPad（远程主机）：会话的存活、重连与超时全部交给原生壳——
+   壳有 0.8 秒心跳、7001 应答即连、recover 指令，握手最长 3 秒就自己重发。
+   网页这边若同时按 5 秒超时 + 退避重试，两套定时器会互拆会话（真机就是每 5～6 秒一轮）。
+   所以 remote 意愿下网页只兜「壳明确放弃（failed）」这一种，别抢壳的动作。 */
+function sbCpNativeOwns() {
+  try {
+    return !sbCpHd() && !sbCpLocalOn() && sbCpWant();
+  } catch (e) { return false; }   // 早期调用（pref 还没就绪）时按「网页自己守」处理，不抛错
+}  /* 默认本机显示；要投 iPad 才去设置里切 */
 function sbCpPeer() {
   let host = "";
   try { host = String(localStorage.getItem("cpHost") || "").trim(); } catch (e) {}

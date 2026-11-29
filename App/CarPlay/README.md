@@ -61,14 +61,16 @@ App/CarPlay/
 画面存活不再由「8 秒没帧就拆」判定，会话存活也不再由「待机页是否打开」决定：
 
 - **看门狗分级**（`CarPlayCoordinator.checkVideoHealth`）：1 秒心跳；`video` 状态下 **1 秒**无新帧写一行「画面 N 秒无新帧」并立刻 `requestKeyFrame`（0.8 秒节流），控制连接仍在时**不按秒数硬拆**（30 秒兜底），真断流由关键帧重试链判死（0.45 秒 × 3 ≈ 0.9 秒，`CarPlayReceiver.sendKeyFrameRequest`）；控制连接已断则 2 秒收掉；启动后 12 秒仍无画面直接重建。**为什么不按 2 秒拆**：14:35 实测 iPhone 在后台会合法降帧，常态就有 3～7 秒不出帧，且关键帧一请求 0.1 秒就到——按 2 秒拆会把降帧误判成断流，反复闪断。
-- **lost 宽限**：`RemoteStatusListener` 对端每 2 秒一包，**5 秒**无包即报 `lost`；`remoteHost` 再留 **6 秒**宽限（期间任何一包回来就取消），到点发 `recover`。
+- **心跳与判丢（2026-11-29 全量校验改）**：`RemoteStatusBeacon` **0.8 秒**一包，`RemoteStatusListener` tick 0.5 秒、**1.6 秒**无包报 `lost`（= 连丢两包）；`remoteHost` 只再留 **0.8 秒**宽限（一次掉包不当断流，两次就动手），到点发 `recover`。**旧的「2 秒一包 + 1.6 秒判丢」是矛盾的**：阈值短于包间隔，每包之间必报一次 lost。
+- **发现即连（2026-11-29 加）**：iPhone 的 `PeerFinder` 每 2 秒问一句 7001，iPad 应答说明它正开着待机在等——这时若这段还没连上，**0.3 秒**就补发一次请求（`handleDiscoveredPeer`），并把应答里的地址写回 `remoteTarget`（DHCP 换址后重建不再打旧 IP）。
 - **`recover` 指令（新）**：`RemoteControlPacket` 除 `stop` 外新增 `recover`。`stop` 仍是「iPhone 切回本机显示、iPad 下线」；`recover` 表示「会话已死、立刻重建」——iPad 侧 `startReceiver()` 本地 **0.4 秒**重启监听，iPhone 等 **1.6 秒**再发探针。以前靠网页退避 4 秒才重启（`sbCpRetryArm` 首档），白等近 4 秒。
 - **日志**：`CarPlayLog` 环形 200 条 + 沙盒 512KB，`stop()` 时上报，另外会话期每 **5 分钟** `reason="periodic"` 补传一次（在 `beginRemote` / `beginReceiver` 等会话入口挂 `startLogFlush()`，`stop()` 里收掉）。iPhone 远程主机常年不断连，以前只在 stop 才写服务器，等于对端永远没有记录；现在两端都有。落盘见 `logs/carplay/`，接口 `POST /api/v1/diag/carplay`（走 `sk` cookie，内部还有 60 秒节流）。
 - **前端契约**（`stock-site/static/app-standby.js`，改这里要同时看两端）：
   - `sbCpWant` 表示「用户这一轮想把车机连上」，不等于「待机页开着」；
   - iPhone 远程主机退出待机**不拆会话**：`sbClose()` 不发 `stop`、不清 `sbCpWant`、不清重试计数，只是收起待机页；
   - `sbCpRetryArm()` 不再要求 `s.on`（仅 iPad 接收端保留），另有 `sbCpBeat` **4 秒**兜底节拍：`want && auto && !cpClosing && 不在车机页 && 非 HD` 时触发重连；卡在 `starting/auth/ready/waiting` 超 15 秒（`page.dataset.cpat` 记进入时间）也当断了处理；退避前 8 次 3–10 秒、9–12 次 20 秒、之后 60 秒；
-  - **端到端时间账**（改这些数之前先算一遍）：真断 ≈ 心跳 5 秒 + 宽限 6 秒 + iPad 重启 0.4 秒 + iPhone 等 1.6 秒 + 握手，**14 秒内**该出画面；iPad 侧硬断（控制连接关闭 / 视频通道关闭）走 `videoDidClose` 立即重建，不等看门狗。
+  - **主权在壳（2026-11-29 加）**：iPhone 投 iPad 时网页不再叠 5 秒超时与退避重连，只在壳 `failed` 时接手；等待态卡住的门槛从 5 秒放到 12 秒（`sbCpNativeOwns()`）。两套定时器互拆会话是 11-29 白天「每 5～6 秒一轮」的根因。
+  - **端到端时间账**（改这些数之前先算一遍）：真断 ≈ 判丢 1.6 秒 + 宽限 0.8 秒 + iPad 重启 0.15 秒 + iPhone 等 1.0 秒 + 握手 0.35 秒，**4 秒上下**该出画面（心跳 1 秒一包是物理下限）；iPad 侧硬断（控制连接关闭 / 视频通道关闭）走 `videoDidClose` 立即重建，不等看门狗。
   - iPad 接收端退出待机仍然直接拆：画面只存在于待机第 7 页，拆掉才是对的。
 
 ## 后台存活与自动重连（2026-11-28 21:00 加）
