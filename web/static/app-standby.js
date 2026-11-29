@@ -4822,7 +4822,17 @@ function sbCvSync(force) {
     if (SB_CV.url) { SB_CV.url = ""; SB_CV.src = ""; const l = $("#sb-mlyr"); if (l) l.classList.remove("has-art"); }
     return;
   }
-  if (!force && url && url === SB_CV.url) return;
+  if (!force && url && url === SB_CV.url) {
+    // 退出歌词层会把 has-art 摘掉（占位 ♪ 回位）。再进来时地址没变会走到这里，
+    // 以前直接 return，class 就永远补不回来——表现为「第一次有封面，退出去再进只剩 ♪」。
+    // 图已解码就直接挂上；src 还没落过就重设一次，等 onload 自己挂。
+    const l0 = $("#sb-mlyr"), a0 = $("#sb-mlyr-art");
+    if (l0 && a0) {
+      if (a0.getAttribute("src") !== SB_CV.src) { a0.src = SB_CV.src; }
+      else if (a0.complete && a0.naturalWidth > 0) { l0.classList.add("has-art"); }
+    }
+    return;
+  }
   // 图床带防盗链、也没有 CORS 头：统一走同源代理，顺带吃到本地缓存
   const src = !url ? ""
     : (/^http/i.test(url) && url.indexOf(location.origin) !== 0)
@@ -4930,8 +4940,7 @@ function sbLyrOpen() {
 function sbLyrClose(silent) {
   const el = $("#sb-mlyr");
   if (!el) return;
-  const lyrEl = $("#sb-mlyr");
-  if (lyrEl) lyrEl.classList.remove("has-art");
+  // 不摘 has-art：层收起时带过渡，摘了会露出占位 ♪ 一帧；换歌无封面由 sbCvSync 的 !url 分支清。
   SB_LYR.open = false;
   if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
   el.classList.remove("on");
