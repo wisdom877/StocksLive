@@ -535,7 +535,12 @@ function sbCarPlaySet(state, message) {
     // 只有这一轮刚接通时才把页面带回来；已经在别的轮播页上时不要把人拽走。
     if (s.on && s.page !== 6 && prev !== "video") { s.page = 6; sbGo(6, true); }
     // 视频层已经在了，底部心率胶囊必须复位；之前拖动离页发过 show:0 的会话不该一直吞掉它。
-    if (sbCpHd()) sbCarPlayMsg({ cmd: "rail", show: 1 });
+    // 2026-11-29：iPad 横屏底栏的心率改成网页自绘的胶囊（与设置/翻转同材质），
+    // 原生 HeartRateRailView 收起，否则两颗材质、透明度不同的胶囊并排出现。
+    if (sbCpHd()) { sbCarPlayMsg({ cmd: "rail", show: 0 }); sbCpHeartBandPaint(); }
+  } else {
+    const band = $("#sb-cp-hband");
+    if (band) band.hidden = true;
   }
   if (state === "waiting" && !sbCpHd()) {
     // iPhone 投 iPad 卡在「等待 iPad 确认连接」：最常见不是网络，是人把 iPad 地址填成了旧的。
@@ -1141,6 +1146,18 @@ function sbBuild() {
     <button type="button" class="sb-flip" id="sb-flip" aria-label="翻转屏幕方向">翻转</button>
     <button type="button" class="sb-pin" id="sb-pin" aria-pressed="false">固定</button>
     <div class="sb-dots" id="sb-dots"></div>
+    <!-- iPad 横屏底栏：设置在左、翻转紧随其后，右侧整段留给心率。
+         心率改用网页自绘的同一颗胶囊（与设置/翻转共用 --sb-fill / --sb-rim / --sb-pill-sh），
+         原生 HeartRateRailView 由网页发 rail show:0 收起，避免两颗材质不一样的胶囊并排。 -->
+    <div class="sb-cp-hband" id="sb-cp-hband" hidden aria-hidden="true">
+      <svg class="sb-hband-heart" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path></svg>
+      <b class="sb-hband-bpm" id="sb-hb-bpm">—</b>
+      <span class="sb-hband-unit">BPM</span>
+      <i class="sb-hband-dot" id="sb-hb-dot" aria-hidden="true"></i>
+      <span class="sb-hband-zone" id="sb-hb-zone">静息</span>
+      <svg class="sb-hband-wave" viewBox="0 0 240 18" preserveAspectRatio="none" aria-hidden="true"><path id="sb-hb-path" d=""></path></svg>
+      <span class="sb-hband-range" id="sb-hb-range">—</span>
+    </div>
   </div>
 
     <div class="sb-mlyr hidden" id="sb-mlyr">
@@ -3901,6 +3918,37 @@ function sbCpFitRange() {
   }
 }
 
+/* iPad 横屏底栏的心率胶囊：与设置 / 翻转共用同一套材质变量，
+   只在车机画面真的出来、且 2 分钟内有真实样本时才出现。
+   排版从左到右一口气读完：心率 · BPM · 区间 · 走势 · 本次范围。 */
+function sbCpHeartBandPaint() {
+  const band = $("#sb-cp-hband");
+  if (!band) return;
+  if (!sbCpHd()) { band.hidden = true; return; }
+  const page = document.querySelector('#sb .sb-p[data-p="6"]');
+  const s = sbState();
+  const now = Date.now();
+  const live = !!page && page.dataset.cp === "video";
+  const list = (s.hr || []).filter((x) => now - x.t >= 0 && now - x.t < 60 * 1000);
+  const last = list.length ? list[list.length - 1] : null;
+  const fresh = !!last && now - last.t < 120 * 1000;
+  if (!live || !fresh) { band.hidden = true; return; }
+  const bpm = Math.round(last.v);
+  const idx = sbHrZoneIdx(bpm);
+  const z = SB_HR_ZONES[idx];
+  band.style.setProperty("--sb-zone", z ? z.color : "#8e8e93");
+  const b = $("#sb-hb-bpm"), zone = $("#sb-hb-zone"), path = $("#sb-hb-path"), range = $("#sb-hb-range");
+  if (b) b.textContent = String(bpm);
+  if (zone) zone.textContent = z ? z.name : "—";
+  if (path) path.setAttribute("d", list.length > 1 ? sbHrPath(list.slice(-45), 240, 18, 2) : "");
+  if (range) {
+    const lo = Math.min.apply(null, list.map((x) => x.v));
+    const hi = Math.max.apply(null, list.map((x) => x.v));
+    range.textContent = `${Math.round(lo)}–${Math.round(hi)}`;
+  }
+  band.hidden = false;
+}
+
 function sbCpHeartPaint() {
   const card = $("#sb-cp-hr");
   if (!card) return;
@@ -4082,6 +4130,7 @@ function sbPaintHr() {
   s.hrZone = idx >= 0 && recent ? idx : -1;
   sbPaintHrStats();
   sbCpHeartPaint();
+  sbCpHeartBandPaint();
 }
 
 function sbPaintWorkout() {

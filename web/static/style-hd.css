@@ -1531,3 +1531,120 @@ html.wk-hd #sb.sb-cp-video.sb-set-open .sb-flip{
   visibility:hidden !important;
   pointer-events:none !important;
 }
+
+/* ================= v50：HD CarPlay 底栏——去掉固定键空位，心率条改成网页自绘 =================
+   v49 按「返回 42 + 设置 64 + 固定 56 + 翻转 56」写死 left。可固定键在车机页
+   （sb-cp-nopin）是收起的，位置还留着，设置与翻转之间就空出一格。
+   这里把可见控件实际宽度作为唯一定位源：紧凑态 178，带固定 242，间隔统一 8；
+   心率条起点 = 按钮组右缘 + 12，且改成网页画的胶囊（同一套 --sb-fill/rim/pill-sh），
+   和设置、翻转同材质同透明度，不再出现「一颗亮一颗透」。
+   原生 HeartRateRailView 由网页发 rail show:0 收起，等包恢复时这里删掉两处 show 即可。 */
+html.wk-hd #sb.sb-cp-video .sb-cp-hband{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  position:absolute;
+  left:calc(var(--hd-cp-left) + 182px);
+  right:max(env(safe-area-inset-right, 0px), 24px);
+  bottom:var(--hd-cp-bottom);
+  height:var(--hd-cp-h);
+  box-sizing:border-box;
+  padding:0 14px;
+  border:.5px solid var(--sb-rim);
+  border-radius:999px;
+  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
+  box-shadow:var(--sb-pill-sh);
+  color:var(--sb-2);
+  z-index:26;
+  -webkit-touch-callout:none;
+  transition:opacity .25s ease,transform .15s ease;
+}
+html.wk-hd #sb.sb-cp-video .sb-cp-hband[hidden]{display:none}
+/* 用户手动固定过（固定键恢复显示）时，按钮组仍是 242，心率条整体右移一格。 */
+html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-cp-hband{
+  left:calc(var(--hd-cp-left) + 246px);
+}
+html.wk-hd #sb.sb-cp-video .sb-set-btn{
+  width:56px;
+}
+html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-pin{
+  left:calc(var(--hd-cp-left) + 114px);
+}
+html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-flip{
+  left:calc(var(--hd-cp-left) + 178px);
+}
+html.wk-hd #sb.sb-cp-video.sb-cp-nopin .sb-flip{
+  left:calc(var(--hd-cp-left) + 114px);
+}
+html.wk-hd #sb.sb-land.sb-flip.sb-cp-video .sb-cp-hband{
+  transform:rotate(180deg);
+}
+html.wk-hd #sb.sb-cp-video.sb-set-open .sb-cp-hband{
+  display:none !important;
+}
+/* 条内排版：心率 / 数字 / 单位 / 区间 / 走势 / 本次范围，一条读完，不加分隔线 */
+html.wk-hd #sb .sb-hband-heart{
+  flex:none;
+  width:13px;
+  height:13px;
+  color:#ff5f57;
+}
+html.wk-hd #sb .sb-hband-bpm{
+  flex:none;
+  font-size:20px;
+  font-weight:600;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em;
+  line-height:1;
+  color:var(--sb-1);
+}
+html.wk-hd #sb .sb-hband-unit{
+  flex:none;
+  margin-left:-4px;
+  font-size:10px;
+  letter-spacing:.1em;
+  color:var(--sb-3);
+}
+html.wk-hd #sb .sb-hband-dot{
+  flex:none;
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--sb-zone,#8e8e93);
+  margin-left:4px;
+}
+html.wk-hd #sb .sb-hband-zone{
+  flex:none;
+  font-size:11px;
+  font-weight:600;
+  color:var(--sb-2);
+  min-width:26px;
+}
+html.wk-hd #sb .sb-hband-wave{
+  flex:1 1 auto;
+  min-width:60px;
+  height:18px;
+  overflow:hidden;
+}
+html.wk-hd #sb .sb-hband-wave path{
+  fill:none;
+  stroke:#ff5f57;
+  stroke-width:1;
+  stroke-linejoin:round;
+  opacity:.8;
+}
+html.wk-hd #sb .sb-hband-range{
+  flex:none;
+  font-size:10.5px;
+  font-variant-numeric:tabular-nums;
+  color:var(--sb-3);
+  letter-spacing:.02em;
+  white-space:nowrap;
+}
+/* 窄屏（iPad 分屏或竖持）：走势与本次范围先后收起，只留心率与区间，避免挤成一团 */
+@media (max-width:900px){
+  html.wk-hd #sb .sb-hband-wave{display:none}
+}
+@media (max-width:760px){
+  html.wk-hd #sb .sb-hband-range{display:none}
+}
