@@ -81,7 +81,8 @@ App/CarPlay/
 - **进后台不再停会话**：`didEnterBackground` 原来对 iPad 接收端直接 `stop("已进入后台")`，现在两端都只记一行日志、保持会话，`isBackground = true`。
 - **两端都借 audio 后台模式保活**：`syncCarPlayKeepAlive()` 的条件从「仅 remoteHost」扩到「remoteHost 或 receiver」，靠 `App/WebViewController.swift` 的静音循环（`standby.wav`，音量 0.01，mix 会话）让进程不在后台被挂起。否则定时器一停，心跳和重连都成摆设。
 - **后台不解码**：`onVideo` 在后台只更新 `lastVideoAt` 就返回，不 `enqueue`；回前台 `requestKeyFrame("回前台补帧")` 补一帧。省掉 30fps 解码，后台才不至于把 iPad 烤热。
-- **后台的存活判据换成控制连接**：`checkVideoHealth` 在后台不看「无帧」（本来就不渲染），只看 `controlConnected`，断了才 `requestRecovery("后台控制连接已断开")`。
+- **后台不拆会话（2026-11-29 改）**：`checkVideoHealth` 在后台既不按「无帧」也不按「控制连接断开」去 `stop+restart`。后台 iOS 本来就会拒新连接，重建只会把监听端口换掉、iPhone 更连不上——这是「iPad 切后台再回来必断」的根因之一。后台只记一行日志，会话死没死交给回前台的 announcer 自检与心跳判据。
+- **断线常驻守护（2026-11-29 加）**：只要「用户开着投屏」（`remoteAutoKeep`，点停止/点叉才清，且落盘 `cpAutoReconnect`）且「这一轮会话已经收掉」，`syncAutoReconnectGuard()` 就起一个 3 秒一次的 `PeerFinder` 守护；iPad 在 7001 应答就自己 `startRemote`（5 秒冷却）。冷启动时从 `cpAutoReconnect`/`cpTargetHost`/`cpTargetPort` 恢复意图与地址，0.8 秒后拉守护。这样非待机页、切后台都不必等网页发 `startRemote`；网页的重试链在这些场景会被 `sbCpNativeOwns()` 闸门挡掉，以前就只剩「回待机页」一条路。
 
 **做不到的部分（iOS 硬限制，别当 bug 查）**：从 App 切换器把卡片划掉＝进程被终止，系统不给任何后台复活机会，两端都一样；iPad 退出待机页（`sbClose` 对 HD 仍拆）也还是会收会话，因为 CarPlay 画面只存在于待机页，没有容器可画。
 

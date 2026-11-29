@@ -115,7 +115,8 @@ final class PeerFinder {
     private var timer: DispatchSourceTimer?
     var onPeer: ((String, UInt16) -> Void)?
 
-    func start() {
+    /// `interval` 是一次询问的间隔：投屏握手中要快（2 秒），断线守护常驻时要慢一点省电。
+    func start(interval: TimeInterval = 2) {
         stop()
         fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return }
@@ -137,7 +138,7 @@ final class PeerFinder {
         src.resume()
         source = src
         let beat = DispatchSource.makeTimerSource(queue: queue)
-        beat.schedule(deadline: .now() + 0.1, repeating: 2)
+        beat.schedule(deadline: .now() + 0.1, repeating: max(1, interval))
         beat.setEventHandler { [weak self] in self?.ask() }
         beat.resume()
         timer = beat

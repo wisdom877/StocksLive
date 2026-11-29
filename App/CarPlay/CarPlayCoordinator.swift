@@ -114,6 +114,10 @@ final class CarPlayCoordinator: NSObject {
     /// 用户确实要连着 iPad（不是点了停止）：断线期间也保持音频保活，
     /// 进程活着才有机会自己连回去；用户点停止才清掉。
     private var remoteAutoKeep = false
+    /// 会话已经收掉、但用户还开着投屏时的常驻守护：低频广播问 iPad，应答就自己重新握手。
+    /// 网页的重试链在非待机页/后台会被闸门或挂起挡住，以前就只剩“回到待机页”一条路。
+    private var autoGuardFinder: PeerFinder?
+    private var autoGuardLastStartAt: CFTimeInterval = 0
     /// 本轮 beginRemote 的开始时刻：避免刚起会话就被「发现应答」打断握手。
     private var remoteStartedAt: CFTimeInterval = 0
     /// 最近一次 iPad 在 7001 上应答的时刻：心跳通道坏但 iPad 还在时，别急着拆会话。
@@ -121,12 +125,24 @@ final class CarPlayCoordinator: NSObject {
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
+    /// 冷启动也要能自己连回去：把「用户开着投屏」和上次 iPad 地址落盘。
+    private static let autoKey = "cpAutoReconnect"
+    private static let targetHostKey = "cpTargetHost"
+    private static let targetPortKey = "cpTargetPort"
 
     init(host: UIViewController, webView: WKWebView) {
         self.host = host
         self.webView = webView
         super.init()
         lastSSID = UserDefaults.standard.string(forKey: Self.ssidKey)
+        // 冷启动恢复上次「投到 iPad」的意图与地址：进程被系统杀掉后重开，
+        // 不该等用户回到待机页才连回去。用户点过停止时 autoKey 已被清，不会自己起。
+        if UserDefaults.standard.bool(forKey: Self.autoKey),
+           let savedHost = UserDefaults.standard.string(forKey: Self.targetHostKey), !savedHost.isEmpty {
+            let port = UInt16(clamping: UserDefaults.standard.integer(forKey: Self.targetPortKey))
+            remoteTarget = (host: savedHost, port: port == 0 ? 7000 : port)
+            remoteAutoKeep = true
+        }
         heartRail.horizontal = host.traitCollection.userInterfaceIdiom == .pad
         configureStage()
         heartRail.onAvailabilityChanged = { [weak self] _ in
@@ -150,6 +166,11 @@ final class CarPlayCoordinator: NSObject {
             object: nil, queue: .main) { [weak self] _ in self?.didEnterForeground() }
         heartObserver = NotificationCenter.default.addObserver(forName: HeartRateCenter.didUpdate,
             object: nil, queue: .main) { [weak self] _ in self?.heartRail.refresh() }
+        if remoteAutoKeep {
+            // 冷启动就恢复保活与守护：有音频会话在，后台才不会被系统挂起，守护才跑得下去。
+            syncCarPlayKeepAlive()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.syncAutoReconnectGuard() }
+        }
     }
 
     deinit {
@@ -168,6 +189,7 @@ final class CarPlayCoordinator: NSObject {
             // 原来的同机 CarPlay，保留给 iPhone 本机显示；网页默认会走 startRemote。
             role = .local
             remoteAutoKeep = false
+            UserDefaults.standard.set(false, forKey: Self.autoKey)
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
@@ -181,6 +203,7 @@ final class CarPlayCoordinator: NSObject {
             // 放下旧的控制连接，最后才起本机探针。否则本机会一直卡在等待 TCP。
             role = .local
             remoteAutoKeep = false
+            UserDefaults.standard.set(false, forKey: Self.autoKey)
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
@@ -205,9 +228,14 @@ final class CarPlayCoordinator: NSObject {
             // iPhone 只做虚拟配件探针，目标指向同一局域网内的 iPad。
             role = .remoteHost
             remoteAutoKeep = true
+            UserDefaults.standard.set(true, forKey: Self.autoKey)
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             remoteTarget = parseRemoteTarget(body)
+            if let target = remoteTarget {
+                UserDefaults.standard.set(target.host, forKey: Self.targetHostKey)
+                UserDefaults.standard.set(Int(target.port), forKey: Self.targetPortKey)
+            }
             if let name = body["targetName"] as? String, !name.isEmpty { remoteTargetName = name }
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
             let ssid = (body["ssid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,6 +248,7 @@ final class CarPlayCoordinator: NSObject {
             // 接收端不留「断线保活」意图：它的等连靠 PeerAnnouncer 与定时器，
             // 再叠一条 .playback 静音循环只会去抢接收端的 .playAndRecord（OSStatus -50）。
             remoteAutoKeep = false
+            UserDefaults.standard.set(false, forKey: Self.autoKey)
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
@@ -232,6 +261,7 @@ final class CarPlayCoordinator: NSObject {
             restartCurrent()
         case "stop":
             remoteAutoKeep = false
+            UserDefaults.standard.set(false, forKey: Self.autoKey)
             stop(reason: nil)
         case "cpLink":
             // 设置页「连接信息」保存：SSID / 密码 / iPad 地址端口，改完不用重装也不用重走连接 sheet。
@@ -244,6 +274,8 @@ final class CarPlayCoordinator: NSObject {
             }
             if let target = parseRemoteTarget(body) {
                 remoteTarget = target
+                UserDefaults.standard.set(target.host, forKey: Self.targetHostKey)
+                UserDefaults.standard.set(Int(target.port), forKey: Self.targetPortKey)
                 if let name = body["targetName"] as? String, !name.isEmpty { remoteTargetName = name }
             }
             log("连接信息已更新：SSID=\(linkSSID.isEmpty ? "-" : linkSSID)，目标=\(remoteTarget.map { "\($0.host):\($0.port)" } ?? "-")")
@@ -254,6 +286,9 @@ final class CarPlayCoordinator: NSObject {
             // 只清连接信息，不动正在跑的会话；下次长按会重新弹填写框。
             if let ssid = lastSSID { try? WiFiCredentials.forget(ssid) }
             UserDefaults.standard.removeObject(forKey: Self.ssidKey)
+            UserDefaults.standard.removeObject(forKey: Self.targetHostKey)
+            UserDefaults.standard.removeObject(forKey: Self.targetPortKey)
+            UserDefaults.standard.set(false, forKey: Self.autoKey)
             lastSSID = nil
             remoteTarget = nil
             log("连接信息已清除")
@@ -600,6 +635,8 @@ final class CarPlayCoordinator: NSObject {
         }
 
         active = true
+        // 主会话已经起来了：守护退场，别让两套发现同时广播。
+        stopAutoReconnectGuard()
         remoteStartedAt = CACurrentMediaTime()
         syncCarPlayKeepAlive()
         displayedVideo = false
@@ -673,6 +710,49 @@ final class CarPlayCoordinator: NSObject {
         guard CACurrentMediaTime() - remoteStartedAt > 2 else { return }
         log("iPad 在应答（待机开着），直接重发 CarPlay 请求")
         scheduleRemoteWaitRecovery(after: 0.3)
+    }
+
+    // MARK: - 断线常驻守护（非待机页 / 后台也能自己连回去）
+
+    /// 只要「用户开着投屏」且「会话已经收掉」，就由壳自己守着重连，不再等网页发下一次 startRemote。
+    /// 判据：remoteAutoKeep（用户意图，点停止/点叉会清）+ 有 iPad 地址 + 当前无会话。
+    private func syncAutoReconnectGuard() {
+        let want = remoteAutoKeep && remoteTarget != nil && !active && !resolvingSSID
+        if want {
+            guard autoGuardFinder == nil else { return }
+            let finder = PeerFinder()
+            finder.onPeer = { [weak self] ip, port in self?.handleGuardPeer(ip: ip, port: port) }
+            finder.start(interval: 3)
+            autoGuardFinder = finder
+            log("自动重连守护：已开启（低频探测 iPad，不必回到待机页）")
+        } else {
+            stopAutoReconnectGuard()
+        }
+    }
+
+    private func stopAutoReconnectGuard() {
+        guard autoGuardFinder != nil else { return }
+        autoGuardFinder?.stop(); autoGuardFinder = nil
+        log("自动重连守护：已关闭")
+    }
+
+    private func handleGuardPeer(ip: String, port: UInt16) {
+        guard remoteAutoKeep, !active, remoteTarget != nil else { stopAutoReconnectGuard(); return }
+        lastPeerAnswerAt = CACurrentMediaTime()
+        let key = "\(ip):\(port)"
+        if key != discoveredPeer {
+            discoveredPeer = key
+            // 广播里的地址才是活的：DHCP 换过地址时，重建不能还打旧 IP。
+            remoteTarget = (host: ip, port: port)
+            push(state: "peer", message: "已自动找到 iPad · \(key)",
+                 extra: ["ip": ip, "port": Int(port), "peer": 1])
+        }
+        // iPad 在应答 = 待机开着、接收端在等。5 秒冷却：握手本身要 0.4～1 秒，
+        // 冷却短了会在“刚起会话”和“这轮又断”之间来回打。
+        guard CACurrentMediaTime() - autoGuardLastStartAt > 5 else { return }
+        autoGuardLastStartAt = CACurrentMediaTime()
+        log("自动重连守护：iPad 应答，直接重建 CarPlay")
+        startRemote(ssid: nil, password: nil)
     }
 
     private func beginReceiver() {
@@ -926,6 +1006,8 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func stop(reason: String?, state: String = "idle", keepRecovery: Bool = false) {
+        // 会话收掉后按用户意图决定是否开启常驻重连守护（defer 保证早退路径也走到）。
+        defer { syncAutoReconnectGuard() }
         alarmCover = false
         // 会话收掉时把「弹层让位」也清干净：否则下一轮起画面会被上一轮的 sheet 状态挡着不显。
         sheetCover = false
@@ -1117,6 +1199,7 @@ final class CarPlayCoordinator: NSObject {
     @objc private func closeTapped() {
         // 人自己按叉停的：断线保活意图也要撤，不然进程还挂着那条静音循环。
         remoteAutoKeep = false
+        UserDefaults.standard.set(false, forKey: Self.autoKey)
         stop(reason: "已停止 CarPlay")
     }
 
@@ -1315,7 +1398,11 @@ final class CarPlayCoordinator: NSObject {
             lastVideoAt = CACurrentMediaTime()
             receiver.requestKeyFrame(reason: "回前台补帧")
         }
-        guard active, role == .remoteHost else { return }
+        guard active, role == .remoteHost else {
+            // 会话已经断了但用户还开着投屏：回前台就把守护拉起来，别等网页回到待机页。
+            syncAutoReconnectGuard()
+            return
+        }
         remoteStatusListener?.markFresh()
         // 后台期间心跳丢了但按规矩没拆；回到前台再判一次，真死才重建。
         // 还在 starting/auth/waiting 的，回前台立刻补一发，不等网页节拍也不等广播周期。
