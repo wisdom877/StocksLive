@@ -437,11 +437,11 @@ function sbCpRetryArm() {
   if (!s.on && sbCpHd()) return;
   const n = (Number(s.cpRetryN) || 0) + 1;
   s.cpRetryN = n;
-  // 前 20 次 2–3 秒快退避（断了就别让人干等）；第 21–24 次 20 秒；之后 60 秒，
-  // 对端真关机也不会把电耗光，回来还能自己接上。
-  const delay = (n > 24 ? 60 : (n <= 20 ? Math.min(3, 0.8 + n * 1.2) : 15)) * 1000;
-  // 后台（锁屏/被切走）时放慢到 15 秒一次：能连就自己连上，连不上也不至于耗电。
-  const wait = document.hidden ? Math.max(delay, 10000) : delay;
+  // 只要「iPad 开着待机 + 这台手机连过它 + 手机进程还活着」就一直在连：
+  // 前 30 次 1.2 秒起，30–60 次 3 秒，之后 6 秒；不再有 60 秒那档。
+  const delay = (n > 60 ? 6 : (n <= 30 ? Math.min(2, 0.6 + n * 1.2) : 3)) * 1000;
+  // 后台也守：保活音频在放时进程还在，没必要放到 10 秒。
+  const wait = document.hidden ? Math.max(delay, 3000) : delay;
   sbCpRetryTimer = setTimeout(() => {
     sbCpRetryTimer = 0;
     const cur = sbState();
@@ -473,7 +473,7 @@ function sbCpBeatStart() {
     if (waiting) {
       if (document.hidden) return;
       const at = Number(page.dataset.cpat) || 0;
-      if (at && Date.now() - at > 3000) {
+      if (at && Date.now() - at > 5000) {
         try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
         sbCarPlaySet("failed", "连接超时，正在自动重试");
       }
@@ -503,7 +503,7 @@ function sbCpWaitArm(state) {
     if (document.hidden) return;
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("failed", "连接超时，正在自动重试");
-  }, 3000);
+  }, 5000);
 }
 
 document.addEventListener("visibilitychange", function () {
@@ -2957,7 +2957,7 @@ function sbIdleReset() {
   if (box) box.classList.remove("sb-incog");
   s.idleTimer = setTimeout(() => {
     if (s.on) $("#sb").classList.add("sb-incog");
-  }, 5000);
+  }, 3000);
   sbDimArm();
   sbStillArm();
 }
@@ -3707,10 +3707,11 @@ function sbFitCols() {
 }
 
 function sbPaintTime(n) {
+  const st = sbState();
   const hm = `${sbPad(n.hh)}:${sbPad(n.mm)}`;
   $("#sb-hm").textContent = hm;
   $("#sb-hm2").textContent = hm;
-  $("#sb-sec").textContent = s.still ? "–" : sbPad(n.ss);
+  $("#sb-sec").textContent = st.still ? "–" : sbPad(n.ss);
   // 列宽对齐只在布局变化时算：这里每秒量两次 getBoundingClientRect，等于每秒强制一次重排
 }
 

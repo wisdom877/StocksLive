@@ -108,6 +108,9 @@ final class CarPlayCoordinator: NSObject {
     private var isBackground = false
     /// iPad 在后台时被要求重启接收端：先压住，回前台再做（否则一回来就得重新握手）。
     private var pendingReceiverRestart = false
+    /// 用户确实要连着 iPad（不是点了停止）：断线期间也保持音频保活，
+    /// 进程活着才有机会自己连回去；用户点停止才清掉。
+    private var remoteAutoKeep = false
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
@@ -192,6 +195,7 @@ final class CarPlayCoordinator: NSObject {
         case "startRemote":
             // iPhone 只做虚拟配件探针，目标指向同一局域网内的 iPad。
             role = .remoteHost
+            remoteAutoKeep = true
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             remoteTarget = parseRemoteTarget(body)
@@ -215,6 +219,7 @@ final class CarPlayCoordinator: NSObject {
             // 画面参数只能在会话建立前生效：停掉当前会话，再用新配置重新握手。
             restartCurrent()
         case "stop":
+            remoteAutoKeep = false
             stop(reason: nil)
         case "cpLink":
             // 设置页「连接信息」保存：SSID / 密码 / iPad 地址端口，改完不用重装也不用重走连接 sheet。
@@ -528,7 +533,8 @@ final class CarPlayCoordinator: NSObject {
         // 只有 iPhone 远程主机需要后台保活：它一被挂起，iPad 就没画面。
         // iPad 接收端不再保活——它本来就靠前台显示，再挂一条 .playback 静音循环
         // 会抢占接收端的 .playAndRecord，音频包全部 -50（台账第 28 行那条）。
-        (host as? WebViewController)?.setCarPlayKeepAlive(active && role == .remoteHost)
+        let keep = (active && role == .remoteHost) || remoteAutoKeep
+        (host as? WebViewController)?.setCarPlayKeepAlive(keep)
     }
 
     private func beginRemote(target: (host: String, port: UInt16), ssid: String, password: String,
@@ -594,7 +600,7 @@ final class CarPlayCoordinator: NSObject {
              message: "已向 \(remoteTargetName)（\(target.host):\(target.port)）请求 CarPlay，等待 iPad 连接…",
              extra: ["target": target.host, "port": Int(target.port)])
         probe.start(configuration: config, identity: identity, expectsLocalControl: false)
-        scheduleRemoteWaitRecovery(after: 18)
+        scheduleRemoteWaitRecovery(after: 0.8)
 
         // 探针已经发出后再挂 UDP 7001；即便监听失败，也只影响“iPhone 显示已连接”，
         // 不影响 iPad 的真实视频链路。
@@ -1012,8 +1018,8 @@ final class CarPlayCoordinator: NSObject {
         // 远程主机没有本机画面，不能走“画面中断就重连”的接收端 watchdog。
         guard role != .remoteHost else { return }
         let now = CACurrentMediaTime()
-        if now - lastRecoveryAt > 60 { recoveryCount = 0 }
-        guard recoveryCount < 3 else {
+        if now - lastRecoveryAt > 20 { recoveryCount = 0 }
+        guard recoveryCount < 8 else {
             stop(reason: "CarPlay 连续中断，请检查 Wi-Fi 后重试", state: "failed")
             return
         }
@@ -1219,8 +1225,8 @@ final class CarPlayCoordinator: NSObject {
             }
         case "listening", "starting", "auth", "ready", "waiting":
             // iPad 接收端重启后只会回 listening；iPhone 侧必须自己再发 requestSession，
-            // 否则会一直停在“等 iPad 确认”，只能人工长按。
-            scheduleRemoteWaitRecovery(after: 5)
+            // 否则会一直停在“等 iPad 确认”，只能人工长按。它在等，就别磨蹭。
+            scheduleRemoteWaitRecovery(after: 0.6)
         default:
             break
         }
@@ -1285,7 +1291,7 @@ final class CarPlayCoordinator: NSObject {
             // 一直在放音频，进程活着、DispatchWork 照跑；上面已有 60 秒节流与
             // lastRemoteLostAt 对拆保护，后台重试不会把两端来回拆。
             let now = CACurrentMediaTime()
-            guard now - self.lastRemoteLostAt > 60 else {
+            guard now - self.lastRemoteLostAt > 6 else {
                 self.log("距上次重建 \(Int(now - self.lastRemoteLostAt)) 秒，先不拆：避免两端对拆")
                 return
             }
