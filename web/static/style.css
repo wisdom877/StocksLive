@@ -4734,6 +4734,9 @@ html[data-theme="light"] #sb{--sb-1:#000;--sb-2:rgba(0,0,0,.88);--sb-3:rgba(0,0,
 #sb.sb-cp-video .sb-pin,
 #sb.sb-cp-video .sb-flip{display:inline-flex !important}
 #sb.sb-cp-video .sb-pin:disabled{pointer-events:none}
+/* 车机页连接期间固定按钮无事可做（该页本来就不参与轮播）：整条收起，
+   不再用「已固定」的文案假装锁住。用户之前手动固定过的例外仍显示，留作解除入口。 */
+#sb.sb-cp-nopin .sb-pin{display:none !important}
 #sb.sb-cp-sheet-open .sb-top,
 #sb.sb-cp-sheet-open .sb-back,
 #sb.sb-cp-sheet-open .sb-pin,

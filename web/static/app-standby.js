@@ -809,7 +809,10 @@ function sbCarPlayPage(idx) {
   SB_CP_LAST = idx;
 }
 
-/* ---------- 固定：锁当前页、禁翻页；CarPlay 连接后自动固定且不可点 ---------- */
+/* ---------- 固定：唯一语义是先手动点「固定」= 冻住整站（禁翻页、禁轮播、收圆点/翻转/返回）。
+   车机页（第 7 页）不借用这颗按钮：它在连接期间本来就不参与轮播（见 sbAutoTurn 特判），
+   再显示一颗「已固定」只是拿文案假装锁住，实际并没锁。所以该页连接期间直接不显示固定，
+   只有历史遗留的手动固定仍留在按钮上，作为解除入口。 ---------- */
 /* 固定以 localStorage 为准：即使状态对象被某次异步回调短暂重置，用户点过的固定也不能失效。 */
 function sbLocked() {
   const s = sbState();
@@ -825,9 +828,9 @@ function sbPinSave() {
   } catch (e) {}
 }
 
-/* CarPlay 连接期间第 6 页本来就不参与轮播（sbAutoTurn 在 s.page===6 时直接返回），
-   所以固定按钮不能再显示成可点的「固定」，而应显示「已固定」且不可点。 */
-function sbCpHoldPin() {
+/* 车机页是否处于「连接中/期待中」：这是它不被自动轮播带走的判据，
+   也是固定按钮在该页收起判据（同一条件，两处不能各写一遍）。 */
+function sbCpPageBusy() {
   const s = sbState();
   if (!s.on || s.page !== 6) return false;
   const cp = document.querySelector('#sb .sb-p[data-p="6"]');
@@ -842,16 +845,21 @@ function sbPaintPin() {
     try { if (localStorage.getItem("sbPin") === "1") s.pinned = true; } catch (e) {}
   }
   const box = $("#sb"), b = $("#sb-pin");
-  const hold = !!s.pinAuto || sbCpHoldPin();     // 车机连接、停在车机页：等同已固定
+  // 车机页连接期间本来就不会被轮播带走，固定按钮在这页没有可做的事，直接收起。
+  // 例外：用户之前手动固定过（从别页带过来/开机恢复），按钮必须留着当解除入口，不能把人锁死。
+  const hidePin = sbCpPageBusy() && !s.pinned;
   // sb-pinned 会顺带藏掉圆点/翻转/返回，这里只跟随用户手动固定，别让车机页的 chrome 消失
-  if (box) box.classList.toggle("sb-pinned", !!s.pinned);
+  if (box) {
+    box.classList.toggle("sb-pinned", !!s.pinned);
+    box.classList.toggle("sb-cp-nopin", hidePin);
+  }
   if (b) {
-    b.classList.toggle("on", !!s.pinned || hold);
-    b.classList.toggle("locked", hold);
-    b.textContent = (s.pinned || hold) ? "已固定" : "固定";
-    b.disabled = hold;
-    b.setAttribute("aria-pressed", (s.pinned || hold) ? "true" : "false");
-    b.setAttribute("aria-disabled", hold ? "true" : "false");
+    b.classList.toggle("on", !!s.pinned);
+    b.classList.remove("locked");
+    b.textContent = s.pinned ? "已固定" : "固定";
+    b.disabled = false;
+    b.setAttribute("aria-pressed", s.pinned ? "true" : "false");
+    b.setAttribute("aria-disabled", "false");
   }
 }
 
@@ -890,7 +898,8 @@ function sbPinAuto(on) {
 
 function sbPin() {
   const s = sbState();
-  if (s.pinAuto || sbCpHoldPin()) return;   // 车机页连接中已定住，按钮不可改
+  if (s.pinAuto) return;                      // 壳层自动固定期间不动它
+  if (sbCpPageBusy() && !s.pinned) return;    // 车机页连接中按钮已收起，兜底拦住误触
   s.pinned = !s.pinned;
   clearInterval(s.pinTimer);
   s.pinTimer = null;
