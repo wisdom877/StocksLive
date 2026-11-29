@@ -102,16 +102,15 @@ final class BootSplashView: UIView {
         hint.frame = CGRect(x: 0, y: sub.frame.maxY + 12, width: bounds.width, height: 16)
     }
 
+    /// 首帧就位：这一层是接着系统启动屏（同底色、纯静态）长的，
+    /// 再淡入一次就会看出"两段动画"。所以本体不做透明度过渡，
+    /// 只让 Wisdom 从 1.03 收到 1（0.32s，几乎察觉不到的一次呼吸），副标直接可见。
     func start() {
-        alpha = 0
-        word.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
-        sub.alpha = 0
-        UIView.animate(withDuration: 0.55, delay: 0, options: [.curveEaseOut]) {
-            self.alpha = 1
+        alpha = 1
+        word.transform = CGAffineTransform(scaleX: 1.03, y: 1.03)
+        sub.alpha = 1
+        UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.word.transform = .identity
-        }
-        UIView.animate(withDuration: 0.42, delay: 0.35, options: [.curveEaseOut]) {
-            self.sub.alpha = 1
         }
         // 正常一两秒就交给网页了；真卡在网络上八秒后补一行小字。
         hint.alpha = 0
@@ -120,6 +119,13 @@ final class BootSplashView: UIView {
             guard let self, self.superview != nil else { return }
             UIView.animate(withDuration: 0.3) { self.hint.alpha = 1 }
         }
+    }
+
+    /// 这一层被当作错误页的底：别让那行"长时间没反应"再冒出来和错误卡抢话。
+    func quiet() {
+        hintTimer?.invalidate()
+        hintTimer = nil
+        hint.alpha = 0
     }
 
     func finish() {

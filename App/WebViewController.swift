@@ -200,6 +200,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private var errorBox: UIView?
 
     private func addBoot() {
+        // 已经盖着启动层就不再重建：重试/网络恢复时重播一遍淡入，看起来像"又启动了一次"。
+        if let b = boot, b.superview != nil { return }
         boot?.removeFromSuperview()
         let b = BootSplashView(frame: view.bounds)
         b.translatesAutoresizingMaskIntoConstraints = false
@@ -218,13 +220,22 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     /// 真机断网时看到的就是一屏天书（“连接失败 NSURLErrorDomain -1009 … http://106.53.132.252/stocks/”）。
     /// 现在标题与说明都由人话给，原始错误只进 NSLog，屏幕上一个字符的机器信息都不露。
     private func showError(_ hint: String, title: String = "暂时连不上") {
-        boot?.finish()
-        boot = nil
+        // 断网不是"另开一页"：启动层就当地，错误卡叠在它上面（同一块底色、同一套字）。
+        // 以前这里先把启动层 finish 掉，露出 view 的 systemBackground，浅色模式下就是一整屏白，
+        // 卡浮在白纸上，看着像独立页面。
+        addBoot()
+        boot?.quiet()
         errorBox?.removeFromSuperview()
 
         let box = UIView()
         box.translatesAutoresizingMaskIntoConstraints = false
-        box.backgroundColor = .secondarySystemBackground
+        // 卡长在启动层的渐变底上：深色给一块比底色略亮的深灰，浅色给近白，
+        // 别用 secondarySystemBackground——浅色下它和启动层底色几乎同色，整张卡会"消失"。
+        box.backgroundColor = UIColor { t in
+            t.userInterfaceStyle == .dark
+                ? UIColor(white: 0.115, alpha: 1)
+                : UIColor(white: 0.995, alpha: 1)
+        }
         box.layer.cornerRadius = 12
 
         let label = UILabel()
