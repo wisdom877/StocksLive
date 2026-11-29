@@ -5,6 +5,7 @@
   python3 tools/contract_check.py            # 全量：静态契约 + 10 条接口
   python3 tools/contract_check.py static     # 只看静态资源契约
   python3 tools/contract_check.py api        # 只看接口状态码
+  python3 tools/contract_check.py routes     # 全量路由清单：从 app.py 枚举并逐条探活（只读 GET）
 
 判据（与 stock-site/app.py 的 _app_digest / _style_digest 同源）：
   assetver.app   = sha1(9 个 app-*.js 顺序拼接)[:10]
@@ -110,6 +111,47 @@ def static_contract() -> list[dict]:
     return rows
 
 
+RISKY = ("sync", "run", "refresh", "reset", "delete", "clean", "push", "rebuild", "drop", "purge")
+
+
+def routes_from_source() -> list[str]:
+    """从 stock-site/app.py 枚举全部 @app.route/@app.get/@app.post 路径，去重。"""
+    src = (ROOT / "stock-site" / "app.py").read_text(encoding="utf-8", errors="ignore")
+    paths = sorted({m.group(1) for m in re.finditer(r"@app\.(?:route|get|post)\(\s*[\"']([^\"']+)", src)})
+    return paths
+
+
+def fill_dynamic(path: str) -> str:
+    """把 <id>/<code>/<sym> 这类占位替换成样例值，便于探活。"""
+    def rep(m: re.Match) -> str:
+        name = m.group(1).lower()
+        return "600519" if name in ("code", "symbol", "sym", "ts_code") else "1"
+    path = re.sub(r"<(?:[a-z_]+:)?([A-Za-z_]+)>", rep, path)
+    return re.sub(r"{([A-Za-z_]+)}", rep, path)
+
+
+def routes_probe() -> dict:
+    """全量路由探活：200=通；401=鉴权墙（路由存在）；404=源码有线上无（部署漂移）；405=仅 POST。"""
+    key = appkey()
+    paths = routes_from_source()
+    rows, skipped = [], []
+    for p in paths:
+        if p.startswith("/dl/"):   # 需要真实下载令牌，假 token 必 404，无法据此判漂移
+            skipped.append(p)
+            continue
+        if any(w in p.lower() for w in RISKY):
+            skipped.append(p)
+            continue
+        url = fill_dynamic(p)
+        code, body, dt = fetch(url, key, timeout=15, tries=2)
+        note = {200: "通", 401: "鉴权墙", 405: "仅POST", 404: "源码有·线上无"}.get(code, f"HTTP {code}")
+        rows.append({"path": p, "code": code, "ms": round(dt * 1000), "note": note})
+    cnt = {k: sum(1 for r in rows if r["code"] == k) for k in (200, 401, 404, 405)}
+    bad = [r for r in rows if r["code"] >= 500 or r["code"] == 599]
+    return {"total": len(paths), "probed": len(rows), "skipped_risky": skipped,
+            "by_code": cnt, "server_err": bad, "rows": rows}
+
+
 def api_status() -> list[dict]:
     key = appkey()
     rows = []
@@ -127,6 +169,10 @@ def main() -> int:
     out: dict = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "base": BASE}
     if mode in ("all", "static"):
         out["static"] = static_contract()
+    if mode == "routes":
+        r = routes_probe()
+        out["routes"] = {k: v for k, v in r.items() if k != "rows"}
+        out["routes_bad_404"] = [x for x in r["rows"] if x["code"] in (404, 405)]
     if mode in ("all", "api"):
         rows = api_status()
         out["api"] = rows
@@ -134,7 +180,7 @@ def main() -> int:
         out["api_200_rate"] = f"{ok}/{len(rows)}"
     out["ms"] = round((time.time() - t0) * 1000)
     print(json.dumps(out, ensure_ascii=False, indent=1))
-    fails = [r for r in out.get("static", []) if r["result"] == "FAIL"]
+    fails = [r for r in out.get("static", []) if r["result"] == "FAIL"] + out.get("routes", {}).get("server_err", [])
     return 1 if fails else 0
 
 
