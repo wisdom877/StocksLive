@@ -553,6 +553,7 @@ function sbCarPlaySet(state, message) {
   page.dataset.cp = state;
   page.classList.toggle("sb-cp-live", state === "video");
   try { sbSoloSync(); } catch (e) {}
+  try { sbDimArm(); sbStillArm(); } catch (e) {}
   sbPaintPin();
   sbCpWaitArm(state);
   if (state === "idle" || state === "failed") {
@@ -753,7 +754,9 @@ function sbCarPlayStartNow() {
   const c = sbCpConfig();
   sbCpRetryClear();
   if (sbCpHd()) {
-    sbCpAudioYield(false);
+    // HD 接收端用 .playAndRecord，待机页那条 0.01 音量静音循环（.playback）一叠上去
+    // 就是每包一条 OSStatus -50。等连期间先把它让出去，退出待机/收会话时再按原状还回。
+    sbCpAudioYield(true);
     if (!sbCarPlayMsg(Object.assign({ cmd: "startReceiver" }, c))) {
       sbCpWantSet(false);
       sbCarPlaySet("failed", "当前壳版本不支持 CarPlay 接收端"); return;
@@ -1979,6 +1982,7 @@ function sbOpen() {
   sbAskBatt();
   sbPaintBatt();
   sbMuSync();   // 只有停在音乐页才开 1Hz 镜像；其余页按需再由翻页/歌词层打开
+  try { sbBuildCheck(true); } catch (e) {}   // 进待机先比一次构建：设备长期不重载，靠这条自更新
   s.lastTouch = Date.now();
   s.lastAct = Date.now();       // 刚进待机一定算「人在」，别让旧时间戳直接判成闲置
   s.lastTurn = Date.now();
@@ -2115,22 +2119,29 @@ function sbAutoWait() {
 /* 构建自检：iPad 的 WebView 一旦加载就不再重新请求 JS，服务端换了代码也看不到。
    这里每 30 分钟（以及每次进待机）拿一次 app-standby.js 的 ETag，变了就整页重载，
    待机会按 localStorage 自动恢复。首次只记录基线，不重载。 */
-var SB_BUILD_ETAG = "";
+var SB_BUILD_ETAG = { value: "", at: 0 };
+var SB_BUILD_BUSY = false;
 function sbBuildCheck(force) {
   try {
     if (window.__sbSolo) return;   // 车机专用档：连一次 HEAD 都不发
+    if (SB_BUILD_BUSY) return;
     if (!force && Date.now() - (SB_BUILD_ETAG.at || 0) < 30 * 60000) return;
+    SB_BUILD_BUSY = true;
     fetch("static/app-standby.js?probe=" + Date.now(), { method: "HEAD", cache: "no-store" })
       .then(function (r) {
         var et = r.headers.get("etag") || "";
-        if (!et) return;
         var prev = SB_BUILD_ETAG.value;
-        SB_BUILD_ETAG = { value: et, at: Date.now() };
-        // 车机画面正在放：不 reload（会把视频层和这会话打断），只更新基线，等退出车机页再比
-        if (prev && prev !== et && !sbCarPlayVideoOn()) location.reload();
+        // 没拿到 ETag 也要落时间戳，否则闸门永远不过、每拍都会再发一次 HEAD
+        SB_BUILD_ETAG = { value: et || prev, at: Date.now() };
+        SB_BUILD_BUSY = false;
+        if (!et) return;
+        // 车机画面在放 / 歌词正看着 / 车机会话还在：不 reload（会打断会话与歌词），只更新基线
+        const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
+        const cpBusy = (typeof sbCpWant === "function" && sbCpWant()) || sbCarPlayVideoOn();
+        if (prev && prev !== et && !cpBusy && !lyrOn) location.reload();
       })
-      .catch(function () {});
-  } catch (e) {}
+      .catch(function () { SB_BUILD_BUSY = false; SB_BUILD_ETAG = { value: SB_BUILD_ETAG.value, at: Date.now() }; });
+  } catch (e) { SB_BUILD_BUSY = false; }
 }
 
 /* 看门狗：任何一次异常把自排队带走，10 秒内自己接回来，别等下一次触摸 */
@@ -2154,6 +2165,7 @@ function sbTickLoop() {
   if (!s.on) return;
   // 一拍出错不能把整条链带走：以前任何一次异常都会让自排队断在这一拍，待机时钟就永久停了
   try { sbSoloSync(); } catch (e) {}
+  try { sbBuildCheck(); } catch (e) {}   // 内部 30 分钟闸：待机长期开着也能发现新构建
   try { sbTick(); } catch (e) {}
   // 拍子：活跃时 1 秒；静帧（降亮同刻起）30 秒一拍，横杠不需要每秒重画。
   // 触摸由 sbAct 当场重画并把拍子重置回 1 秒，不会出现「碰了还等 30 秒」。
@@ -2201,7 +2213,7 @@ function sbStillOn(force) {
   // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧。
   // force=true 只给「降亮到点」用——那一刻已经明确闲置满档，不受这条兜底干扰。
   if (!force && Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
-  if (s.page === 6 || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;  // 车机画面不冻
+  if (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn()) return;  // 只有画面真的在放才不冻
   s.still = true;
   document.documentElement.setAttribute("data-sb", "still");
   // 立刻把秒/剩余换成横杠，不等 60 秒后的下一拍
@@ -2226,10 +2238,10 @@ function sbStillOff() {
 function sbStillArm() {
   const s = sbState();
   if (s.stillTimer) { clearTimeout(s.stillTimer); s.stillTimer = null; }
-  if (!s.on || s.page === 6 || document.hidden) { sbStillOff(); return; }
+  if (!s.on || document.hidden || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) { sbStillOff(); return; }
   s.stillTimer = setTimeout(() => {
     s.stillTimer = null;
-    if (!s.on || document.hidden || s.page === 6) return;
+    if (!s.on || document.hidden || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;
     sbStillOn();
     sbLockArm();
   }, SB_STILL_AFTER);
@@ -2748,8 +2760,11 @@ function sbPageSet(idx) {
   // 车机页是唯一「不降亮、不进静帧」的页（画面归原生）。进出这一页要把闲置定时补挂回来，
   // 否则从车机页轮播/断开回到别的页后，屏幕会一直亮着、也不再有横杠，直到下一次触摸。
   try {
-    if (idx === 6) { sbStillOff(); sbDimOff(); }
-    else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
+    if (idx === 6) {
+      sbStillOff();
+      // 有画面才免降亮；只是停在车机页（没连/断开）要把降亮重新挂上，否则自动轮播过来后屏幕不再暗
+      if (sbCarPlayVideoOn()) sbDimOff(); else sbDimArm();
+    } else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
   } catch (e) {}
 }
 
@@ -2990,10 +3005,10 @@ function sbDimOff() {
 function sbDimArm() {
   const s = sbState();
   clearTimeout(s.dimTimer); s.dimTimer = null;
-  if (!s.on || s.page === 6) { sbDimOff(); return; }
+  if (!s.on || sbCarPlayVideoOn()) { sbDimOff(); return; }
   s.dimTimer = setTimeout(() => {
     s.dimTimer = null;
-    if (!s.on || s.page === 6 || document.hidden) return;
+    if (!s.on || document.hidden || sbCarPlayVideoOn()) return;
     if (typeof window.wkBrightness !== "function") return;
     s.dimmed = true;
     try { window.wkBrightness(true); } catch (e) { s.dimmed = false; }

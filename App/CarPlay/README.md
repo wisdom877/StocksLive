@@ -109,6 +109,15 @@ App/CarPlay/
 - 网页侧：`sbCpLocalOn()` 启动 `startLocal` 前调 `sbCpAudioYield(true)`——若待机保活原为开，发壳已有的 `{cmd:"standby", on:false}` 临时关掉；会话收尾（`idle/failed` 且 `sbCpWant()` 为假）、或切到 iPad/接收端时 `sbCpAudioYield(false)` 按原状态还回去。
 - 边界：`sbCpAudioYield` 读的是 `app-base.js` 的全局 `state.wkStandby`（经典脚本共享全局词法作用域），不改 `app-work.js`；若该字段改名会静默失效（整体包在 try 里，不会报错）。本机模式不再依赖静音循环，切后台会话会被系统挂起属预期。
 
+## 心跳通道坏但 iPad 还在（2026-11-29 加）
+
+iPad 上报的对端地址来自 `NWConnection.endpoint`，若拿到的是不带 scope 的 IPv6，心跳根本发不出去。
+以前这种情形会变成「iPhone 每 6 秒判一次丢失、反复重建」。现在：`handleDiscoveredPeer` 每次应答都记时刻，
+`scheduleRemoteLostRecovery` 到点时若 5 秒内还有应答，就**不拆**，只重排 30 秒后再判——
+心跳通道坏了不等于会话坏了，iPad 还在 7001 应答就是活着的证据。
+
+`onBrowserAudio`（把解码后的 PCM 推给网页）**故意不接**：接收端自己出声，再接一路网页播放会重复出声。
+
 ## 连接信息可改（2026-11-28 21:20 加）
 
 以前只有长按 Hello 弹出的连接 sheet 能填 SSID / 密码 / iPad 地址·端口，连过一次就没入口改。

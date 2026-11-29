@@ -116,6 +116,8 @@ final class CarPlayCoordinator: NSObject {
     private var remoteAutoKeep = false
     /// 本轮 beginRemote 的开始时刻：避免刚起会话就被「发现应答」打断握手。
     private var remoteStartedAt: CFTimeInterval = 0
+    /// 最近一次 iPad 在 7001 上应答的时刻：心跳通道坏但 iPad 还在时，别急着拆会话。
+    private var lastPeerAnswerAt: CFTimeInterval = 0
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
@@ -583,6 +585,7 @@ final class CarPlayCoordinator: NSObject {
         lastHealthyRemoteStatus = ""
         // 新一轮会话重新计对拆窗口：否则 6 秒内再断一次会被上一次的时间戳挡住，白等 6 秒。
         lastRemoteLostAt = 0
+        lastPeerAnswerAt = 0
         // 先让探针起来：状态回执监听是锦上添花，绝不能挡在真实 CarPlay 握手前面。
         // 以前这里先起 UDP listener，任何监听初始化异常/权限弹层都可能把启动流程卡在
         // 「正在启动」而探针根本没发出去；现在把它挪到 probe.start 之后。
@@ -654,6 +657,7 @@ final class CarPlayCoordinator: NSObject {
     /// 避免每 2 秒一次发现把提示行一直刷。
     private func handleDiscoveredPeer(ip: String, port: UInt16) {
         guard !ip.isEmpty, port > 0 else { return }
+        lastPeerAnswerAt = CACurrentMediaTime()
         let key = "\(ip):\(port)"
         if key != discoveredPeer {
             discoveredPeer = key
@@ -1106,7 +1110,11 @@ final class CarPlayCoordinator: NSObject {
         closeButton.isHidden = true
     }
 
-    @objc private func closeTapped() { stop(reason: "已停止 CarPlay") }
+    @objc private func closeTapped() {
+        // 人自己按叉停的：断线保活意图也要撤，不然进程还挂着那条静音循环。
+        remoteAutoKeep = false
+        stop(reason: "已停止 CarPlay")
+    }
 
     func relayout() {
         // 远程主机没有本机舞台；不要在一张没加进视图的 stage 上量坐标。
@@ -1344,6 +1352,19 @@ final class CarPlayCoordinator: NSObject {
             // 一直在放音频，进程活着、DispatchWork 照跑；上面已有 60 秒节流与
             // lastRemoteLostAt 对拆保护，后台重试不会把两端来回拆。
             let now = CACurrentMediaTime()
+            // 心跳通道坏（典型是 iPad 报了个发不出去的 IPv6 地址），但 iPad 仍在 7001 应答：
+            // 说明它开着待机、会话大概率还活着，这时候拆只会把好画面拆断。等 30 秒再看。
+            if now - self.lastPeerAnswerAt < 5 {
+                self.log("心跳持续丢失，但 iPad 仍在应答：先不拆，30 秒后再判")
+                let retry = DispatchWorkItem { [weak self] in
+                    guard let self, self.active, self.role == .remoteHost,
+                          self.lastRemoteStatus == "lost" else { return }
+                    self.scheduleRemoteLostRecovery()
+                }
+                self.remoteLostWork = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: retry)
+                return
+            }
             let gap = now - self.lastRemoteLostAt
             guard gap > 6 else {
                 self.log("距上次重建 \(Int(gap)) 秒，先不拆：避免两端对拆，稍后继续")
