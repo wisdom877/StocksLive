@@ -1295,6 +1295,18 @@ final class CarPlayCoordinator: NSObject {
                 startReceiver()
                 return
             }
+            // 后台期间 BSD socket 可能被系统收掉：回前台先确认应答广播还活着，
+            // 地址变了就只换回包内容，socket 没了就重建——否则 iPhone 永远发现不到这台北。
+            if let live = ReceiverConfiguration.wifiIPv4Address() {
+                if let announcer = peerAnnouncer, announcer.listening {
+                    announcer.update(address: live, port: 7000)
+                } else {
+                    let announcer = PeerAnnouncer()
+                    announcer.start(address: live, port: 7000)
+                    peerAnnouncer = announcer
+                    log("回前台重建发现应答（\(live):7000）")
+                }
+            }
             // 后台丢掉的帧不补发，回前台主动要一个关键帧，别让画面停在旧帧上。
             lastVideoAt = CACurrentMediaTime()
             receiver.requestKeyFrame(reason: "回前台补帧")

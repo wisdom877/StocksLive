@@ -152,19 +152,48 @@ final class PeerFinder {
 
     private func ask() {
         guard fd >= 0 else { return }
-        var to = sockaddr_in()
-        to.sin_family = sa_family_t(AF_INET)
-        to.sin_port = in_port_t(PeerDiscoveryPacket.port).bigEndian
-        to.sin_addr = in_addr(s_addr: inet_addr("255.255.255.255"))
         let payload = PeerDiscoveryPacket.query()
-        payload.withUnsafeBytes { raw in
-            _ = withUnsafePointer(to: &to) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    sendto(fd, raw.baseAddress, payload.count, 0, $0,
-                           socklen_t(MemoryLayout<sockaddr_in>.size))
+        // 只发 255.255.255.255 时，部分路由器/AP 会把有限广播丢掉，iPad 就永远不应答。
+        // 补一发「按掩码算出的子网广播」（如 192.168.1.255），命中率明显更高。
+        for target in Self.broadcastAddresses() {
+            var to = sockaddr_in()
+            to.sin_family = sa_family_t(AF_INET)
+            to.sin_port = in_port_t(PeerDiscoveryPacket.port).bigEndian
+            to.sin_addr = in_addr(s_addr: inet_addr(target))
+            payload.withUnsafeBytes { raw in
+                _ = withUnsafePointer(to: &to) { pointer in
+                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        sendto(fd, raw.baseAddress, payload.count, 0, $0,
+                               socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
                 }
             }
         }
+    }
+
+    /// 有限广播 + 每个在用 IPv4 接口的子网广播。
+    private static func broadcastAddresses() -> [String] {
+        var out = ["255.255.255.255"]
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return out }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let flags = Int32(cur.pointee.ifa_flags)
+            if flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+               let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET),
+               let mask = cur.pointee.ifa_netmask {
+                let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let m = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                var value: UInt32 = (addr & m) | ~m
+                let text = withUnsafePointer(to: &value) { p in
+                    String(cString: inet_ntoa(in_addr(s_addr: p.pointee)))
+                }
+                if !out.contains(text) { out.append(text) }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return out
     }
 
     private func drain() {
