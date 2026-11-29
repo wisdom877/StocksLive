@@ -141,12 +141,12 @@ final class CarPlayReceiver {
                 // 所以满额时先踢掉最“不活”的那条（无事件通道最优先，其次最旧），再接纳新连接。
                 guard let self, self.generation == generation, self.listener === candidate else { connection.cancel(); return }
                 if self.connections.count >= 2 {
-                    let victim = self.connections.keys.sorted { a, b in
+                    let victim = self.connections.keys.sorted(by: { (a: UUID, b: UUID) -> Bool in
                         let liveA = self.sessions[a]?.media?.hasEventChannel == true
                         let liveB = self.sessions[b]?.media?.hasEventChannel == true
                         if liveA != liveB { return !liveA }
                         return (self.sessions[a]?.createdAt ?? .distantPast) < (self.sessions[b]?.createdAt ?? .distantPast)
-                    }.first
+                    }).first
                     if let victim {
                         self.log("控制连接已达上限，踢掉一条旧连接以接纳重连")
                         self.sessions.removeValue(forKey: victim)?.media?.stop()

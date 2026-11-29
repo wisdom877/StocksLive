@@ -3,6 +3,21 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b6] 2026-11-29
+
+签发：02 按总裁 16:05 会话令“梳理后发新包”定号 b6。收 b5 后 29 笔已并 main 的 CarPlay 重连/接收端/网页同步改动（caa31aa..84b6d1a，11 文件 +832/−131），构建号 78；并修 `CarPlayReceiver.swift:144` 的 `sorted` 编译错误（显式 `sorted(by:)` 与 UUID 参数类型）。
+
+### Changed
+
+- `App/CarPlay/CarPlayCoordinator.swift`、`PeerDiscovery.swift`、`RemoteStatus.swift`：重连主权收回壳；心跳 0.8 秒、发现双广播、后台不拆会话、回前台补发、触控槽不复用。
+- `App/CarPlay/Receiver/CarPlayReceiver.swift`、`CarPlayControls.swift`、`CarPlayMediaSession.swift`：满额踢无事件/最旧连接，触控投活会话，后台不因控制连接断开重启接收端。
+- `web/static/app-standby.js`、`style.css`、`style-hd.css`：待机重连/弹层让位/提醒卡/亮屏补挂同步；`tools/contract_check.py` 新增只读契约抽检。
+- 修 b77 CI 编译失败：`connections.keys.sorted(by:)` 显式类型，避免 Swift 选到 `sorted(using:)`。
+
+### Not included
+
+- 线上 static 8 个文件与 main 快照不一致（线上有后续部署），IPA 不含 web 资源，不随包；D00 按令未修；12 席真机未复测。
+
 ## [0.0.7-b5] 2026-11-29
 
 签发：02 按总裁 13:30 会话令定号 b5。收 b4 后 9 笔已并 main 改动（a1b337e..3e3e47a，Swift 3 文件 + 前端 3 文件），构建号 48；并修 3e3e47a CI 的 `WebViewController.swift:356` 编译错误（delegate 参数遮蔽属性，去掉多余 `?.`）。
