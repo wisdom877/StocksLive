@@ -9,15 +9,21 @@ var SB_STILL_TICK = 60000;           // 静态帧里只剩每分钟一次时钟�
 
 /* 长按进入待机的手感：越接近闭合，脉冲越密、越重；闭合那一下单独来一记重击。
    iPhone 壳里走 wkHaptic（UIImpactFeedbackGenerator），没有桥接的浏览器不硬震。 */
-var SB_MID_HAPTIC = [
-  { p: 0.16, style: "light",  i: 0.26 },
-  { p: 0.38, style: "light",  i: 0.44 },
-  { p: 0.58, style: "medium", i: 0.62 },
-  { p: 0.75, style: "medium", i: 0.80 },
-  { p: 0.88, style: "heavy",  i: 0.92 },
-  { p: 0.96, style: "heavy",  i: 1.00 },
-  { p: 1.00, style: "final",  i: 1.00 }
-];
+/* 2026-11-29 重做：手感按「时间轴」排，不再按进度点硬切——手指感到的是越来越快的点名，
+   先疏后密最后收一记重击；松手不到时间补一记软震，和 iOS 长按取消一致。 */
+var SB_MID_HAPTIC = (function () {
+  const T = SB_MID_HOLD, plan = [];
+  let at = 95, gap = 205;
+  while (at < T - 72) {
+    const p = at / T;
+    plan.push({ at, style: p < 0.42 ? "light" : (p < 0.78 ? "soft" : "medium"), i: 0.30 + p * 0.52 });
+    at += gap;
+    gap = Math.max(56, Math.round(gap * 0.87));
+  }
+  plan.push({ at: T - 28, style: "heavy", i: 0.92 });
+  plan.push({ at: T, style: "final", i: 1.00 });
+  return plan;
+})();
 function sbHoldHaptic(style, intensity) {
   if (typeof window.wkHaptic === "function") {
     try { return window.wkHaptic(style, intensity); } catch (e) {}
@@ -52,15 +58,43 @@ function sbHoldHaptic(style, intensity) {
 
 function sbBindMidHold(mid) {
   let t0 = 0, raf = 0, pid = null, opened = false, finishTimer = 0, hapticAt = 0;
+  let sx = 0, sy = 0, fadeTimer = 0, rafBack = 0;
   const ring = () => $("#sb-mid-ring");
-  const reset = () => {
-    t0 = 0; pid = null; opened = false; hapticAt = 0;
+  const paint = (p) => { const r = ring(); if (r) r.style.setProperty("--p", String(p)); };
+  const stopRaf = () => { if (raf) cancelAnimationFrame(raf); raf = 0; };
+  const fadeOut = (ms) => {
+    const r = ring();
+    if (!r) return;
+    if (fadeTimer) clearTimeout(fadeTimer);
+    fadeTimer = setTimeout(() => { if (!t0) r.style.opacity = "0"; }, ms);
+  };
+  const reset = (opts) => {
+    const wasOpen = opened;
+    const cancel = !!(opts && opts.cancel) && !wasOpen;
+    // 环从当前位置收回 0：不到时间松手是"退回去"，不是"啪一下没了"
+    const from = Number(ring() && ring().style.getPropertyValue("--p")) || 0;
+    t0 = 0; pid = null; opened = false;
     if (finishTimer) clearTimeout(finishTimer);
     finishTimer = 0;
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-    const r = ring();
-    if (r) { r.style.setProperty("--p", "0"); r.style.opacity = "0"; }
+    stopRaf();
+    if (rafBack) { cancelAnimationFrame(rafBack); rafBack = 0; }
+    mid.classList.remove("sb-pressing", "sb-done");
+    if (cancel && from > 0.01) {
+      const t0r = performance.now();
+      const back = () => {
+        const k = Math.min(1, (performance.now() - t0r) / 240);
+        paint(from * (1 - k) * (1 - k));        // 越收越快，像被吸回去
+        if (k < 1) { rafBack = requestAnimationFrame(back); return; }
+        rafBack = 0;
+        paint(0);
+        fadeOut(0);
+      };
+      rafBack = requestAnimationFrame(back);
+    } else {
+      paint(0);
+      fadeOut(wasOpen ? 40 : 0);
+    }
+    if (cancel) sbHoldHaptic("soft", 0.3);
   };
   const enter = () => {
     sbMidHeld = true;
@@ -70,20 +104,21 @@ function sbBindMidHold(mid) {
   };
   const step = () => {
     if (!t0) return;
-    const p = Math.min(1, (performance.now() - t0) / SB_MID_HOLD);
+    const el = performance.now() - t0;
+    const p = Math.min(1, el / SB_MID_HOLD);
     const r = ring();
-    if (r) { r.style.opacity = "1"; r.style.setProperty("--p", p.toFixed(3)); }
-    while (hapticAt < SB_MID_HAPTIC.length && p >= SB_MID_HAPTIC[hapticAt].p) {
+    if (r) r.style.opacity = "1";
+    paint(p);
+    while (hapticAt < SB_MID_HAPTIC.length && el >= SB_MID_HAPTIC[hapticAt].at) {
       const h = SB_MID_HAPTIC[hapticAt++];
       sbHoldHaptic(h.style, h.i);
     }
     if (p >= 1) {
       opened = true;
-      if (r) { r.style.opacity = "1"; r.style.setProperty("--p", "1"); }
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      stopRaf();
+      mid.classList.add("sb-done");       // 闭合那一下轻微放大，配 final 重击
       // 让环完整显示一拍再进待机，别一到 100% 就瞬间消失
-      finishTimer = setTimeout(() => { if (opened) enter(); }, 180);
+      finishTimer = setTimeout(() => { if (opened) enter(); }, 200);
       return;
     }
     raf = requestAnimationFrame(step);
@@ -96,23 +131,38 @@ function sbBindMidHold(mid) {
     opened = false;
     hapticAt = 0;
     pid = id;
+    sx = e.clientX || 0;
+    sy = e.clientY || 0;
     if (typeof id === "number") { try { mid.setPointerCapture(id); } catch (err) {} }
+    // 起步先给一记很轻的点名：手指知道自己按到了
+    sbHoldHaptic("light", 0.18);
+    mid.classList.add("sb-pressing");
     const r = ring();
-    if (r) { r.style.opacity = "1"; r.style.setProperty("--p", "0.001"); }
+    if (r) { r.style.opacity = "1"; }
+    paint(0.001);
     t0 = performance.now();
-    if (raf) cancelAnimationFrame(raf);
+    stopRaf();
     raf = requestAnimationFrame(step);
   };
   mid.addEventListener("pointerdown", (e) => begin(e, e.pointerId));
   // 老 WebKit 偶尔只给 touch 事件，补一条同样路径；谁先到谁占位，不会双触发
   mid.addEventListener("touchstart", (e) => begin(e, "touch"), { passive: false });
+  // 手指划出胶囊 14px 就当放弃：和拖动离开按钮的手感一致，松手那一刻不会误进待机
+  mid.addEventListener("pointermove", (e) => {
+    if (pid === null || e.pointerId !== pid || opened) return;
+    if (Math.abs((e.clientX || 0) - sx) > 14 || Math.abs((e.clientY || 0) - sy) > 14) {
+      try { mid.releasePointerCapture(pid); } catch (err) {}
+      reset({ cancel: true });
+    }
+  });
   mid.addEventListener("pointerup", (e) => {
     if (pid === null || e.pointerId !== pid) return;
-    reset();
+    if (opened) return;                 // 已经走满：让 finishTimer 自己进待机
+    reset({ cancel: true });
   });
-  mid.addEventListener("pointercancel", reset);
-  mid.addEventListener("touchend", () => { if (pid === "touch") reset(); }, { passive: true });
-  mid.addEventListener("touchcancel", () => { if (pid === "touch") reset(); }, { passive: true });
+  mid.addEventListener("pointercancel", () => reset({ cancel: true }));
+  mid.addEventListener("touchend", () => { if (pid === "touch") reset({ cancel: !opened }); }, { passive: true });
+  mid.addEventListener("touchcancel", () => { if (pid === "touch") reset({ cancel: !opened }); }, { passive: true });
   // 长按期间别让浏览器弹菜单/选中文本
   mid.addEventListener("contextmenu", (e) => e.preventDefault());
 }
@@ -155,9 +205,9 @@ function sbState() {
       pinned: false, pinAuto: false, pinTimer: null, swipeTimer: null, cpClosing: false,
       day: "", tickTimer: null, idleTimer: null, dimTimer: null, dimmed: false,
       still: false, stillTimer: null, lockTimer: null, healAt: 0,
-      lockAfter: (function () { try { return Number(localStorage.getItem("sbLockAfter")) || 0; } catch (e) { return 0; } })(),
+      lockAfter: (function () { try { return Number(localStorage.getItem("sbLockAfter")) || 5; } catch (e) { return 5; } })(),
       wx: null, wxAt: 0, work: null, workAt: 0,
-      awake: (function () { try { return localStorage.getItem("sbAwake") !== "0"; } catch (e) { return true; } })(),
+      awake: (function () { try { return localStorage.getItem("sbAwake") === "1"; } catch (e) { return false; } })(),
       awakeTimer: null,
       dash: null, dashAt: 0, quotes: null, quotesAt: 0, dashBusy: false, quoteBusy: false,
       stocks: null, stocksAt: 0, stockBusy: false,
@@ -184,6 +234,50 @@ function sbCarPlayMsg(payload) {
   } catch (e) { /* 浏览器预览没有壳 */ }
   return false;
 }
+
+/* ---------- 键盘态（2026-11-29） ----------
+   待机里打开 CarPlay 设置要先填 Wi-Fi，键盘一弹有两件事会出事：
+   ① 视口变矮 → sbLayout 按新的 innerHeight 重排，舞台与 --sb-u 一起缩水，整页像被压扁；
+   ② 表单是两栏平铺在整屏高上，键盘盖住下半截，按钮和输入行掉到键盘后面。
+   处理：输入框一聚焦就冻结尺寸（布局函数直接 return），只把表单改成单列贴顶，靠自身滚动
+   把输入行留在键盘上面；失焦且确实没人再打字时，才按恢复后的视口重排一次。 */
+function sbTyping() {
+  const ae = document.activeElement;
+  const box = $("#sb");
+  return !!(ae && box && box.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || ""));
+}
+/* 键盘锁定：正在打字，或者焦点刚没但键盘还没收完——两种都别重排 */
+function sbKbLock() {
+  const box = $("#sb");
+  return sbTyping() || !!(box && box.classList.contains("sb-kb"));
+}
+var sbKbTimer = 0;
+function sbKbPaint() {
+  const box = $("#sb");
+  if (!box) return;
+  const on = sbTyping();
+  if (box.classList.contains("sb-kb") === on) return;
+  box.classList.toggle("sb-kb", on);
+  if (on) {
+    const body = $(".sb-cp-body");
+    if (body) body.scrollTop = 0;     // 输入行贴到可见区顶部，别藏在键盘后面
+  }
+}
+document.addEventListener("focusin", () => {
+  if (!sbState || !sbState().on) return;
+  clearTimeout(sbKbTimer);
+  try { sbKbPaint(); } catch (e) {}
+}, true);
+document.addEventListener("focusout", () => {
+  clearTimeout(sbKbTimer);
+  sbKbTimer = setTimeout(() => {
+    try {
+      sbKbPaint();
+      // 彻底不打了才重排：换输入框时键盘还在，这一下重排会把整页又抬一次
+      if (!sbTyping()) sbLayout();
+    } catch (e) {}
+  }, 280);
+}, true);
 
 function sbCarPlaySheet(show, ssid, note, wifi) {
   const sheet = $("#sb-cp-sheet");
@@ -337,6 +431,7 @@ var sbCpResumeAt = 0;
 function sbCpResume() {
   const s = sbState();
   if (!s.on || document.hidden || !sbCpWant() || !sbCpAutoOn()) return;
+  if (sbSetIsOpen()) return;                      // 设置页里改信息时先别自动续连
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
   const st = (page && page.dataset.cp) || "idle";
   // waiting / listening 也是活着的会话：最多是等对端，不能再发一条 start 把原会话顶掉。
@@ -357,6 +452,7 @@ function sbCpRetryClear() {
 function sbCpRetryArm() {
   const s = sbState();
   if (sbCpRetryTimer) return;
+  if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
   if (document.hidden || !sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
   // iPad 接收端的画面只存在于待机第 7 页，退出待机就没地方放，不盲起重连；
   // iPhone 远程主机不发画面，退出待机也该继续守着重连（以前这里要求 s.on，退待机就永不重连）。
@@ -388,6 +484,7 @@ function sbCpBeatStart() {
     const s = sbState();
     if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
     if (document.hidden) return;                 // 后台交给原生探针，网页定时器会被系统冻结
+    if (sbSetIsOpen()) return;                    // 设置页开着：别把人在改的连接信息顶掉
     const page = document.querySelector('#sb .sb-p[data-p="6"]');
     const st = (page && page.dataset.cp) || "idle";
     const waiting = (st === "starting" || st === "auth" || st === "ready" || st === "waiting");
@@ -474,7 +571,7 @@ function sbCarPlaySet(state, message) {
     const hr = $("#sb-cp-hr");
     if (hr) hr.classList.remove("guiding");
   }
-  if (state !== "video" && state !== "starting" && state !== "auth" && state !== "ready") sbSetClose(true);
+  if (state !== "video" && state !== "starting" && state !== "auth" && state !== "ready" && !sbSetIsOpen()) sbSetClose(true);
 
   // 原生右上角的叉 → 网页左上角的叉：网页接管后让壳把原生那颗收起来。
   if (state === "video") sbCarPlayMsg({ cmd: "chrome", close: 0 });
@@ -506,6 +603,8 @@ function sbCarPlaySet(state, message) {
   if ((state === "idle" || state === "failed") && sbCpWant() && sbCpAutoOn() && !s.cpClosing) {
     sbCpRetryArm();
   }
+  // 本机会话停了就把待机保活还回去（重连期间 Want 仍为真，等真正收尾再还）。
+  if ((state === "idle" || state === "failed") && !sbCpWant()) sbCpAudioYield(false);
 
   const hint = $("#sb-cp-hint");
   if (hint) {
@@ -596,6 +695,7 @@ window.wkCarPlayState = function (payload) {
     sbCarPlaySheet(true, String(p.ssid || ""), String(p.msg || ""), p.wifi !== false);
     return;
   }
+  if (st === "link") { sbCpLinkShow(p); return; }
   sbCarPlaySet(st, String(p.msg || ""));
 };
 
@@ -605,6 +705,7 @@ function sbCarPlayStartNow() {
   const c = sbCpConfig();
   sbCpRetryClear();
   if (sbCpHd()) {
+    sbCpAudioYield(false);
     if (!sbCarPlayMsg(Object.assign({ cmd: "startReceiver" }, c))) {
       sbCpWantSet(false);
       sbCarPlaySet("failed", "当前壳版本不支持 CarPlay 接收端"); return;
@@ -615,6 +716,8 @@ function sbCarPlayStartNow() {
   }
   if (sbCpLocalOn()) {
     // iPhone 自己显示：回到原来的同机 CarPlay，不依赖 iPad，也不要求先填 iPad 地址。
+    // 本机画面要独占音频，先把待机静音循环让出去，否则 CarPlay 音频出不来。
+    sbCpAudioYield(true);
     if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c))) {
       sbCpWantSet(false);
       sbCarPlaySet("failed", "当前壳版本不支持本机 CarPlay"); return;
@@ -623,6 +726,7 @@ function sbCarPlayStartNow() {
     sbCarPlaySet("starting", "正在启动本机 CarPlay…");
     return;
   }
+  sbCpAudioYield(false);
   const peer = sbCpPeer();
   if (!peer.host) {
     sbCarPlaySheet(true, "", "先填写 iPad 屏幕底部显示的地址", true);
@@ -764,7 +868,7 @@ function sbPinHold() {
   const s = sbState();
   clearInterval(s.pinTimer);
   s.pinTimer = null;
-  if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 3000); }
+  if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 15000); }
 }
 
 /* CarPlay 连通时由系统自动固定：按钮显示「已固定」，不可再点掉。 */
@@ -796,7 +900,7 @@ function sbPin() {
     s.lastTurn = Date.now();
     sbStopAnim();
     sbPinPing();
-    s.pinTimer = setInterval(sbPinPing, 3000);
+    s.pinTimer = setInterval(sbPinPing, 15000);
   }
   else {
     try {
@@ -1368,6 +1472,16 @@ function sbOrient(on) {
   } catch (e) { /* 浏览器里没有壳，靠舞台自己 rotate */ }
 }
 
+/* 2026-11-29 性能：蓝牙心率扫描改按需——进待机开、退待机/离开关。
+   壳里收到 {cmd:"hr"} 才会去扫，扫 8 秒没设备自己停，60 秒后再试一次。 */
+function sbHrScan(on) {
+  try {
+    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkNative;
+    if (h) h.postMessage({ cmd: "hr", on: on ? 1 : 0 });
+  } catch (e) { /* 浏览器里没有壳 */ }
+}
+window.sbHrScan = sbHrScan;
+
 /* 进入待机先盖一层极简启动页：等横屏转完、尺寸稳定后再揭开，避免转屏那几秒的错位 */
 var SB_BOOT_MIN = 1400, SB_BOOT_MAX = 3000, SB_BOOT_STABLE = 300;
 var sbBoot = { gen: 0, finished: true, minOk: false, minTimer: 0, maxTimer: 0, stableTimer: 0, hintTimer: 0 };
@@ -1541,6 +1655,8 @@ function sbExitAbort() {
 
 /* ---------- 舞台尺寸 / 安全区 ---------- */
 function sbLayout() {
+  // 键盘把 innerHeight 压小时不要重排：舞台和 --sb-u 会整体缩水，整页看着像被压扁
+  if (sbKbLock()) return;
   setTimeout(sbFitCols, 0);
   const s = sbState();
   const box = $("#sb");
@@ -1750,7 +1866,7 @@ function sbAwakeStart() {
   // 静态帧里呼吸动画已经停了，桥消息也跟着降到每分钟一次，别让壳继续被 3 秒一次叫醒。
   const beat = () => {
     sbAwakePing();
-    s.awakeTimer = setTimeout(beat, s.still ? 60000 : 3000);
+    s.awakeTimer = setTimeout(beat, s.still ? 60000 : 15000);
   };
   s.awakeTimer = setTimeout(beat, 1500);
 }
@@ -1833,8 +1949,11 @@ function sbOpen() {
   sbIdleReset();
   sbAwakePaint();
   sbAwakeStart();
+  // 2026-11-29 性能：待机整屏时主站不用再按盘中节奏拉数据（#app 只是 visibility:hidden，DOM 还在）
+  if (typeof stopPoll === "function") { try { stopPoll(); } catch (e) {} }
   sbStartTimers();
   sbLoadPack();       // 首屏一次拿全，不再五个接口排队
+  sbHrScan(true);     // 待机有体能/心率页，扫描只在这一段开着
   try {
     if (typeof wkLoadCalData === "function") {
       const p = wkLoadCalData();
@@ -1879,6 +1998,15 @@ function sbClose(instant) {
   } catch (e) {}
   sbStopTimers();
   clearTimeout(s.idleTimer);
+  sbHrScan(false);    // 2026-11-29 性能：退出待机就把蓝牙扫描关掉
+  // 2026-11-29 性能：待机期间停掉的主站轮询，退出时接回来（开盘时段立刻补一次，其余等下一拍）
+  try {
+    if (typeof schedulePoll === "function") {
+      if (typeof isQuoteView === "function" && isQuoteView()) {
+        refreshVisible(true).catch(() => {}).finally(() => schedulePoll());
+      } else { schedulePoll(); }
+    }
+  } catch (e) { /* 主站脚本没就位就跳过 */ }
   const box = $("#sb");
   const pk0 = $("#sb-peek");
   if (pk0) { pk0.classList.remove("on"); pk0.classList.add("hidden"); }
@@ -2176,6 +2304,160 @@ function sbCpPeerHint() {
   const p = sbCpPeer();
   return p.host ? `长按 Hello 投到 ${p.host}:${p.port}` : "长按 Hello 连接 iPad";
 }
+/* ---------- 本机 CarPlay 期间让出「待机保活」----------
+   本机画面（cpLocal）时音频由本机 CarPlay 会话输出，壳里那条 0.01 音量的静音循环
+   会一直占着 AVAudioSession，把它压掉。这里在本机会话期间把待机保活临时关掉，
+   会话结束再按原状态还回去。只发壳已有的 standby 命令，不改壳。 */
+var sbCpAudioYieldPrev = null;
+function sbCpAudioYield(on) {
+  try {
+    const st = (typeof state !== "undefined" && state) || {};
+    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkNative;
+    if (on) {
+      if (sbCpAudioYieldPrev !== null) return;
+      sbCpAudioYieldPrev = st.wkStandby === true;
+      if (sbCpAudioYieldPrev) {
+        st.wkStandby = false;
+        if (h) h.postMessage({ cmd: "standby", on: false });
+      }
+    } else if (sbCpAudioYieldPrev !== null) {
+      const prev = sbCpAudioYieldPrev;
+      sbCpAudioYieldPrev = null;
+      if (prev && st.wkStandby === false) {
+        st.wkStandby = true;
+        if (h) h.postMessage({ cmd: "standby", on: true });
+      }
+    }
+  } catch (e) {}
+}
+
+/* ---------- 连接信息（SSID / 密码 / iPad 地址·端口）----------
+   以前只有长按 Hello 弹出的连接 sheet 能填，连过一次就改不了。
+   这里在设置页给一块常驻编辑区，存 localStorage 做显示缓存，真值交原生：
+   SSID 与密码进钥匙串，地址端口同时写进本轮 remoteTarget。 */
+function sbCpLinkNow() {
+  const peer = sbCpPeer();
+  let ssid = "";
+  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
+  const where = sbCpHd() ? "本机接收" : (peer.host ? `iPad ${peer.host}:${peer.port}` : "未填 iPad 地址");
+  return ssid ? `${where} · Wi-Fi ${ssid}` : `${where} · Wi-Fi 未保存`;
+}
+function sbSetLinkStyle() {
+  if (document.getElementById("sb-set-link-css")) return;
+  const st = document.createElement("style");
+  st.id = "sb-set-link-css";
+  st.textContent = ".sb-set-link-in{flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:15px;text-align:right;padding:0;-webkit-appearance:none;font:inherit}"
+    + ".sb-set-link-in::placeholder{color:rgba(235,235,245,.3)}"
+    + ".sb-set-link-in:focus{outline:none}"
+    + ".sb-set-apply[disabled]{opacity:.32;pointer-events:none}";
+  document.head.appendChild(st);
+}
+function sbSetLinkDraft() {
+  const g = (id) => { const el = $("#" + id); return el ? el.value : null; };
+  return { ssid: g("sb-set-link-ssid"), pwd: g("sb-set-link-pwd"), host: g("sb-set-link-host"), port: g("sb-set-link-port") };
+}
+function sbSetLinkRestore(d) {
+  if (!d) return;
+  const set = (id, v) => { const el = $("#" + id); if (el && v != null) el.value = v; };
+  set("sb-set-link-ssid", d.ssid);
+  set("sb-set-link-pwd", d.pwd);
+  set("sb-set-link-host", d.host);
+  set("sb-set-link-port", d.port);
+}
+function sbSetLinkFill() {
+  const peer = sbCpPeer();
+  let ssid = "";
+  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
+  const v = (id, val) => { const el = $("#" + id); if (el && !el.value) el.value = val; };
+  v("sb-set-link-ssid", ssid);
+  v("sb-set-link-host", peer.host);
+  v("sb-set-link-port", String(peer.port || 7000));
+  const now = $("#sb-set-link-now");
+  if (now) now.textContent = sbCpLinkNow();
+}
+/* 只在真改了东西时点亮「保存」：空值不算改动，密码只看有没有新输入（不回显）。 */
+function sbSetLinkVal() {
+  const g = (id) => String((($("#" + id) || {}).value) || "");
+  return {
+    ssid: g("sb-set-link-ssid").trim(),
+    pwd: g("sb-set-link-pwd"),
+    host: g("sb-set-link-host").trim(),
+    port: g("sb-set-link-port").trim(),
+  };
+}
+function sbSetLinkDirty() {
+  const v = sbSetLinkVal();
+  const peer = sbCpPeer() || {};
+  let savedSSID = "";
+  try { savedSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
+  if (v.pwd) return true;
+  if (v.ssid && v.ssid !== savedSSID) return true;
+  if (v.host && v.host !== String(peer.host || "")) return true;
+  if (v.port && Number(v.port) !== Number(peer.port || 7000)) return true;
+  return false;
+}
+function sbSetLinkSaveState() {
+  const b = $("#sb-set-link-save");
+  if (b) b.disabled = !sbSetLinkDirty();
+}
+function sbCpLinkSave() {
+  const ssid = ((($("#sb-set-link-ssid") || {}).value) || "").trim();
+  const password = (($("#sb-set-link-pwd") || {}).value) || "";
+  const host = ((($("#sb-set-link-host") || {}).value) || "").trim();
+  let port = Number((($("#sb-set-link-port") || {}).value) || 7000);
+  if (!(port >= 1 && port <= 65535)) port = 7000;
+  if (!sbCpHd() && !sbCpLocalOn() && !host) {
+    toast("先填 iPad 地址：iPad 屏幕底部能看到");
+    return;
+  }
+  if (ssid) { try { localStorage.setItem("cpSSID", ssid); } catch (e) {} }
+  if (host) {
+    sbCpPeerSave(host, port);
+    sbCarPlayMsg({ cmd: "cpLink", ssid: ssid, password: password, host: host, port: port, targetName: "iPad" });
+  } else {
+    sbCarPlayMsg({ cmd: "cpLink", ssid: ssid, password: password });
+  }
+  const pw = $("#sb-set-link-pwd");
+  if (pw) pw.value = "";
+  sbSetPaint();
+  if (sbCpWant() && sbCpAutoOn()) {
+    sbSetClose(true);
+    sbCarPlayStartNow();
+    toast("连接信息已保存，正在用新地址重连");
+  } else {
+    toast("连接信息已保存，下次连接直接用");
+  }
+}
+function sbCpLinkClear() {
+  sbCarPlayMsg({ cmd: "cpLinkClear" });
+  try {
+    localStorage.removeItem("cpSSID");
+    localStorage.removeItem("cpHost");
+    localStorage.removeItem("cpPort");
+  } catch (e) {}
+  const now = $("#sb-set-link-now");
+  if (now) now.textContent = "未填 iPad 地址 · Wi-Fi 未保存";
+  toast("已清除连接信息");
+  sbSetPaint();
+}
+function sbCpLinkShow(p) {
+  const ssid = String(p.ssid || "").trim();
+  const host = String(p.host || "").trim();
+  const port = Number(p.port) || 0;
+  const cleared = /清除/.test(String(p.msg || ""));
+  if (!cleared) {
+    if (ssid) { try { localStorage.setItem("cpSSID", ssid); } catch (e) {} }
+    if (host) sbCpPeerSave(host, port || 7000);
+  }
+  const si = $("#sb-set-link-ssid"), hi = $("#sb-set-link-host"), pi = $("#sb-set-link-port");
+  const active = document.activeElement;
+  if (si && active !== si) si.value = cleared ? "" : ssid;
+  if (hi && active !== hi) hi.value = cleared ? "" : host;
+  if (pi && active !== pi) pi.value = cleared ? "7000" : String(port >= 1 ? port : 7000);
+  const now = $("#sb-set-link-now");
+  if (now) now.textContent = sbCpLinkNow();
+}
+
 function sbCpConfigSend() {
   const c = sbCpConfig();
   sbCarPlayMsg({ cmd: "config", width: c.width, height: c.height, maxFPS: c.maxFPS, codec: c.codec, audio: c.audio });
@@ -2184,6 +2466,7 @@ function sbCpConfigSend() {
 function sbAutoTurn() {
   const s = sbState();
   if (!s.on || sbLocked() || !sbAutoOn()) return;
+  if (sbSetIsOpen()) return;                      // 设置页开着不要自动翻页
   // CarPlay 一旦开始连接 / 出画面 / 远端回执已连接，这一页就定住：
   // 不再自动翻走，避免把车机画面切掉，也让 iPhone 的“已连接”状态留得住。
   if (s.page === 6) {
@@ -2415,6 +2698,7 @@ function sbHealPage() {
 function sbHealStage() {
   const s = sbState();
   if (!s.on || s.drag) return;
+  if (sbKbLock()) return;         // 键盘开着时视口本来就在变，别自愈成错的尺寸
   const box = $("#sb");
   if (!box) return;
   const stage = box.querySelector(".sb-stage");
@@ -2556,6 +2840,19 @@ function sbSetSeg(items, cur, attr) {
   return `<div class="sb-set-seg">${items.map(([v, t]) =>
     `<button type="button" data-${attr}="${v}" class="${String(cur) === String(v) ? "on" : ""}">${t}</button>`).join("")}</div>`;
 }
+/* 连接信息卡只给手机端（投 iPad 的主机）。iPad 接收端不填地址端口，SSID/密码也不归它管，整张卡不出。 */
+function sbSetLinkCard() {
+  if (sbCpHd()) return "";
+  return `<section class="sb-set-card">
+      <div class="sb-set-eyebrow">连接信息</div>
+      <div class="sb-set-hint" id="sb-set-link-now"></div>
+      <div class="sb-set-row"><span>Wi-Fi</span><input class="sb-set-link-in" id="sb-set-link-ssid" type="text" placeholder="网络名称" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+      <div class="sb-set-row"><span>密码</span><input class="sb-set-link-in" id="sb-set-link-pwd" type="password" placeholder="不改就留空" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done"></div>
+      <div class="sb-set-row"><span>iPad</span><input class="sb-set-link-in" id="sb-set-link-host" type="text" placeholder="192.168.1.10" inputmode="decimal" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+      <div class="sb-set-row"><span>端口</span><input class="sb-set-link-in" id="sb-set-link-port" type="text" placeholder="7000" inputmode="numeric" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
+      <button type="button" class="sb-set-apply" id="sb-set-link-save" disabled>保存</button>
+    </section>`;
+}
 function sbSetHtml() {
   const res = sbCpRes(), fps = sbCpFps(), codec = sbCpCodec();
   const perfHint = res === "1920x1080" && fps === 60
@@ -2575,6 +2872,7 @@ function sbSetHtml() {
       ${sbSetSwitch("cp", "自动续连", sbCpAutoOn())}
       <div class="sb-set-hint">切后台、断连或重开 App 后自动续上，不用再长按 Hello</div>
     </section>
+    ${sbSetLinkCard()}
     <section class="sb-set-card">
       <div class="sb-set-eyebrow">常亮与省电</div>
       <div class="sb-set-row"><span>自动锁屏</span>${sbSetSeg([[0, "不锁"], [10, "10 分钟"], [30, "30 分钟"]], sbState().lockAfter, "sb-lockafter")}</div>
@@ -2596,9 +2894,13 @@ function sbSetPaint() {
   if (!s.on) return;
   const scroll = $("#sb-set-scroll");
   if (!scroll) return;
+  sbSetLinkStyle();
   const top = scroll.scrollTop;
+  const draft = sbSetLinkDraft();
   scroll.innerHTML = sbSetHtml();
   scroll.scrollTop = top;
+  sbSetLinkFill();
+  sbSetLinkRestore(draft);
 
   scroll.querySelectorAll("[data-sb-sw]").forEach((b) => {
     b.onclick = (e) => {
@@ -2654,6 +2956,13 @@ function sbSetPaint() {
       sbSetPaint();
     };
   });
+  const linkSave = $("#sb-set-link-save");
+  if (linkSave) linkSave.onclick = (e) => { e.stopPropagation(); sbCpLinkSave(); };
+  ["sb-set-link-ssid", "sb-set-link-pwd", "sb-set-link-host", "sb-set-link-port"].forEach((id) => {
+    const el = $("#" + id);
+    if (el) el.oninput = () => sbSetLinkSaveState();
+  });
+  sbSetLinkSaveState();
   const apply = $("#sb-set-apply");
   if (apply) apply.onclick = (e) => {
     e.stopPropagation();
@@ -2671,6 +2980,10 @@ function sbSetPaint() {
     }
   };
 }
+function sbSetIsOpen() {
+  const box = $("#sb-set");
+  return !!box && !box.classList.contains("hidden") && box.classList.contains("on");
+}
 function sbSetOpen() {
   const s = sbState();
   if (!s.on) return;
@@ -2678,6 +2991,8 @@ function sbSetOpen() {
   if (!box) return;
   sbSetPaint();
   sbCpConfigSend();
+  sbCpRetryClear();          // 进来就先停掉挂着的自动重连，别在改信息时又去连
+  sbCarPlayMsg({ cmd: "cpLinkInfo" });
   box.classList.remove("hidden");
   box.setAttribute("aria-hidden", "false");
   const root = $("#sb");
@@ -2955,21 +3270,28 @@ function sbTick() {
   }
   // 自愈：翻页被打断停在两张之间、或进待机时量到转屏中间尺寸，都靠这两条兜住。
   // 只在非视频态做：视频态被原生层盖住，重排没有收益，还会跟视频抢主线程。
-  // 这两条都要读 clientWidth / getBoundingClientRect，原来是每秒一次；现在降到 5 秒一次，
-  // 滑动结束和翻页本来就会各自落位，这里只是兜底，不需要秒级。
-  if (Date.now() - (s.healAt || 0) > 5000) {
+  // 这两条都要读 clientWidth / getBoundingClientRect，等于强制全页重排。
+  // 翻页落位、转屏、resize 各自已有落点，兜底不需要 5 秒一次，降到 30 秒。
+  if (Date.now() - (s.healAt || 0) > 30000) {
     s.healAt = Date.now();
     sbHealPage();
     sbHealStage();
   }
   // 正在滑动或刚松手的那半秒先只走时钟：卡片背面没有模糊了，但重排 DOM 仍会吃掉滑动的帧
   if (Date.now() - (s.scrollingAt || 0) > 500) {
-    sbPaintHr();
-    sbPaintWorkout(n);
-  sbMuPaint();
-  sbLyrPaint();
-    sbPaintHealth();
-    sbPaintFocus();
+    // 2026-11-29 性能：原来这里每秒重画 5 块，其中 sbPaintHealth 是整块 innerHTML 重建，
+    // 待机常驻时主线程一秒都不得闲。改按「谁真的会变」分频：心率 5s，体能/健康/专注 30s，
+    // 音乐进度与歌词自带变更判断，保持 1s。
+    const tickNow = Date.now();
+    if (tickNow - (s.hrPaintAt || 0) > 5000) { s.hrPaintAt = tickNow; sbPaintHr(); }
+    if (tickNow - (s.woPaintAt || 0) > 30000) {
+      s.woPaintAt = tickNow;
+      sbPaintWorkout(n);
+      sbPaintHealth();
+      sbPaintFocus();
+    }
+    sbMuPaint();
+    sbLyrPaint();
   }
   // 到点提醒现在在待机里自己上滑显示（#sb-due），不再为了弹卡退出待机；
   // 只有编辑弹层 / 登录这类真正挡住全屏的层才让位
@@ -3812,11 +4134,16 @@ function sbPaintHealth() {
   if (!box) return;
   const h = s.health || {};
   const cells = SB_HEALTH_CELLS.filter((c) => h[c.k] !== undefined && h[c.k] !== null && isFinite(Number(h[c.k])));
-  box.innerHTML = cells.map((c) => {
-    const v = Number(h[c.k]);
-    const txt = c.round === 0 ? String(Math.round(v)) : v.toFixed(c.round);
-    return `<div><b>${txt}</b><span>${c.label}${c.unit ? " " + c.unit : ""}</span></div>`;
-  }).join("");
+  // 2026-11-29 性能：值没变就不重建 DOM（原来一秒一次整块 innerHTML，等于每秒重新解析一遍 HTML）
+  const sig = cells.map((c) => c.k + ":" + Number(h[c.k]).toFixed(2)).join("|");
+  if (sig !== sbPaintHealth._sig) {
+    sbPaintHealth._sig = sig;
+    box.innerHTML = cells.map((c) => {
+      const v = Number(h[c.k]);
+      const txt = c.round === 0 ? String(Math.round(v)) : v.toFixed(c.round);
+      return `<div><b>${txt}</b><span>${c.label}${c.unit ? " " + c.unit : ""}</span></div>`;
+    }).join("");
+  }
   box.classList.toggle("on", cells.length > 0);
 
   const st = s.healthState || {};

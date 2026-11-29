@@ -99,20 +99,43 @@ function wkVibe() {
   if (h) { try { h.postMessage({ cmd: "vibe" }); return; } catch (e) {} }
   try { if (navigator.vibrate) navigator.vibrate([320, 130, 320, 130, 520]); } catch (e) {}
 }
+/* 还要不要继续响：只在「前台看得见这张卡」且这条提醒仍然有效时才响。
+   后台 / 锁屏 / 卡片对应的日程已被勾掉或删掉 → 立即收铃，那一声交给系统通知。
+   以前这里不判：后台也起原生循环铃（numberOfLoops=-1），卡看不见、没人点得到「知道了」，
+   表现就是一直滴滴+震动、只能清后台。 */
+function wkRingAlive() {
+  if (document.hidden) return false;
+  const a = state.wkAlarm;
+  if (a && a.kind === "task" && a.task) {
+    const t = ((state.work && state.work.tasks) || []).find((x) => String(x.id) === String(a.task.id));
+    if (!t || t.done) return false;
+  }
+  return true;
+}
+/* 响铃上限：日程 120 秒、专注/值班 600 秒；到点自动停，不再无限响 */
+function wkRingCapMs() {
+  const a = state.wkAlarm;
+  return (a && a.kind && a.kind !== "task") ? 600000 : 120000;
+}
 function wkStartRing() {
   if (state.wkRing) return;
+  if (!wkRingAlive()) return;
   state.wkRing = true;
   // 壳里一条 ring 消息同时「震 + 响」；没有壳（纯浏览器）才退回网页自己发声
   const beat = () => {
+    if (!state.wkRing) return;
+    if (!wkRingAlive()) { wkStopRing(null); return; }   // 后台 / 已勾掉 / 已删除 → 立即收铃
     const h = wkNativeHandler();
     // 只有认 ring 的新壳才走一条消息；老壳仍然退回 tone+vibe，不会变成哑巴
     if (h && window.wkNativeCap && window.wkNativeCap.ring) {
-      try { h.postMessage({ cmd: "ring", loop: !!state.wkRing }); return; } catch (e) {}
+      try { h.postMessage({ cmd: "ring", loop: true }); return; } catch (e) {}
     }
     wkTone(); wkVibe();
   };
   beat();
   state.wkRingTimer = setInterval(beat, 2400);
+  clearTimeout(state.wkRingCapT);
+  state.wkRingCapT = setTimeout(() => { if (state.wkRing) wkStopRing(null); }, wkRingCapMs());
 }
 function wkStopRing(task) {
   const h = wkNativeHandler();
@@ -128,6 +151,7 @@ function wkStopRing(task) {
   }
   state.wkRing = false;
   if (state.wkRingTimer) { clearInterval(state.wkRingTimer); state.wkRingTimer = null; }
+  clearTimeout(state.wkRingCapT); state.wkRingCapT = null;
   try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
 }
 /* ---- 原生桥（iOS 壳 1.2+）：日程交给系统通知，后台/锁屏也能响 ---- */
@@ -378,7 +402,12 @@ function wkArm() {
   };
   wkArmMinute();
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { try { if (state.wkNative) wkPushNative(); } catch (e) {} return; }
+    if (document.hidden) {
+      // 退到后台/锁屏就不再在 App 里响：循环铃在后台没人能点停，只能杀进程
+      try { if (state.wkRing) wkStopRing(null); } catch (e) {}
+      try { if (state.wkNative) wkPushNative(); } catch (e) {}
+      return;
+    }
     wkCheckTasks(0);        // 从后台回来：把今天错过的最近一条补弹出来
     wkCheckExtra(true);     // 壳里也要补弹（比如点了通知才进的 App）
     // 卡片还在但铃声停了（壳把系统铃声收走了）→ 接着响，直到按「知道了」
@@ -542,6 +571,16 @@ function wkAlarmAction(act) {
       return true;
     }
     if (act === "off") {
+      // 日程：点「知道了」= 把这条勾成完成（以前只收铃、不落完成，列表里还挂着待办，看着像点了没反应）
+      if (task) {
+        task.done = true;
+        task.notified_at = task.notified_at || wkNow();
+        wkKillAlarm();
+        api(`work/tasks/${task.id}`, { method: "PATCH", body: { done: true, notified_at: task.notified_at } })
+          .then(() => { try { wkPushNativeSoon(); } catch (e) {} wkSettle(); })
+          .catch((e) => toast(e.message || "标记完成失败"));
+        return true;
+      }
       wkKillAlarm();
       wkSettle();
       return true;
@@ -3277,6 +3316,11 @@ function openWorkAi(prefill, opts) {
     </div>
   </div>`);
   $("#sheet").classList.add("ai-float-sheet");
+  // 键盘避让（2026-11-28）：AI 浮条贴在键盘正上方，如果这时 body 还锁着 position:fixed，
+  // 文档整段滚不了，WebKit 想把输入行顶到键盘上面却无滚动可用，就一遍遍把键盘收掉——
+  // 真机表现就是「打着打着键盘自己消失、放着不动也消失」。这里放开页面锁让它自己滚；
+  // 浮层仍是全屏遮罩，手指划不到背后列表。
+  if (typeof lockPageScroll === "function") lockPageScroll(false, "sheet");
   const inp = $("#ai-in"), foldBtn = $("#ai-fold");
   const grow = () => {
     inp.style.height = "auto";

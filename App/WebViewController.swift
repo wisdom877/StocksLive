@@ -333,19 +333,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     private func applyKeyboardOverlap(_ overlap: CGFloat, notification: Notification) {
+        // 不要缩 WebView：一缩 100vh 就跟着变小，整个工作页会被压扁一次（真机已复现）。
+        // 只把遮挡高度推给网页，由网页把底部浮条自己抬起来。
         guard let wv = webView else { return }
         kbOverlap = overlap
-        let target = max(120, view.bounds.height - overlap)
-        guard abs(wv.frame.height - target) > 0.5 else { return }
-        var f = wv.frame
-        f.size.height = target
-        let dur = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0
-        if dur > 0 {
-            UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
-                           animations: { wv.frame = f })
-        } else {
-            wv.frame = f
-        }
+        let h = Int(overlap.rounded())
+        wv.evaluateJavaScript("window.wkKb && window.wkKb(\(h));", completionHandler: nil)
     }
 
     @objc private func retry() {

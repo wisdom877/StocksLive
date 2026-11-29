@@ -836,6 +836,14 @@ async function refreshPane(scope) {
    2. 到两端有轻微阻尼，松手用 Apple 风格的 ease-out 弹簧归位；
    3. 跨过页签中心时给一次轻触反馈，快速甩动按速度投影到目标；
    4. 点按仍然只触发一次，拖动结束不会再补一次 click。 */
+/* 键盘高度：壳在键盘弹起/收起时把遮挡高度推下来（window.wkKb）。
+   只把底部浮条整体抬起来，绝不碰页面高度——以前按键盘缩 WebView，100vh 跟着缩，
+   整个工作页会被压扁一次（真机已复现）。没有壳的环境这个变量一直是 0，什么都不变。 */
+window.wkKb = function (px) {
+  const h = Math.max(0, Math.min(520, Number(px) || 0));
+  document.documentElement.style.setProperty("--wk-kb", h + "px");
+};
+
 let _tabSuppressClick = false;
 function initTabDrag() {
   const nav = document.querySelector(".tabbar");
@@ -1096,6 +1104,8 @@ async function runPoll() {
   if (!["feed", "hold", "watch"].includes(state.view)) return;
   // 页面在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着
   if (document.hidden) return schedulePoll(60000);
+  // 待机整屏盖着时 #app 只是 visibility:hidden，DOM 还在：别再按盘中节奏拉数据、重建隐藏列表
+  if (typeof sbIsOn === "function" && sbIsOn()) return schedulePoll(60000);
   // 手指在滚列表：这一拍先跳过，滚动停下 1.5 秒后再拉，免得边滑边重建
   if (Date.now() < (state.scrollUntil || 0)) { schedulePoll(1500); return; }
   const quotes = isQuoteView();
@@ -2726,8 +2736,15 @@ $("#btn-more").addEventListener("click", () => {
   if (hrCard) {
     hrCard.onclick = () => openHrSheet();
     paintMoreHr();
-    const timer = setInterval(() => {
-      if (!document.getElementById("more-hr-card")) { clearInterval(timer); return; }
+    // 2026-11-29 性能：原来是每次构建面板都新建一个 1 秒 interval，closeSheet 又不清 DOM，
+    // 开几次就叠几个、而且关了面板还在重绘。改成单例，先清再建。
+    if (window.__moreHrT) clearInterval(window.__moreHrT);
+    window.__moreHrT = setInterval(() => {
+      if (!document.getElementById("more-hr-card")) {
+        clearInterval(window.__moreHrT); window.__moreHrT = null; return;
+      }
+      const sh = $("#sheet");
+      if (!sh || sh.classList.contains("hidden")) return;   // 面板关着就不要再画
       paintMoreHr();
     }, 1000);
   }
@@ -2960,6 +2977,8 @@ function hrAgo(ms) {
 }
 
 function openHrSheet() {
+  // 2026-11-29 性能：心率扫描改成按需，打开这张卡时才让壳去扫
+  if (typeof window.sbHrScan === "function") window.sbHrScan(true);
   const s = (typeof sbState === "function") ? sbState() : null;
   const last = s && s.hr && s.hr.length ? s.hr[s.hr.length - 1] : null;
   const status = last
@@ -2967,7 +2986,7 @@ function openHrSheet() {
     : "还没收到心率 · 手表广播打开后几秒内会自己连上";
   openSheet("心率接入", `<div class="hr-help">
     <p>待机和体能训练页的心率有两条来源，任意一条通了就实时画，全断就停在「未接入」。</p>
-    <div class="hr-step"><b>1</b><span><em>蓝牙（推荐）</em>：手表上装一个会广播心率的 App（例如「心率广播」），广播方式选<em>手表</em>。本 App 启动就开始扫，连上后 1 秒一个点，不用任何捷径。</span></div>
+    <div class="hr-step"><b>1</b><span><em>蓝牙（推荐）</em>：手表上装一个会广播心率的 App（例如「心率广播」），广播方式选<em>手表</em>。进待机或打开这张卡时才扫，扫到后 1 秒一个点，不用任何捷径。</span></div>
     <div class="hr-step"><b>2</b><span><em>快捷指令（备用）</em>：手表 App 装不了时用——新建「获取健康样本」（心率，最近 1 条），接「获取 URL 内容」：方法 POST、请求体 <code>{"bpm": 心率}</code>，地址用下面这段；自动化里挂到体能训练开始时跑。</span></div>
     <div class="hr-url" id="hr-url">读取中…</div>
     <button type="button" class="hr-copy" id="hr-copy">复制地址</button>
@@ -3152,6 +3171,8 @@ async function checkAlerts(silent) {
   } catch (e) { /* 提醒检查失败不打扰 */ }
 }
 setInterval(() => {
+  // 待机整屏时不查：价格提醒只在主站提示，待机的到期卡片走 wkCheckDue
+  if (typeof sbIsOn === "function" && sbIsOn()) return;
   if (document.visibilityState === "visible" && state.view !== "login") checkAlerts(false);
 }, 60000);
 

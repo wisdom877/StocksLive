@@ -3403,13 +3403,13 @@ body::before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;
 /* ===== AI 悬浮输入条：贴在 tabbar 上方的一块玻璃，只有输入框 ===== */
 .sheet.ai-float-sheet .sheet-mask{background:transparent}
 .sheet.ai-float-sheet .sheet-body{padding:6px 8px;width:calc(100% - 24px);max-width:420px;
-  margin:0 auto calc(env(safe-area-inset-bottom) + 78px);border-radius:24px;max-height:56vh;
+  margin:0 auto calc(env(safe-area-inset-bottom) + 78px + var(--wk-kb, 0px));border-radius:24px;max-height:56vh;
   background:var(--glass-bg);border:.5px solid var(--glass-line);
 
   box-shadow:var(--glass-shine),var(--glass-shadow)}
 /* 工作页标签栏为贴底小字上抬了 13px：AI 条跟着抬，保持和标签栏之间留 14px 空隙 */
 body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
-  margin-bottom:calc(env(safe-area-inset-bottom) + 92px)}
+  margin-bottom:calc(env(safe-area-inset-bottom) + 92px + var(--wk-kb, 0px))}
 .sheet.ai-float-sheet .sheet-head{display:none}
 .sheet.ai-float-sheet #ai-in{min-height:40px;max-height:120px;padding:10px 46px;border:0;border-radius:14px;
   background:transparent;resize:none;overflow-y:auto;font-size:14px;
@@ -3730,11 +3730,13 @@ body.sb-on #app{visibility:hidden}
    110–136px 的全屏高斯卷积，每帧参与合成，是待机发热的第一来源。 */
 #sb .sb-amb{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none;
   opacity:0;transition:opacity 1.1s ease;contain:paint}
-#sb.sb-amb-on .sb-amb{opacity:.34;animation:sbAmbFade 26s ease-in-out infinite alternate}
+/* 2026-11-29 性能：待机氛围改静置。原来 26s 明暗 + 44s 漂移两条常驻动画，ProMotion 屏按
+   120Hz 每帧合成整屏，是「打开就热」的第一来源；位移一格 40 秒，人眼几乎看不出差别。
+   需要「活」的场合再单独加，不要再写成默认。 */
+#sb.sb-amb-on .sb-amb{opacity:.34}
 #sb .sb-amb img{position:absolute;left:-15%;top:-21%;width:130%;height:142%;object-fit:cover;display:block;
   filter:saturate(1.12) brightness(.92);
-  transform:scale(1.02) translate3d(-1.5%,-1%,0);transform-origin:50% 50%;
-  animation:sbAmbDrift 44s ease-in-out infinite alternate;will-change:transform}
+  transform:scale(1.02) translate3d(-1.5%,-1%,0);transform-origin:50% 50%}
 html[data-theme="light"] #sb.sb-amb-on .sb-amb{opacity:.30}
 /* 浅色下氛围偏亮，未唱到的行要压深一点才读得清 */
 html[data-theme="light"] #sb.sb-amb-on .sb-mlyr-list p.past{opacity:.44}
@@ -4126,9 +4128,8 @@ html[data-sb="still"] #sb .sb-big i{visibility:hidden}
 #sb .sb-mlyr.split .sb-mlyr-card{opacity:1;
   transform:translate3d(0, 0, 0) scale(1)
             perspective(calc(var(--sb-u) * 760px)) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg))}
-/* 呼吸层：9 秒一次的 ±1.2%，只有盯着看才察觉得到 */
-#sb .sb-mlyr-breath{position:absolute;inset:0;overflow:hidden;border-radius:inherit;
-  animation:sbBreath 9s ease-in-out infinite alternate}
+/* 呼吸层：原来 9 秒一次 ±1.2% 的常驻缩放，盯着看才察觉，但每秒都在出帧；改静置 */
+#sb .sb-mlyr-breath{position:absolute;inset:0;overflow:hidden;border-radius:inherit}
 #sb .sb-mlyr-art{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;
   opacity:0;transition:opacity .55s ease}
 #sb .sb-mlyr.has-art .sb-mlyr-art{opacity:1}
@@ -4440,6 +4441,18 @@ html[data-sb="still"] #sb .sb-big i{visibility:hidden}
 :root[data-theme="light"] .topbar .top-mid .sb-mid-ring{
   background:conic-gradient(from -90deg,#007aff calc(var(--p) * 1turn),rgba(0,122,255,.14) 0)}
 
+/* ===== 长按进入待机：动画与手感重做（2026-11-29） =====
+   按下：胶囊轻微收起、外框亮起，环从 0 走满；不到时间松手，环沿原路弹性退回（不再瞬间消失）；
+   走满：轻微放大半拍再进待机。--p 要能被 CSS 过渡，先把它注册成可动画的数值。 */
+@property --p{syntax:"<number>";inherits:false;initial-value:0}
+.topbar .top-mid{transition:transform .26s cubic-bezier(.2,.86,.24,1),box-shadow .26s ease}
+.topbar .top-mid.sb-pressing{transform:scale(.972);
+  box-shadow:inset 0 .5px 0 rgba(255,255,255,.62),0 0 0 1px rgba(255,159,10,.14),0 2px 14px rgba(255,159,10,.16)}
+.topbar .top-mid.sb-done{transform:scale(1.012)}
+.topbar .top-mid .sb-mid-ring{transition:opacity .16s ease, padding .22s ease}
+.topbar .top-mid.sb-pressing .sb-mid-ring{transition:opacity .1s ease, padding .22s ease}
+.topbar .top-mid.sb-done .sb-mid-ring{transition:opacity .08s ease}
+
 /* 「更多」里的心率卡：数字 + 区间 + 曲线 + 峰/均，一格到底 */
 .more-hr{display:flex;flex-direction:column;gap:6px;width:100%;box-sizing:border-box;
   padding:13px 14px 11px;margin-bottom:6px;border-radius:14px;text-align:left;
@@ -4600,6 +4613,11 @@ html[data-theme="light"] #sb .sb-hello-t{
           max(22px, calc(env(safe-area-inset-bottom) + 18px))
           max(28px, calc(env(safe-area-inset-left) + 24px))}
 #sb .sb-cp-lead{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center}
+/* 键盘弹出：左侧说明先让位，表单单列贴顶，底部留出键盘高度让它自己滚，
+   输入行永远在键盘上面。舞台尺寸由 JS 冻结，这里只管排版。 */
+#sb.sb-kb .sb-cp-lead{display:none}
+#sb.sb-kb .sb-cp-body{align-items:flex-start;gap:0;padding-bottom:calc(env(safe-area-inset-bottom) + 46vh)}
+#sb.sb-kb .sb-cp-side{width:100%;max-width:none}
 #sb .sb-cp-eyebrow{display:inline-flex;align-items:center;gap:calc(var(--sb-u) * 7px);align-self:flex-start;
   height:calc(var(--sb-u) * 26px);padding:0 calc(var(--sb-u) * 12px);border-radius:999px;
   border:.5px solid var(--line);background:rgba(127,127,127,.10);color:var(--sub);
