@@ -1262,7 +1262,7 @@ final class CarPlayCoordinator: NSObject {
         case "lost":
             if previous == "connected" || previous == "video" {
                 // 心跳丢包但会话不一定断：先保持“已连接”，不清空网页的 Want，
-                // 也不把状态降级成「等待 iPad 确认」；5 秒判丢、再 6 秒仍无包才重建。
+                // 也不把状态降级成「等待 iPad 确认」；1.6 秒判丢、再 0.8 秒宽限仍无包才重建。
                 log("iPad 心跳短暂丢失，保持当前连接状态")
                 push(state: "connected", message: "CarPlay 已连接 · iPad 正在显示（同步中）", extra: ["remote": 1])
                 scheduleRemoteLostRecovery()
@@ -1298,7 +1298,9 @@ final class CarPlayCoordinator: NSObject {
         if lastRemoteStatus == "lost" {
             scheduleRemoteLostRecovery()
         } else {
-            scheduleRemoteWaitRecovery(after: 0.5)
+            // 1 秒再补发：0.5 秒正好卡在「探针 0.15 + 握手 0.35」的边缘，
+            // 回前台那一刻握手若刚好在走，会被自己拆掉。
+            scheduleRemoteWaitRecovery(after: 1.0)
         }
         // WKWebView 在后台可能收不到 evaluateJavaScript；回前台补一次当前状态，
         // 避免页面停在进入后台前的“正在启动/等待”。
