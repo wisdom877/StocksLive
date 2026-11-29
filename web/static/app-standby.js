@@ -402,6 +402,21 @@ function sbCpResume() {
 
 /* 断网 / 对端先停 / 系统杀会话之后的重连：不要求人再滑回本页长按。
    退避从 3 秒起、前 8 次最长 10 秒，之后 20 秒、60 秒；用户主动停止或关掉自动续连就停。 */
+/* iPad 横屏的心率一律用网页那条。壳在 beginReceiver / beginRemote 时会把 railShow 重置回 true，
+   光在 video 回调里发一次 show:0 不够——新会话一开原生条又会冒出来跟网页条叠一起。
+   这里在视频期间每 8 秒幂等补一次，离开视频自己停。 */
+var sbCpRailHoldTimer = 0;
+function sbCpRailHold(on) {
+  if (!on) { clearInterval(sbCpRailHoldTimer); sbCpRailHoldTimer = 0; return; }
+  if (sbCpRailHoldTimer) return;
+  const tick = () => {
+    if (!sbCpVideo() || !sbCpHd()) { sbCpRailHold(false); return; }
+    sbCarPlayMsg({ cmd: "rail", show: 0 });
+  };
+  tick();
+  sbCpRailHoldTimer = setInterval(tick, 8000);
+}
+
 var sbCpRetryTimer = 0;
 function sbCpRetryClear() {
   clearTimeout(sbCpRetryTimer); sbCpRetryTimer = 0;
@@ -544,8 +559,9 @@ function sbCarPlaySet(state, message) {
     // 视频层已经在了，底部心率胶囊必须复位；之前拖动离页发过 show:0 的会话不该一直吞掉它。
     // 2026-11-29：iPad 横屏底栏的心率改成网页自绘的胶囊（与设置/翻转同材质），
     // 原生 HeartRateRailView 收起，否则两颗材质、透明度不同的胶囊并排出现。
-    if (sbCpHd()) { sbCarPlayMsg({ cmd: "rail", show: 0 }); sbCpHeartBandPaint(); }
+    if (sbCpHd()) { sbCpRailHold(true); sbCpHeartBandPaint(); }
   } else {
+    sbCpRailHold(false);
     const band = $("#sb-cp-hband");
     if (band) band.hidden = true;
   }
