@@ -232,15 +232,15 @@ final class CarPlayReceiver {
         keyframeLastSent = .now()
         guard media.requestKeyFrame() else { return }
         if keyframeAttempts == 1 { log("已请求关键帧（\(keyframeReason)）") }
-        guard keyframeAttempts < 4 else {
+        guard keyframeAttempts < 3 else {
             log("iPhone 未响应关键帧请求（已重试 \(keyframeAttempts) 次），准备重启接收端")
             keyframeWantedSince = nil
             keyframeWatchdog?.cancel(); keyframeWatchdog = nil
-            notifyStalled("关键帧请求 8 次未响应")
+            notifyStalled("关键帧请求 \(keyframeAttempts) 次未响应")
             return
         }
         let run = generation
-        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
             self.sendKeyFrameRequest()
         }
@@ -263,14 +263,14 @@ final class CarPlayReceiver {
         let run = generation
         let item = DispatchWorkItem { [weak self] in
             guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
-            self.log("等待关键帧超过 9 秒，准备重启接收端")
+            self.log("等待关键帧超过 2.5 秒，准备重启接收端")
             self.keyframeWantedSince = nil
             self.keyframeAttempts = 0
             self.keyframeWatchdog = nil
             self.notifyStalled("等待关键帧超时")
         }
         keyframeWatchdog = item
-        queue.asyncAfter(deadline: .now() + 9, execute: item)
+        queue.asyncAfter(deadline: .now() + 2.5, execute: item)
     }
 
     private func notifyStalled(_ reason: String) {

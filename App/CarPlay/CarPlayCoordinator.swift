@@ -944,34 +944,35 @@ final class CarPlayCoordinator: NSObject {
             }
             // 每秒一行运行状态：既是验收口径，也替代必须连 Xcode 看 Console 的现状。
             push(state: "stats", message: stage.surface.statsLine())
-            // 分级：3 秒只记一笔；控制连接还在时先要关键帧、撑到 30 秒；
-            // 控制连接也断了才按 8 秒收掉重来。
+            // 分级（2026-11-29 提速）：1 秒无帧就记一笔并立刻要关键帧；
+            // 2 秒仍没有画面就收掉重建。原来的 8 秒要帧 + 30 秒才拆，
+            // 真断时人对着冻屏要等十几秒，现在整条链路压到 2 秒上下。
             let stalled = now - lastVideoAt
-            guard stalled > 3 else { return }
+            guard stalled > 1 else { return }
             // 控制连接还在 = 对端没放手，只是暂时不出帧（多半是 iPhone 进了后台、
             // 或那头切了页面）。这种静默不能按 8 秒拆：先主动要一帧，再拉到 30 秒。
             if controlConnected {
-                if now - lastVideoStallLogAt > 3 {
+                if now - lastVideoStallLogAt > 1 {
                     lastVideoStallLogAt = now
                     log("画面 \(Int(stalled)) 秒无新帧，控制连接仍在，等待对端补帧")
                 }
-                if stalled > 8, now - lastKeyFrameAskAt > 8 {
+                if now - lastKeyFrameAskAt > 0.8 {
                     lastKeyFrameAskAt = now
                     receiver.requestKeyFrame(reason: "长时间无新帧")
                 }
-                if stalled <= 30 { return }
-                requestRecovery("30 秒没有新画面")
+                if stalled <= 2 { return }
+                requestRecovery("2 秒没有新画面")
                 return
             }
-            // 控制连接也断了：对端真放手了，8 秒收掉重来。
-            if stalled <= 8 {
-                if now - lastVideoStallLogAt > 3 {
+            // 控制连接也断了：对端真放手了，2 秒收掉重来。
+            if stalled <= 2 {
+                if now - lastVideoStallLogAt > 1 {
                     lastVideoStallLogAt = now
                     log("画面 \(Int(stalled)) 秒无新帧，等待对端补帧")
                 }
                 return
             }
-            requestRecovery("8 秒没有新画面")
+            requestRecovery("2 秒没有新画面")
         } else if now - videoStartAt > 12 {
             requestRecovery("启动后 12 秒没有画面")
         }

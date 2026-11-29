@@ -1,10 +1,10 @@
-/* 顶栏中间那一块：左边是实时心率（有样本才出现），右边还是「待机 ›」。
+/* 顶栏中间那一块：只放「待机 ›」（心率条 2026-11-29 撤掉，不进顶栏）。
    轻点立刻进待机；按住 1.2 秒走满一条进度线，才算「进入待机模式」（顺手把常亮打开）。
    时长和退出待机的长按一致，手感统一。 */
 var SB_MID_HOLD = 1200;
 var sbMidHeld = false;
 var SB_DIM_AFTER = 30000;            // 待机闲置 30 秒后降亮，碰一下立刻恢复
-var SB_STILL_AFTER = 120000;         // 闲置 2 分钟进静态帧：动画全停，屏幕仍亮但不再出帧
+var SB_STILL_AFTER = 600000;         // 闲置 10 分钟才进静态帧（只停背景动画/推送，秒和读数照走）
 var SB_STILL_TICK = 60000;           // 静态帧里只剩每分钟一次时钟刷新
 
 /* 长按进入待机的手感：越接近闭合，脉冲越密、越重；闭合那一下单独来一记重击。
@@ -40,9 +40,8 @@ function sbHoldHaptic(style, intensity) {
     if (!mid || mid.querySelector(".sb-hint")) return;
     const h = document.createElement("span");
     h.className = "sb-hint";
-    h.innerHTML = `<span class="sb-hint-hr" id="sb-hint-hr" hidden><b id="sb-hint-bpm">—</b>`
-      + `<svg viewBox="0 0 120 16" preserveAspectRatio="none" aria-hidden="true"><path id="sb-hint-path" d=""/></svg></span>`
-      + `<span class="sb-hint-l">待机 <i>›</i></span>`;
+    // 顶栏这一段只留「待机 ›」：心率不占顶栏（2026-11-29 13:xx 总裁指出左上角那条心率不是他要的）。
+    h.innerHTML = `<span class="sb-hint-l">待机 <i>›</i></span>`;
     mid.appendChild(h);
     const ring = document.createElement("i");
     ring.className = "sb-mid-ring";
@@ -391,7 +390,7 @@ function sbCpResume() {
   if (st === "video" || st === "connected") return;
   if (st === "starting" || st === "auth" || st === "ready" || st === "waiting" || st === "listening") {
     const at = Number((page && page.dataset.cpat) || 0);
-    if (!at || Date.now() - at < 8000) return;
+    if (!at || Date.now() - at < 3000) return;
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("idle", "");
   }
@@ -434,11 +433,11 @@ function sbCpRetryArm() {
   if (!s.on && sbCpHd()) return;
   const n = (Number(s.cpRetryN) || 0) + 1;
   s.cpRetryN = n;
-  // 前 20 次 3–6 秒快退避（断了就别让人干等）；第 21–24 次 20 秒；之后 60 秒，
+  // 前 20 次 2–3 秒快退避（断了就别让人干等）；第 21–24 次 20 秒；之后 60 秒，
   // 对端真关机也不会把电耗光，回来还能自己接上。
-  const delay = (n > 24 ? 60 : (n <= 20 ? Math.min(6, 1 + n * 2) : 20)) * 1000;
+  const delay = (n > 24 ? 60 : (n <= 20 ? Math.min(3, 0.8 + n * 1.2) : 15)) * 1000;
   // 后台（锁屏/被切走）时放慢到 15 秒一次：能连就自己连上，连不上也不至于耗电。
-  const wait = document.hidden ? Math.max(delay, 15000) : delay;
+  const wait = document.hidden ? Math.max(delay, 10000) : delay;
   sbCpRetryTimer = setTimeout(() => {
     sbCpRetryTimer = 0;
     const cur = sbState();
@@ -453,7 +452,7 @@ function sbCpRetryArm() {
 
 /* 与待机页解耦的兜底节拍：iPhone 退出待机后没有任何页面事件会再触发重连，
    这里每 4 秒看一眼：状态掉回 idle/failed 就交给 sbCpRetryArm 按退避重来；
-   卡在 starting/auth/ready/waiting 超过 8 秒也当断了处理，不在等待态里干耗。 */
+   卡在 starting/auth/ready/waiting 超过 3 秒也当断了处理，不在等待态里干耗。 */
 var sbCpBeatTimer = 0;
 function sbCpBeatStart() {
   if (sbCpBeatTimer) return;
@@ -468,7 +467,7 @@ function sbCpBeatStart() {
     // 等待态卡住：握手没有回调就自己收掉重来，不用等人滑回待机页按 22 秒长等。
     if (waiting) {
       const at = Number(page.dataset.cpat) || 0;
-      if (at && Date.now() - at > 8000) {
+      if (at && Date.now() - at > 3000) {
         try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
         sbCarPlaySet("failed", "连接超时，正在自动重试");
       }
@@ -496,7 +495,7 @@ function sbCpWaitArm(state) {
     // 原生探测/握手没有回调时，网页不能陪着无限等。到点主动收掉会话，再自动重来。
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("failed", "连接超时，正在自动重试");
-  }, 8000);
+  }, 3000);
 }
 
 function sbCarPlaySet(state, message) {
@@ -925,7 +924,7 @@ function sbPinHold() {
   const s = sbState();
   clearInterval(s.pinTimer);
   s.pinTimer = null;
-  if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 15000); }
+  if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 30000); }
 }
 
 /* CarPlay 连通时由系统自动固定：按钮显示「已固定」，不可再点掉。 */
@@ -956,9 +955,10 @@ function sbPin() {
     // 如果刚好有一轮自动翻页正在滑，立刻收回来；固定后不能再翻走一页。
     s.autoUntil = 0;
     s.lastTurn = Date.now();
+  if (typeof sbBuildCheck === "function") { try { sbBuildCheck(true); } catch (e) {} }
     sbStopAnim();
     sbPinPing();
-    s.pinTimer = setInterval(sbPinPing, 15000);
+    s.pinTimer = setInterval(sbPinPing, 30000);
   }
   else {
     try {
@@ -1869,11 +1869,12 @@ function sbAwakeStart() {
   const s = sbState();
   if (!s.on || !s.awake) return;
   sbAwakeStop();
-  // 和 CSS 的呼吸节拍对齐：0% 小、50% 最大，正好 1.5 秒时叫一次，之后每 3 秒一次。
-  // 静态帧里呼吸动画已经停了，桥消息也跟着降到每分钟一次，别让壳继续被 3 秒一次叫醒。
+  // 和 CSS 的呼吸节拍对齐：0% 小、50% 最大，正好 1.5 秒时叫一次，之后按下面的节拍续。
+  // 静态帧里呼吸动画已经停了，桥消息降到每分钟一次；非静态帧 2 分半一次（150 秒），
+  // 壳收到 awake 只是把 isIdleTimerDisabled 落成 true，不靠每条消息续命，间隔放大不会暗屏。
   const beat = () => {
     sbAwakePing();
-    s.awakeTimer = setTimeout(beat, s.still ? 60000 : 15000);
+    s.awakeTimer = setTimeout(beat, s.still ? 60000 : 150000);
   };
   s.awakeTimer = setTimeout(beat, 1500);
 }
@@ -1937,7 +1938,7 @@ function sbOpen() {
   if (!s.battTimer) s.battTimer = setInterval(() => { if (sbState().on && !document.hidden) sbAskBatt(); }, 60000);          // 待机一律横屏：壳把 SupportedInterfaceOrientations 切到 landscapeRight
   sbAskBatt();
   sbPaintBatt();
-  if (typeof muSend === "function") muSend("start");   // 待机里那一页要镜像正在播放，先让壳开始 1Hz 推送
+  sbMuSync();   // 只有停在音乐页才开 1Hz 镜像；其余页按需再由翻页/歌词层打开
   s.lastTouch = Date.now();
   s.lastTurn = Date.now();
   sbLayout();
@@ -1998,6 +1999,7 @@ function sbClose(instant) {
   sbBootAbort();
   sbDimOff();
   if (typeof muSend === "function") muSend("stop");
+  s.muOn = false;          // 原生定时器已经被我们自己关掉，本地状态跟着归零，重开待机会重新 start
   sbDueHide();
   sbSetClose(true);
   sbLyrClose(true);
@@ -2052,6 +2054,49 @@ function sbClose(instant) {
   }, 240);
 }
 
+/* 自动轮播下一次该翻的时间（毫秒）。被弹层/歌词/车机页挡住时返回大值，避免 1 秒空转。 */
+function sbAutoWait() {
+  const s = sbState();
+  if (!s.on || (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open)) return 3600e3;
+  if (sbLocked() || !sbAutoOn() || sbSetIsOpen()) return 3600e3;
+  if (s.page === 6) return 3600e3;                   // 车机页本来就不轮播
+  const pk = $("#sb-peek"), due = $("#sb-due"), set = $("#sb-set");
+  if (pk && !pk.classList.contains("hidden")) return 3600e3;
+  if (due && !due.classList.contains("hidden")) return 3600e3;
+  if (set && !set.classList.contains("hidden")) return 3600e3;
+  const now = Date.now();
+  const idleLeft = SB_AUTO_IDLE - (now - (s.lastTouch || 0));
+  const turnLeft = sbAutoSec() * 1000 - (now - (s.lastTurn || 0));
+  return Math.max(1000, Math.min(60e3, Math.max(idleLeft, turnLeft) + 40));
+}
+
+/* 构建自检：iPad 的 WebView 一旦加载就不再重新请求 JS，服务端换了代码也看不到。
+   这里每 30 分钟（以及每次进待机）拿一次 app-standby.js 的 ETag，变了就整页重载，
+   待机会按 localStorage 自动恢复。首次只记录基线，不重载。 */
+var SB_BUILD_ETAG = "";
+function sbBuildCheck(force) {
+  try {
+    if (!force && Date.now() - (SB_BUILD_ETAG.at || 0) < 30 * 60000) return;
+    fetch("static/app-standby.js?probe=" + Date.now(), { method: "HEAD", cache: "no-store" })
+      .then(function (r) {
+        var et = r.headers.get("etag") || "";
+        if (!et) return;
+        var prev = SB_BUILD_ETAG.value;
+        SB_BUILD_ETAG = { value: et, at: Date.now() };
+        if (prev && prev !== et) location.reload();
+      })
+      .catch(function () {});
+  } catch (e) {}
+}
+
+/* 看门狗：任何一次异常把自排队带走，10 秒内自己接回来，别等下一次触摸 */
+setInterval(function () {
+  const s = sbState();
+  if (!s.on) return;
+  if (s.tickTimer) return;
+  sbStartTimers();
+}, 10000);
+
 function sbStartTimers() {
   const s = sbState();
   if (s.tickTimer) return;
@@ -2063,14 +2108,41 @@ function sbTickLoop() {
   const s = sbState();
   s.tickTimer = null;
   if (!s.on) return;
-  sbTick();
-  if (s.on) s.tickTimer = setTimeout(sbTickLoop, s.still ? SB_STILL_TICK : 1000);
+  // 一拍出错不能把整条链带走：以前任何一次异常都会让自排队断在这一拍，待机时钟就永久停了
+  try { sbTick(); } catch (e) {}
+  // 拍子：只要待机开着、不在车机页，一律 1 秒。静帧只负责停背景动画与推送，
+  // 不再把读数冻成横杠——「人正在看却自以为我闲置」比省那点电更伤体验。
+  if (s.on) {
+    const delay = (s.page === 6) ? SB_STILL_TICK : 1000;
+    try { s.tickTimer = setTimeout(sbTickLoop, delay); } catch (e) { s.tickTimer = setTimeout(sbTickLoop, 1000); }
+  }
 }
 
 function sbStopTimers() {
   const s = sbState();
   if (s.tickTimer) { clearTimeout(s.tickTimer); s.tickTimer = null; }
   sbStillOff();
+}
+
+/* ---------- 1Hz 音乐镜像只在需要的那一页开 ----------
+   壳（MusicNow）每秒推一次 window.sbMusic。原来待机一开就无条件 start，所有页面都在收，
+   但真正用到逐秒进度的只有音乐页和歌词层；其它页面拿到的是「上一秒的静态快照」，
+   停掉不会影响显示，只是进度条不跟着走。静帧时也停（画面已经冻结）。 */
+function sbMuSync() {
+  const s = sbState();
+  if (typeof muSend !== "function") return;
+  const lyr = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
+  // 正在放歌时不能发 stop：原生那侧 stop 会连带 restoreAudioAfterRing -> idleAudioSession，
+  // 把本机 MusicNow 正在用的音频会话降级，歌会被掐掉。只有「没在放」才允许停这路 1Hz。
+  const playing = !!(typeof state !== "undefined" && state.music && state.music.state === "playing");
+  // 车机页 / 想连车机时不收这一路：stop 会让原生把音频会话降级（idleAudioSession），
+  // 而壳的 CarPlay 后台存活正是靠「在放音频」这条声明，收了会话回连更容易被挂起。
+  const cp = (typeof sbCpWant === "function" && sbCpWant()) || s.page === 6;
+  const want = !!(s.on && !s.still && (s.page === 4 || lyr || playing || cp));
+  if (s.muOn === want) return;
+  s.muOn = want;
+  try { muSend(want ? "start" : "stop"); } catch (e) {}
+  if (want && typeof sbMuPaint === "function") { try { sbMuPaint(); } catch (e) {} }
 }
 
 /* ---------- 静态帧：闲置两分钟后停掉所有常驻动画 ----------
@@ -2080,10 +2152,14 @@ function sbStillOn() {
   const s = sbState();
   if (!s.on || s.still) return;
   if (s.page === 6 || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;  // 车机画面不冻
+  // 正在放歌时也不进静帧：一停推送就要发 stop，audio session 会被降级，歌会断
+  if (typeof state !== "undefined" && state.music && state.music.state === "playing") return;
   s.still = true;
   document.documentElement.setAttribute("data-sb", "still");
+  // 立刻把秒/剩余换成横杠，不等 60 秒后的下一拍
+  try { sbPaintTime(sbNow()); sbPaintFocus(); sbPaintWorkout(); } catch (e) {}
   // 壳的 1Hz 播放推送也停掉：画面已经冻结，再每秒推一次只是让 WebView 醒着
-  if (typeof muSend === "function") { try { muSend("stop"); } catch (e) {} }
+  sbMuSync();
 }
 
 function sbStillOff() {
@@ -2093,8 +2169,10 @@ function sbStillOff() {
   if (!s.still) return;
   s.still = false;
   document.documentElement.removeAttribute("data-sb");
-  // 静态帧里停掉的播放推送，退出后立刻接上，进度条才不会停在冻结那一刻
-  if (typeof muSend === "function") { try { muSend("start"); } catch (e) {} }
+  // 立刻恢复读数，别让横杠挂到下一拍
+  try { sbPaintTime(sbNow()); sbPaintFocus(); sbPaintWorkout(); } catch (e) {}
+  // 静态帧里停掉的播放推送，退出后按当前页面重新判定（只有音乐页/歌词层才接）
+  sbMuSync();
 }
 
 function sbStillArm() {
@@ -2572,6 +2650,7 @@ function sbPageSet(idx) {
   const s = sbState();
   s.page = idx;
   try { localStorage.setItem("sbPage", String(idx)); } catch (e) {}
+  if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
   sbPaintDots();
   if (idx === 1) sbLoadPack();
   if (idx === 5) sbLoadWork();
@@ -3352,11 +3431,12 @@ function sbTick() {
     // 音乐进度与歌词自带变更判断，保持 1s。
     const tickNow = Date.now();
     if (tickNow - (s.hrPaintAt || 0) > 5000) { s.hrPaintAt = tickNow; sbPaintHr(); }
+    if (s.page === 3) sbPaintWorkout(n);          // 体能页的「剩余 mm:ss」必须每秒走
+    sbPaintFocus();                             // 左上胶囊「剩 m:ss」，必须每秒跟手
     if (tickNow - (s.woPaintAt || 0) > 30000) {
       s.woPaintAt = tickNow;
-      sbPaintWorkout(n);
+      if (s.page !== 3) sbPaintWorkout(n);
       sbPaintHealth();
-      sbPaintFocus();
     }
     sbMuPaint();
     sbLyrPaint();
@@ -3960,6 +4040,8 @@ function sbCpHeartBandPaint() {
   if (!sbCpHd()) { band.hidden = true; return; }
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
   const s = sbState();
+  // 人在别的轮播页时这条胶囊一律收掉，别把视频态残留的 hidden=false 留在屏幕上。
+  if (s.page !== 6) { band.hidden = true; return; }
   const now = Date.now();
   const live = !!page && page.dataset.cp === "video";
   const list = (s.hr || []).filter((x) => now - x.t >= 0 && now - x.t < 60 * 1000);
@@ -4555,10 +4637,13 @@ var SB_LYR = { open: false, key: "", idx: -2, rendered: false, raf: 0,
 
 function sbLyrOpen() {
   const m = (typeof muState === "function" ? muState() : {}) || {};
-  if (!m.title) return;
   const el = $("#sb-mlyr");
+  // 第一次点开时镜像可能还没开（state.music 是空的）：先要一路 1Hz 推送再开层，
+  // 否则首开只剩一层空壳，只能退出去再点第二次。
+  if (typeof muSend === "function") { try { muSend("start"); } catch (e) {} sbState().muOn = true; }
   if (!el || SB_LYR.open) return;
   SB_LYR.open = true; SB_LYR.key = ""; SB_LYR.idx = -2; SB_LYR.rendered = false;
+  if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
   SB_LYR.y = 0; SB_LYR.lastAt = 0; SB_LYR.holdUntil = 0;
   const t = $("#sb-mlyr-t");
   if (t) t.textContent = m.title;
@@ -4583,6 +4668,7 @@ function sbLyrClose(silent) {
   const lyrEl = $("#sb-mlyr");
   if (lyrEl) lyrEl.classList.remove("has-art");
   SB_LYR.open = false;
+  if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
   el.classList.remove("on");
   const root = $("#sb");
   if (root) root.classList.remove("sb-lyr-on");

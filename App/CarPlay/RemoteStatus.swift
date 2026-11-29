@@ -62,7 +62,9 @@ final class RemoteStatusListener {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
-            guard let self, !self.reportedLost, Date().timeIntervalSince(self.lastPacketAt) > 5 else { return }
+            // 2026-11-29：5 秒判丢改成 1.6 秒。桥接是同屋 Wi-Fi，1 秒一个包，
+            // 连丢两拍就够判定；再慢就要人对着冻屏等十几秒。
+            guard let self, !self.reportedLost, Date().timeIntervalSince(self.lastPacketAt) > 1.6 else { return }
             self.reportedLost = true
             self.report("lost")
         }
