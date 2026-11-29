@@ -111,6 +111,8 @@ final class CarPlayCoordinator: NSObject {
     /// 用户确实要连着 iPad（不是点了停止）：断线期间也保持音频保活，
     /// 进程活着才有机会自己连回去；用户点停止才清掉。
     private var remoteAutoKeep = false
+    /// 本轮 beginRemote 的开始时刻：避免刚起会话就被「发现应答」打断握手。
+    private var remoteStartedAt: CFTimeInterval = 0
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
@@ -573,6 +575,7 @@ final class CarPlayCoordinator: NSObject {
         }
 
         active = true
+        remoteStartedAt = CACurrentMediaTime()
         syncCarPlayKeepAlive()
         displayedVideo = false
         controlConnected = false
@@ -603,7 +606,8 @@ final class CarPlayCoordinator: NSObject {
              message: "已向 \(remoteTargetName)（\(target.host):\(target.port)）请求 CarPlay，等待 iPad 连接…",
              extra: ["target": target.host, "port": Int(target.port)])
         probe.start(configuration: config, identity: identity, expectsLocalControl: false)
-        scheduleRemoteWaitRecovery(after: 0.8)
+        // 3 秒：握手链实测 0.3～1.5 秒，再短就会把正在进行的握手自己打断。
+        scheduleRemoteWaitRecovery(after: 3.0)
 
         // 探针已经发出后再挂 UDP 7001；即便监听失败，也只影响“iPhone 显示已连接”，
         // 不影响 iPad 的真实视频链路。
@@ -629,11 +633,20 @@ final class CarPlayCoordinator: NSObject {
     private func handleDiscoveredPeer(ip: String, port: UInt16) {
         guard !ip.isEmpty, port > 0 else { return }
         let key = "\(ip):\(port)"
-        guard key != discoveredPeer else { return }
-        discoveredPeer = key
-        log("自动发现 iPad \(key)")
-        push(state: "peer", message: "已自动找到 iPad · \(key)",
-             extra: ["ip": ip, "port": Int(port), "peer": 1])
+        if key != discoveredPeer {
+            discoveredPeer = key
+            // 广播里的地址才是活的：iPad 换过 DHCP 地址时，重建不能还拿旧地址去打。
+            remoteTarget = (host: ip, port: port)
+            log("自动发现 iPad \(key)")
+            push(state: "peer", message: "已自动找到 iPad · \(key)",
+                 extra: ["ip": ip, "port": Int(port), "peer": 1])
+        }
+        // iPad 在 7001 应答 = 它正开着待机、接收端在等。这时别再盲等退避：
+        // 只要这一段还没连上，就直接补一次请求（0.3 秒）。握着握手的那段不打断。
+        guard lastRemoteStatus.isEmpty || lastRemoteStatus == "waiting" || lastRemoteStatus == "lost" else { return }
+        guard CACurrentMediaTime() - remoteStartedAt > 2 else { return }
+        log("iPad 在应答（待机开着），直接重发 CarPlay 请求")
+        scheduleRemoteWaitRecovery(after: 0.3)
     }
 
     private func beginReceiver() {

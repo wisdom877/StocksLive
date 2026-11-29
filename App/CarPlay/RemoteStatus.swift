@@ -143,7 +143,10 @@ final class RemoteStatusBeacon {
         candidate.start(queue: queue)
 
         let beat = DispatchSource.makeTimerSource(queue: queue)
-        beat.schedule(deadline: .now() + 0.2, repeating: 2)
+        // 心跳必须快过对端判丢阈值：原来 2 秒一包，而 iPhone 侧 1.6 秒就判丢，
+        // 等于每一包之间都会误报一次 lost（真机 14:58:26 那条「心跳短暂丢失」就是这么来的）。
+        // 0.8 秒一包，1.6 秒阈值 = 连丢两包判死。
+        beat.schedule(deadline: .now() + 0.15, repeating: 0.8)
         beat.setEventHandler { [weak self] in self?.sendNow() }
         timer = beat
         beat.resume()
