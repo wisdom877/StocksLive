@@ -659,8 +659,12 @@ function sbCarPlayStartNow() {
   if (sbCpLocalOn()) {
     // iPhone 自己显示：回到原来的同机 CarPlay，不依赖 iPad，也不要求先填 iPad 地址。
     // 本机画面要独占音频，先把待机静音循环让出去，否则 CarPlay 音频出不来。
+    // 2026-11-29：壳的 start(ssid:) 拿不到 Wi-Fi 名就回 credentials（日志实测），
+    // 之前这里没把设置页填过的 SSID 带上去，等于每次长按都在原地打转。
+    let localSSID = "";
+    try { localSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
     sbCpAudioYield(true);
-    if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c))) {
+    if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c, localSSID ? { ssid: localSSID } : {}))) {
       sbCpWantSet(false);
       sbCarPlaySet("failed", "当前壳版本不支持本机 CarPlay"); return;
     }
