@@ -109,15 +109,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         carPlay?.relayout()
-        // 转屏 / 分屏会让 bounds 变，键盘还开着就得按新高度重算一次
-        if kbOverlap > 0, let wv = webView {
-            let target = max(120, view.bounds.height - kbOverlap)
-            if abs(wv.frame.height - target) > 0.5 {
-                var f = wv.frame
-                f.size.height = target
-                wv.frame = f
-            }
-        }
     }
 
     override func viewDidLoad() {
@@ -151,7 +142,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView.allowsBackForwardNavigationGestures = true
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.isOpaque = false
+        // 2026-11-29 性能：页面自带底色，不透明省掉整屏与原生背景的混合层
+        webView.isOpaque = true
         webView.backgroundColor = .systemBackground
         webView.scrollView.backgroundColor = .systemBackground
         webView.underPageBackgroundColor = .systemBackground
@@ -332,19 +324,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     private func applyKeyboardOverlap(_ overlap: CGFloat, notification: Notification) {
+        // 不要缩 WebView：一缩 100vh 就跟着变小，整个工作页会被压扁一次（真机已复现）。
+        // 只把遮挡高度推给网页，由网页把底部浮条自己抬起来。
         guard let wv = webView else { return }
         kbOverlap = overlap
-        let target = max(120, view.bounds.height - overlap)
-        guard abs(wv.frame.height - target) > 0.5 else { return }
-        var f = wv.frame
-        f.size.height = target
-        let dur = (notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0
-        if dur > 0 {
-            UIView.animate(withDuration: dur, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
-                           animations: { wv.frame = f })
-        } else {
-            wv.frame = f
-        }
+        let h = Int(overlap.rounded())
+        wv.evaluateJavaScript("window.wkKb && window.wkKb(\(h));", completionHandler: nil)
     }
 
     @objc private func retry() {
@@ -524,6 +509,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             syncAlarms(tasks)
         case "health":
             HealthBridge.shared.start()
+        case "hr":
+            // 2026-11-29 性能：网页按需开/关蓝牙心率扫描（待机进入→开，退出→关）
+            let hrOn = (dict["on"] as? Int) ?? ((dict["on"] as? Bool) == true ? 1 : 0)
+            if hrOn != 0 { BleHeart.shared.start() } else { BleHeart.shared.stop() }
         case "batt":
             pushBattery()
         case "music":
@@ -907,8 +896,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private var standbyBrightness: CGFloat?
     private var brightnessRampTimer: Timer?
 
-    /// CarPlay 远程主机在后台也要保持网络会话：借 audio 后台模式播一条几乎无声的循环。
-    /// 只在 iPhone 投到 iPad 的角色打开；本机显示/iPad 接收端不沿用。
+    /// 投屏两端都要在后台保持网络会话：借 audio 后台模式播一条几乎无声的循环（standby.wav，音量 0.01，mix 会话）。
+    /// 2026-11-29 按 CarPlay/README:79 的新行为改注释：remoteHost（本机投给 iPad）与 receiver（iPad 接收端）
+    /// 都开；只有本机前台自己显示时不挂（BackgroundKeepAlive 恒 false）。
     func setCarPlayKeepAlive(_ on: Bool) {
         guard carPlayKeepAlive != on else { return }
         carPlayKeepAlive = on
