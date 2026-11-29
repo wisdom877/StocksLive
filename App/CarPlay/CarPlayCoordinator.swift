@@ -475,8 +475,9 @@ final class CarPlayCoordinator: NSObject {
         // 网页/自动重试再发一次 start 时，不能因为 native 里 active 还是 true 就静默丢掉。
         // 先收掉旧会话，再按同一条远程链路重新握手；只多花 0.4 秒，不会卡在“正在启动”。
         if active {
-            push(state: "starting", message: "正在重启 CarPlay 会话…")
-            stop(reason: nil, keepRecovery: false)
+            // 重启期间保持「starting」，别推 idle：网页看到 idle 会以为人停了，
+            // 文案闪一下「已停止」再跳回来，看着像闪屏。
+            stop(reason: "正在重启 CarPlay 会话…", state: "starting", keepRecovery: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.startRemote(ssid: ssid, password: password)
             }
@@ -580,6 +581,8 @@ final class CarPlayCoordinator: NSObject {
         _ = address   // 只用来确认本机确实在局域网上；目标地址来自网页。
         lastRemoteStatus = ""
         lastHealthyRemoteStatus = ""
+        // 新一轮会话重新计对拆窗口：否则 6 秒内再断一次会被上一次的时间戳挡住，白等 6 秒。
+        lastRemoteLostAt = 0
         // 先让探针起来：状态回执监听是锦上添花，绝不能挡在真实 CarPlay 握手前面。
         // 以前这里先起 UDP listener，任何监听初始化异常/权限弹层都可能把启动流程卡在
         // 「正在启动」而探针根本没发出去；现在把它挪到 probe.start 之后。
@@ -922,6 +925,10 @@ final class CarPlayCoordinator: NSObject {
         alarmCover = false
         // 会话收掉时把「弹层让位」也清干净：否则下一轮起画面会被上一轮的 sheet 状态挡着不显。
         sheetCover = false
+        // 半停状态（active 已假、舞台已收）时这行 guard 会整段跳过，重建计时器就留下来了：
+        // 先把会自己再动的两路取消，免得它们在下一次会话里插一脚。
+        remoteLostWork?.cancel(); remoteLostWork = nil
+        remoteWaitWork?.cancel(); remoteWaitWork = nil
         guard active || !stage.isHidden || resolvingSSID else { return }
         // 收会话前先把这一轮日志发出去：断开之后再发就没上下文了。
         CarPlayLog.shared.upload(webView: webView, reason: "stop:\(reason ?? "-")")
@@ -1287,7 +1294,12 @@ final class CarPlayCoordinator: NSObject {
         guard active, role == .remoteHost else { return }
         remoteStatusListener?.markFresh()
         // 后台期间心跳丢了但按规矩没拆；回到前台再判一次，真死才重建。
-        if lastRemoteStatus == "lost" { scheduleRemoteLostRecovery() }
+        // 还在 starting/auth/waiting 的，回前台立刻补一发，不等网页节拍也不等广播周期。
+        if lastRemoteStatus == "lost" {
+            scheduleRemoteLostRecovery()
+        } else {
+            scheduleRemoteWaitRecovery(after: 0.5)
+        }
         // WKWebView 在后台可能收不到 evaluateJavaScript；回前台补一次当前状态，
         // 避免页面停在进入后台前的“正在启动/等待”。
         if !lastHealthyRemoteStatus.isEmpty {

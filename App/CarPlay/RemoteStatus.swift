@@ -122,6 +122,8 @@ final class RemoteStatusBeacon {
     private var ready = false
     private var host: String?
     private var generation = UUID()
+    /// 重连退避：1→2→4→5 秒封顶。IPv6 地址发不出去时不能每秒新建一条连接。
+    private var retryDelay: TimeInterval = 1
 
     func start(peer: String, port: UInt16 = RemoteStatusPacket.port, state: String = "connected") {
         stop()
@@ -155,10 +157,13 @@ final class RemoteStatusBeacon {
                 switch state {
                 case .ready:
                     self.ready = true
+                    self.retryDelay = 1
                     self.sendNow()
                 case .failed, .cancelled:
                     self.ready = false
-                    self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    let wait = self.retryDelay
+                    self.retryDelay = min(self.retryDelay * 2, 5)
+                    self.queue.asyncAfter(deadline: .now() + wait) { [weak self] in
                         guard let self, self.generation == token, self.timer != nil,
                               let target = self.host else { return }
                         self.open(host: target, port: RemoteStatusPacket.port)
@@ -179,6 +184,7 @@ final class RemoteStatusBeacon {
 
     func stop() {
         generation = UUID()
+        retryDelay = 1
         timer?.cancel(); timer = nil
         connection?.cancel(); connection = nil
         ready = false

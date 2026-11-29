@@ -545,7 +545,9 @@ function sbCarPlaySet(state, message) {
     if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
     // 只撤销自动固定；用户手动点的固定不能被一次握手失败清掉。
     if (s.pinAuto) sbPinAuto(false);
-    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
+    // 投 iPad 时壳已经自己把会话收干净了，这里再补一刀 stop 会把壳的断线保活一并关掉，
+    // 重建前的空窗里进程就可能被系统挂起。交给壳自己收。
+    if (!sbCpNativeOwns()) { try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {} }
   }
   if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
   page.dataset.cp = state;
