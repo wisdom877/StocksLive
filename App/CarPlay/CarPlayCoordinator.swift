@@ -160,6 +160,7 @@ final class CarPlayCoordinator: NSObject {
         case "start":
             // 原来的同机 CarPlay，保留给 iPhone 本机显示；网页默认会走 startRemote。
             role = .local
+            remoteAutoKeep = false
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
@@ -172,6 +173,7 @@ final class CarPlayCoordinator: NSObject {
             // 从「投到 iPad」切回「本机显示」：先让 iPad 关掉接收端，再等 iOS
             // 放下旧的控制连接，最后才起本机探针。否则本机会一直卡在等待 TCP。
             role = .local
+            remoteAutoKeep = false
             syncCarPlayKeepAlive()
             saveReceiverConfig(body)
             recovering = false; recoveryCount = 0; lastRecoveryAt = 0
@@ -495,7 +497,8 @@ final class CarPlayCoordinator: NSObject {
         if active {
             push(state: "starting", message: "正在重启 iPad 接收端…")
             stop(reason: nil, keepRecovery: false)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            // 0.4 秒是等旧 socket 释放的老值；close 是同步取消的，0.15 秒够 iOS 放下。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.startReceiver()
             }
             return
@@ -1291,8 +1294,11 @@ final class CarPlayCoordinator: NSObject {
             // 一直在放音频，进程活着、DispatchWork 照跑；上面已有 60 秒节流与
             // lastRemoteLostAt 对拆保护，后台重试不会把两端来回拆。
             let now = CACurrentMediaTime()
-            guard now - self.lastRemoteLostAt > 6 else {
-                self.log("距上次重建 \(Int(now - self.lastRemoteLostAt)) 秒，先不拆：避免两端对拆")
+            let gap = now - self.lastRemoteLostAt
+            guard gap > 6 else {
+                self.log("距上次重建 \(Int(gap)) 秒，先不拆：避免两端对拆，稍后继续")
+                // 必须自己重排：lost 只报一次，这里 return 就再没人来重建了。
+                self.scheduleRemoteLostRecovery()
                 return
             }
             self.lastRemoteLostAt = now
@@ -1306,7 +1312,7 @@ final class CarPlayCoordinator: NSObject {
             self.stop(reason: "iPad 状态中断，正在自动重连", state: "starting", keepRecovery: true)
             // iPad 收到 recover 后 0.4 秒重启 listen；等它起来再发探针，
             // 否则新探针会打在一个还没起来的端口上，又白等一轮。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self, !self.active, self.recovering else { return }
                 let savedSSID = self.lastSSID == "CarPlay" ? nil : self.lastSSID
                 var password: String? = nil
@@ -1317,9 +1323,8 @@ final class CarPlayCoordinator: NSObject {
             }
         }
         remoteLostWork = work
-        // 心跳 5 秒判 lost（对端每 2 秒一包），再留 6 秒宽限：
-        // 真断的总耗时压到 11 秒左右，又不至于被一次 UDP 抖动骗到拆会话。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+        // 心跳已 1.6 秒判丢，宽限只再给 0.8 秒（一次掉包不该被当成断流，两次就该动手了）。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
     }
 
     private func push(state: String, message: String, extra: [String: Any] = [:]) {
