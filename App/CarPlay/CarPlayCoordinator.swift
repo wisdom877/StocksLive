@@ -927,6 +927,9 @@ final class CarPlayCoordinator: NSObject {
 
     private func stop(reason: String?, state: String = "idle", keepRecovery: Bool = false) {
         alarmCover = false
+        // 会话收掉时把「弹层让位」也清干净：否则下一轮起画面会被上一轮的 sheet 状态挡着不显。
+        sheetCover = false
+        stageHiddenBeforeSheet = false
         guard active || !stage.isHidden || resolvingSSID else { return }
         // 收会话前先把这一轮日志发出去：断开之后再发就没上下文了。
         CarPlayLog.shared.upload(webView: webView, reason: "stop:\(reason ?? "-")")
