@@ -219,8 +219,8 @@ final class CarPlayReceiver {
             keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason
             armKeyframeWatchdog()
         }
-        // 400 ms throttle: several recovery paths share one request, so a burst of
-        // recover() calls cannot ask for repeated IDRs and spike the bitrate.
+        // 400 ms throttle：多个恢复路径会共享一次请求，防 IDR 风暴把码率顶爆。
+        // 注意重试间隔必须大于 400 ms（0.45 s），否则第 2 次请求会被这里吞掉。
         if let last = keyframeLastSent, now.uptimeNanoseconds - last.uptimeNanoseconds < 400_000_000 { return }
         sendKeyFrameRequest()
     }
@@ -240,7 +240,7 @@ final class CarPlayReceiver {
             return
         }
         let run = generation
-        queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
             guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
             self.sendKeyFrameRequest()
         }

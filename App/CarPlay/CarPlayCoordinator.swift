@@ -944,9 +944,8 @@ final class CarPlayCoordinator: NSObject {
             }
             // 每秒一行运行状态：既是验收口径，也替代必须连 Xcode 看 Console 的现状。
             push(state: "stats", message: stage.surface.statsLine())
-            // 分级（2026-11-29 提速）：1 秒无帧就记一笔并立刻要关键帧；
-            // 2 秒仍没有画面就收掉重建。原来的 8 秒要帧 + 30 秒才拆，
-            // 真断时人对着冻屏要等十几秒，现在整条链路压到 2 秒上下。
+            // 分级（2026-11-29 提速）：1 秒无帧就记一笔并立刻要关键帧（原来要等 8 秒）；
+            // 关键帧 3 次 0.45 秒无响应即重建（原来 1 秒 × 4 次）。
             let stalled = now - lastVideoAt
             guard stalled > 1 else { return }
             // 控制连接还在 = 对端没放手，只是暂时不出帧（多半是 iPhone 进了后台、
@@ -960,12 +959,14 @@ final class CarPlayCoordinator: NSObject {
                     lastKeyFrameAskAt = now
                     receiver.requestKeyFrame(reason: "长时间无新帧")
                 }
-                if stalled <= 2 { return }
-                requestRecovery("2 秒没有新画面")
-                return
+                // 不按“无帧几秒”硬拆：iPhone 进后台会合法降帧，14:35 实测常态就有
+                // 3～7 秒不出帧，关键帧一请求 0.1 秒就到。真实断流由关键帧重试链
+                // （0.45 秒 × 3 ≈ 0.9 秒）判定，这里只做 30 秒兜底，防请求通道失效。
+                if stalled <= 30 { return }
+                requestRecovery("30 秒没有新画面")
             }
             // 控制连接也断了：对端真放手了，2 秒收掉重来。
-            if stalled <= 2 {
+            if stalled <= 1 {
                 if now - lastVideoStallLogAt > 1 {
                     lastVideoStallLogAt = now
                     log("画面 \(Int(stalled)) 秒无新帧，等待对端补帧")

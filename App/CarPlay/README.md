@@ -60,7 +60,7 @@ App/CarPlay/
 
 画面存活不再由「8 秒没帧就拆」判定，会话存活也不再由「待机页是否打开」决定：
 
-- **看门狗分级**（`CarPlayCoordinator.checkVideoHealth`）：1 秒心跳；`video` 状态下 **1 秒**无新帧写一行「画面 N 秒无新帧」并立刻 `requestKeyFrame`（0.8 秒节流），**2 秒**仍无帧就 `requestRecovery("2 秒没有新画面")`；控制连接已断同样 2 秒收掉。启动后 12 秒仍无画面直接重建。10:26 的 8 秒要帧 + 30 秒才拆太钝（实测就要十几秒），11-29 压到 2 秒；代价是 iPhone 在后台切页超过 2 秒会触发一次重建（日志里表现为一次 SETUP/TEARDOWN）。
+- **看门狗分级**（`CarPlayCoordinator.checkVideoHealth`）：1 秒心跳；`video` 状态下 **1 秒**无新帧写一行「画面 N 秒无新帧」并立刻 `requestKeyFrame`（0.8 秒节流），控制连接仍在时**不按秒数硬拆**（30 秒兜底），真断流由关键帧重试链判死（0.45 秒 × 3 ≈ 0.9 秒，`CarPlayReceiver.sendKeyFrameRequest`）；控制连接已断则 2 秒收掉；启动后 12 秒仍无画面直接重建。**为什么不按 2 秒拆**：14:35 实测 iPhone 在后台会合法降帧，常态就有 3～7 秒不出帧，且关键帧一请求 0.1 秒就到——按 2 秒拆会把降帧误判成断流，反复闪断。
 - **lost 宽限**：`RemoteStatusListener` 对端每 2 秒一包，**5 秒**无包即报 `lost`；`remoteHost` 再留 **6 秒**宽限（期间任何一包回来就取消），到点发 `recover`。
 - **`recover` 指令（新）**：`RemoteControlPacket` 除 `stop` 外新增 `recover`。`stop` 仍是「iPhone 切回本机显示、iPad 下线」；`recover` 表示「会话已死、立刻重建」——iPad 侧 `startReceiver()` 本地 **0.4 秒**重启监听，iPhone 等 **1.6 秒**再发探针。以前靠网页退避 4 秒才重启（`sbCpRetryArm` 首档），白等近 4 秒。
 - **日志**：`CarPlayLog` 环形 200 条 + 沙盒 512KB，`stop()` 时上报，另外会话期每 **5 分钟** `reason="periodic"` 补传一次（在 `beginRemote` / `beginReceiver` 等会话入口挂 `startLogFlush()`，`stop()` 里收掉）。iPhone 远程主机常年不断连，以前只在 stop 才写服务器，等于对端永远没有记录；现在两端都有。落盘见 `logs/carplay/`，接口 `POST /api/v1/diag/carplay`（走 `sk` cookie，内部还有 60 秒节流）。
