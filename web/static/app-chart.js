@@ -103,6 +103,7 @@ function startKlineTimer(code, period) {
     const cv = $("#kchart");
     if (!cv || !cv._d || cv._busy) return;
     if (document.hidden) return;
+    if (window.__sbSolo) return;   // 车机专用档：K 线也随之停
     const chartTab = $("#stock-tab-chart");
     if (chartTab && chartTab.classList.contains("hidden")) return;
     const st = (state.board.market || {}).state;

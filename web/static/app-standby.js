@@ -3044,6 +3044,8 @@ function sbDimArm() {
   s.dimTimer = setTimeout(() => {
     s.dimTimer = null;
     if (!s.on || document.hidden || sbCarPlayVideoOn()) return;
+    // 兜底：定时器排队/节流期间只要还有操作，就不算闲置，顺延而不是降亮。
+    if (Date.now() - (s.lastAct || 0) < SB_DIM_AFTER) { sbDimArm(); return; }
     if (typeof window.wkBrightness !== "function") return;
     s.dimmed = true;
     try { window.wkBrightness(true); } catch (e) { s.dimmed = false; }
@@ -3057,7 +3059,13 @@ function sbAct() {
   const s = sbState();
   const now = Date.now();
   s.lastAct = now;
-  if (now - (s.actAt || 0) < 400) { s.lastTouch = now; return; }
+  if (now - (s.actAt || 0) < 400) {
+    s.lastTouch = now;
+    // 连续操作（每 400ms 内都有触摸/滑动）也必须续命：只刷新 lastAct 不重排定时器，
+    // 会让降亮定时器在「人一直在用」的第 30 秒照常到点，误判成闲置。
+    sbStillArm(); sbDimArm();
+    return;
+  }
   s.actAt = now;
   s.lastTouch = now;
   sbIdleReset();            // 里面会 sbStillOff + sbStillArm + sbDimArm

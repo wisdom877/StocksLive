@@ -52,7 +52,7 @@ function startSheetQuote(code) {
   // 以前两路同时跑，同一标的每 3 秒白拿两份数据。
   const pollFallback = () => {
     if (sheetQuoteCode !== code || sheetQuoteTimer) return;
-    if (marketOpen()) sheetQuoteTimer = setInterval(() => sheetQuoteTick(code), 3000);
+    if (marketOpen()) sheetQuoteTimer = setInterval(() => { if (!window.__sbSolo) sheetQuoteTick(code); }, 3000);
   };
   if (typeof EventSource === "undefined") { pollFallback(); return; }
   try {
