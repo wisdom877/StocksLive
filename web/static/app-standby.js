@@ -2731,7 +2731,6 @@ function sbGo(i, silent, auto) {
 /* 落页：s.page / 圆点 / 各页懒加载只在这里改，避免三处各写一遍各自漂移 */
 function sbPageSet(idx) {
   const s = sbState();
-  const prevPage = s.page;
   s.page = idx;
   try { localStorage.setItem("sbPage", String(idx)); } catch (e) {}
   if (typeof sbMuSync === "function") { try { sbMuSync(); } catch (e) {} }
@@ -2743,12 +2742,6 @@ function sbPageSet(idx) {
   sbCarPlayPage(idx);
   sbPaintPin();
   try { sbSoloSync(); } catch (e) {}
-  // 车机页是唯一「不降亮、不进静帧」的页（画面归原生）。进出这一页要把闲置定时补挂回来，
-  // 否则从车机页轮播/断开回到别的页后，屏幕会一直亮着、也不再有横杠，直到下一次触摸。
-  try {
-    if (idx === 6) { sbStillOff(); sbDimOff(); }
-    else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
-  } catch (e) {}
 }
 
 function sbScroll() {
