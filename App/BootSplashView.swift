@@ -9,6 +9,13 @@ final class BootSplashView: UIView {
     private let bg = CAGradientLayer()
     private var hintTimer: Timer?
 
+    // 失败态：不另起一张卡，直接把话说在这一层里（写在 Wisdom 下面那一段空处）
+    private let failTitle = UILabel()
+    private let failBody = UILabel()
+    private let failBtn = UIButton(type: .system)
+    private var retryHandler: (() -> Void)?
+    private var failing = false
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -53,6 +60,23 @@ final class BootSplashView: UIView {
         hint.alpha = 0
         addSubview(hint)
 
+        failTitle.textAlignment = .center
+        failTitle.font = .systemFont(ofSize: 16, weight: .semibold)
+        failTitle.numberOfLines = 1
+        failTitle.isHidden = true
+        addSubview(failTitle)
+
+        failBody.textAlignment = .center
+        failBody.font = .systemFont(ofSize: 13, weight: .regular)
+        failBody.numberOfLines = 0
+        failBody.isHidden = true
+        addSubview(failBody)
+
+        failBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+        failBtn.addTarget(self, action: #selector(onRetryTap), for: .touchUpInside)
+        failBtn.isHidden = true
+        addSubview(failBtn)
+
         applyTheme()
     }
 
@@ -80,6 +104,15 @@ final class BootSplashView: UIView {
             ? UIColor.white.withAlphaComponent(0.40)
             : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.46)
         sub.layer.shadowOpacity = dark ? 0.5 : 0
+        failTitle.textColor = dark
+            ? .white
+            : UIColor(red: 0.11, green: 0.13, blue: 0.20, alpha: 1)
+        failBody.textColor = dark
+            ? UIColor.white.withAlphaComponent(0.62)
+            : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.62)
+        failBtn.setTitleColor(dark
+            ? UIColor(red: 0.36, green: 0.62, blue: 1, alpha: 1)
+            : UIColor(red: 0.10, green: 0.34, blue: 0.86, alpha: 1), for: .normal)
         hint.textColor = dark
             ? UIColor.white.withAlphaComponent(0.34)
             : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.40)
@@ -97,9 +130,55 @@ final class BootSplashView: UIView {
         super.layoutSubviews()
         bg.frame = bounds
         let h: CGFloat = 76
-        word.frame = CGRect(x: 28, y: bounds.midY - h / 2 - 8, width: bounds.width - 56, height: h)
+        // 失败态下把签名整体上提，给下面的文案和按钮留出位置；正常态保持居中。
+        let baseY = failing ? bounds.midY - 118 : bounds.midY - h / 2 - 8
+        word.frame = CGRect(x: 28, y: baseY, width: bounds.width - 56, height: h)
         sub.frame = CGRect(x: 0, y: word.frame.maxY + 4, width: bounds.width, height: 18)
         hint.frame = CGRect(x: 0, y: sub.frame.maxY + 12, width: bounds.width, height: 16)
+
+        var y = word.frame.maxY + (failing ? 30 : 26)
+        let w = bounds.width - 72
+        failTitle.frame = CGRect(x: 36, y: y, width: w, height: 22)
+        y += 10
+        let bodyH = failBody.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+        failBody.frame = CGRect(x: 36, y: y, width: w, height: bodyH)
+        y += bodyH + 14
+        failBtn.sizeToFit()
+        failBtn.frame = CGRect(x: (bounds.width - failBtn.bounds.width) / 2,
+                               y: y, width: failBtn.bounds.width, height: max(30, failBtn.bounds.height))
+    }
+
+    @objc private func onRetryTap() {
+        retryHandler?()
+    }
+
+    /// 失败态：字就写在这一层里，不另起容器，观感是"启动页自己说了一句话"。
+    func showFailure(title: String, body: String, retryTitle: String = "重试",
+                     onRetry: @escaping () -> Void) {
+        quiet()
+        failing = true
+        isUserInteractionEnabled = true
+        retryHandler = onRetry
+        failTitle.text = title
+        failTitle.isHidden = false
+        failBody.text = body
+        failBody.isHidden = false
+        failBtn.setTitle(retryTitle, for: .normal)
+        failBtn.isHidden = false
+        sub.isHidden = true
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    func hideFailure() {
+        failing = false
+        retryHandler = nil
+        failTitle.isHidden = true
+        failBody.isHidden = true
+        failBtn.isHidden = true
+        sub.isHidden = false
+        isUserInteractionEnabled = false
+        setNeedsLayout()
     }
 
     /// 首帧就位：这一层是接着系统启动屏（同底色、纯静态）长的，

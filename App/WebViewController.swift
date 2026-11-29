@@ -180,11 +180,11 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     @objc private func onActive() {
         sendForeground()
-        guard errorBox != nil else { return }
+        guard errorShown else { return }
         autoRetry = 0
         triedFallback = false
-        errorBox?.removeFromSuperview()
-        errorBox = nil
+        errorShown = false
+        boot?.hideFailure()
         addBoot()
         load()
     }
@@ -197,7 +197,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     // MARK: - 载入状态（黑屏时能看见原因，不用连 Xcode）
 
     private var boot: BootSplashView?
-    private var errorBox: UIView?
+    /// 失败态是否在显示：文案长在启动层里，不再另起卡片，所以只留一个标记
+    private var errorShown = false
 
     /// 切后台时预置的启动层：回前台用来接住系统快照，避免"先看到网页内容、再出加载动画"。
     private var bootHeldForResume = false
@@ -223,58 +224,14 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     /// 真机断网时看到的就是一屏天书（“连接失败 NSURLErrorDomain -1009 … http://106.53.132.252/stocks/”）。
     /// 现在标题与说明都由人话给，原始错误只进 NSLog，屏幕上一个字符的机器信息都不露。
     private func showError(_ hint: String, title: String = "暂时连不上") {
-        // 断网不是"另开一页"：启动层就当地，错误卡叠在它上面（同一块底色、同一套字）。
-        // 以前这里先把启动层 finish 掉，露出 view 的 systemBackground，浅色模式下就是一整屏白，
-        // 卡浮在白纸上，看着像独立页面。
+        // 失败不另开一页：把话写进启动层（Wisdom 下面那段），观感是一次启动没收住，
+        // 而不是"先闪白底、再弹一张卡"。以前这里 finish 启动层 + 浮卡，浅色下就是一屏白纸。
         addBoot()
-        boot?.quiet()
-        errorBox?.removeFromSuperview()
-
-        let box = UIView()
-        box.translatesAutoresizingMaskIntoConstraints = false
-        // 卡长在启动层的渐变底上：深色给一块比底色略亮的深灰，浅色给近白，
-        // 别用 secondarySystemBackground——浅色下它和启动层底色几乎同色，整张卡会"消失"。
-        box.backgroundColor = UIColor { t in
-            t.userInterfaceStyle == .dark
-                ? UIColor(white: 0.115, alpha: 1)
-                : UIColor(white: 0.995, alpha: 1)
+        guard let b = boot else { return }
+        errorShown = true
+        b.showFailure(title: title, body: hint) { [weak self] in
+            self?.retry()
         }
-        box.layer.cornerRadius = 12
-
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.numberOfLines = 0
-        label.textColor = .label
-        label.font = .systemFont(ofSize: 13)
-        label.text = title + "\n\n" + hint
-        // 说明文字留一点行距，别挤成一坨
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
-        label.attributedText = NSAttributedString(string: label.text ?? "", attributes: [
-            .font: UIFont.systemFont(ofSize: 13),
-            .foregroundColor: UIColor.label,
-            .paragraphStyle: para
-        ])
-
-        let btn = UIButton(type: .system)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.setTitle("重试", for: .normal)
-        btn.addTarget(self, action: #selector(retry), for: .touchUpInside)
-
-        box.addSubview(label); box.addSubview(btn)
-        view.addSubview(box)
-        NSLayoutConstraint.activate([
-            box.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
-            box.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-            box.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 14),
-            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -14),
-            btn.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 10),
-            btn.centerXAnchor.constraint(equalTo: box.centerXAnchor),
-            btn.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -12)
-        ])
-        errorBox = box
     }
 
     /// 网络类错误一律给“没网 / 连不上”两种人话；其余也落到一句可行动的话上
@@ -302,7 +259,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             self.netUp = up
             guard up, !was else { return }
             DispatchQueue.main.async {
-                guard self.errorBox != nil else { return }
+                guard self.errorShown else { return }
                 self.retry()
             }
         }
@@ -347,8 +304,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     @objc private func retry() {
-        errorBox?.removeFromSuperview()
-        errorBox = nil
+        errorShown = false
+        boot?.hideFailure()
         autoRetry = 0
         addBoot()
         load()
@@ -928,7 +885,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     /// 进后台就把启动层"就位"盖上（不播动画）：系统留下的快照因此是这一层，
     /// 回前台第一帧直接是它，不会再先闪一下上次的网页内容。
     private func holdBootForResume() {
-        guard errorBox == nil else { return }   // 错误卡正在显示时别盖住它
+        guard !errorShown else { return }         // 失败态正写着，别把她盖掉
         guard !standbyOn else { return }         // 待机/床头钟在跑时不盖：快照要留住表盘，不能变成 Wisdom
         if boot == nil { addBoot() }
         boot?.hold()
@@ -939,11 +896,11 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private func releaseBootAfterResumeIfAlive() {
         guard bootHeldForResume else { return }
         bootHeldForResume = false
-        guard let wv = webView, wv.url != nil, !wv.isLoading, errorBox == nil else { return }
+        guard let wv = webView, wv.url != nil, !wv.isLoading, !errorShown else { return }
         // 用一次极短的 JS 探活再决定：进程被回收时这条会失败，那就把启动层留给重载用
         wv.evaluateJavaScript("1", completionHandler: { [weak self] _, err in
             guard let self else { return }
-            guard err == nil, self.errorBox == nil else { return }
+            guard err == nil, !self.errorShown else { return }
             self.boot?.finishFast()
             self.boot = nil
         })
