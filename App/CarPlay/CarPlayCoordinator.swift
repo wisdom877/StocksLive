@@ -997,15 +997,18 @@ final class CarPlayCoordinator: NSObject {
         // 接收端还在等 iPhone 连入时没有控制连接，不能按“20 秒没画面”去重连，
         // 否则会每 20 秒重启一次监听，永远等不到第一台手机。
         guard role != .remoteHost, controlConnected || displayedVideo else { return }
+        let now = CACurrentMediaTime()
         if isBackground {
-            // 后台不渲染、也不该因为「没画面」拆会话：会话死没死看控制连接。
-            // 控制连接断了说明 iPhone 那头已经放手，收掉等下一次重连。
-            if !controlConnected {
-                requestRecovery("后台控制连接已断开")
+            // 后台不渲染、也不该因为「没画面」拆会话。更不能因控制连接断开就 stop+restart：
+            // iOS 在后台本来就会拒新连接，重建会把监听端口换掉，iPhone 反而更连不上——
+            // 真机上的“iPad 切后台再回来必断”有一部分就是这条路自己拆出来的。
+            // 会话死没死交给回前台的 announcer 自检和心跳判据，这里只记一笔。
+            if !controlConnected, now - lastVideoStallLogAt > 5 {
+                lastVideoStallLogAt = now
+                log("后台控制连接已断开，保持监听不动，等回前台自检")
             }
             return
         }
-        let now = CACurrentMediaTime()
         if displayedVideo {
             // 第一帧的像素尺寸往往比画面晚到几毫秒，这里按尺寸变化补一次布局，
             // 让卡片从 16:9 直接收成画面本身的比例，不留黑边。
@@ -1042,6 +1045,7 @@ final class CarPlayCoordinator: NSObject {
                 // （0.45 秒 × 3 ≈ 0.9 秒）判定，这里只做 30 秒兜底，防请求通道失效。
                 if stalled <= 30 { return }
                 requestRecovery("30 秒没有新画面")
+                return
             }
             // 控制连接也断了：对端真放手了，2 秒收掉重来。
             if stalled <= 1 {

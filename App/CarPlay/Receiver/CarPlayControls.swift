@@ -57,10 +57,13 @@ struct TouchSlots {
             guard let held, held.source == source, !points.contains(where: { $0.id == held.id }) else { continue }
             released.append((slot, held)); slots[slot] = nil
         }
+        // 刚抬起的槽这一帧不能再分配：同一帧里“旧指抬起 + 新指按下”共用一个槽，只会送出一条
+        // 记录（按槽去重），系统看到的是同一根手指瞬移，导航会跟着跳一下。
+        let justReleased = Set(released.map { $0.0 })
         for point in points {
             if let slot = slots.firstIndex(where: { $0?.source == source && $0?.id == point.id }) {
                 slots[slot]?.x = point.x; slots[slot]?.y = point.y
-            } else if let free = slots.firstIndex(where: { $0 == nil }) {
+            } else if let free = slots.indices.first(where: { slots[$0] == nil && !justReleased.contains($0) }) {
                 slots[free] = Held(source: source, id: point.id, x: point.x, y: point.y)
             }
         }
