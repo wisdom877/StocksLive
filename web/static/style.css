@@ -4418,7 +4418,7 @@ html[data-sb="still"] #sb .sb-big i{visibility:hidden}
 
 /* 顶栏长条里的入口提示 */
 .topbar .top-mid{position:relative}
-.topbar .top-mid .sb-hint{width:100%;display:flex;align-items:center;justify-content:space-between;
+.topbar .top-mid .sb-hint{width:100%;display:flex;align-items:center;justify-content:flex-end;
   font-size:11px;line-height:1;color:var(--muted);opacity:.72;white-space:nowrap;
   font-variant-numeric:tabular-nums}
 .topbar .top-mid .sb-hint i{font-style:normal;font-size:10px;opacity:.55}
@@ -4946,3 +4946,6 @@ html:not(.wk-hd) #sb .sb-cal-hr{top:calc(var(--sb-u) * 52px)}
   top:calc(100% - var(--sb-u) * 117px);
   height:calc(var(--sb-u) * 92px);
 }
+
+/* 2026-11-29 静帧不再把秒整个藏掉：按总裁口径显示「–」，让人一眼看出是「冻住了」而不是坏了 */
+html[data-sb="still"] #sb .sb-big i{visibility:visible}
