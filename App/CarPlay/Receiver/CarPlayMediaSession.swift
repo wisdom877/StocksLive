@@ -191,7 +191,14 @@ final class CarPlayMediaSession {
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
-        } catch { onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)])); event.stop(); return false }
+        } catch {
+            onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
+            event.stop()
+            // 必须同时摘掉引用：否则 hasEventChannel 仍为真，随后每一帧触控都会再抛一次
+            // “已停止”的错并刷一行日志，直到下一次读回调才清干净。
+            self.event = nil; self.eventCipher = nil
+            return false
+        }
     }
     func stop() {
         audio.values.forEach { $0.stop() }; audio.removeAll()

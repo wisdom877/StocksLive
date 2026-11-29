@@ -136,10 +136,24 @@ final class CarPlayReceiver {
                 }
             }
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
-                // 一个 iPad 车机只服务一台 iPhone；留 2 条给新旧控制连接交替，
-                // 既不让第二台手机抢触控，也不至于重连瞬间被旧连接卡住。
-                guard let self, self.generation == generation, self.listener === candidate,
-                      self.connections.count < 2 else { connection.cancel(); return }
+                // 一个 iPad 车机只服务一台 iPhone。旧控制连接在 Wi-Fi 抖动后半死、长时间不触发
+                // failed，若只是“满 2 条就拒绝新连接”，重连的 iPhone 就会被一条僵尸连接一直挡在门外。
+                // 所以满额时先踢掉最“不活”的那条（无事件通道最优先，其次最旧），再接纳新连接。
+                guard let self, self.generation == generation, self.listener === candidate else { connection.cancel(); return }
+                if self.connections.count >= 2 {
+                    let victim = self.connections.keys.sorted { a, b in
+                        let liveA = self.sessions[a]?.media?.hasEventChannel == true
+                        let liveB = self.sessions[b]?.media?.hasEventChannel == true
+                        if liveA != liveB { return !liveA }
+                        return (self.sessions[a]?.createdAt ?? .distantPast) < (self.sessions[b]?.createdAt ?? .distantPast)
+                    }.first
+                    if let victim {
+                        self.log("控制连接已达上限，踢掉一条旧连接以接纳重连")
+                        self.sessions.removeValue(forKey: victim)?.media?.stop()
+                        self.connections.removeValue(forKey: victim)?.cancel()
+                    }
+                    guard self.connections.count < 2 else { connection.cancel(); return }
+                }
                 let id = UUID(); self.connections[id] = connection
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
@@ -175,7 +189,13 @@ final class CarPlayReceiver {
 
     func stop() { queue.async { [weak self] in self?.stopOnQueue() } }
 
-    private var activeMedia: CarPlayMediaSession? { sessions.values.first(where: { $0.media != nil })?.media }
+    /// 触控/夜间模式要投给“活着的那条”，不能按字典顺序随便取：重连瞬间新旧两条会话会并存，
+    /// 取到旧的那条就是“画面在动、手指点不动”。优先事件通道可用者，其次最新建立者。
+    private var activeMedia: CarPlayMediaSession? {
+        let ordered = sessions.sorted { $0.value.createdAt > $1.value.createdAt }
+        if let live = ordered.first(where: { $0.value.media?.hasEventChannel == true })?.value.media { return live }
+        return ordered.first(where: { $0.value.media != nil })?.value.media
+    }
 
     /// All fingers currently held by `source` (normalized 0…1); an empty list releases them.
     func touches(source: String, _ points: [TouchPoint]) {
@@ -295,6 +315,8 @@ final class CarPlayReceiver {
     }
 
     private final class SessionState {
+        /// 用来把触控/夜间模式投给“最新且活着”的那条会话，而不是字典里随便一条。
+        let createdAt = DispatchTime.now()
         var parser = RTSPParser()
         var authenticated = false
         var setup: PairSetup?
