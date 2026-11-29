@@ -609,9 +609,12 @@ window.wkCarPlayState = function (payload) {
   const p = typeof payload === "string" ? { state: payload, msg: "" } : (payload || {});
   const st = String(p.state || "idle");
   if (st === "credentials") {
-    // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址统一在「CarPlay 设置 → 连接信息」里维护。
-    toast(String(p.msg || "先在设置里填好 Wi‑Fi 与 iPad 地址"));
-    sbCarPlaySet("failed", "未配置 Wi‑Fi");
+    // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址只有「设置 → 连接信息」一个入口。
+    // 壳缺 Wi-Fi 凭据时先停掉自动重试（重试也起不来），直接把人送到设置页，填完长按即可。
+    sbCpWantSet(false);
+    sbCarPlaySet("failed", "未配置 Wi-Fi");
+    toast(String(p.msg || "先去设置填 Wi-Fi 名和密码"));
+    sbSetOpen();
     return;
   }
   if (st === "link") { sbCpLinkShow(p); return; }
