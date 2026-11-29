@@ -1243,10 +1243,12 @@ final class CarPlayCoordinator: NSObject {
     private func scheduleRemoteLostRecovery() {
         remoteLostWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.active, self.role == .remoteHost, !self.isBackground,
+            guard let self, self.active, self.role == .remoteHost,
                   self.lastRemoteStatus == "lost", !self.recovering else { return }
-            // 后台收不到 UDP 心跳本就正常（iOS 会冻结接收），这时候拆会话等于自己拆自己；
-            // 回前台交给 didEnterForeground 重新判一次。
+            // 2026-11-29 总裁实测：以前这里挡了 isBackground，锁屏/切走后壳一律不动，
+            // 只能等人打开 App 才连上。现在后台也守：App 声明了 audio 后台模式，投屏时
+            // 一直在放音频，进程活着、DispatchWork 照跑；上面已有 60 秒节流与
+            // lastRemoteLostAt 对拆保护，后台重试不会把两端来回拆。
             let now = CACurrentMediaTime()
             guard now - self.lastRemoteLostAt > 60 else {
                 self.log("距上次重建 \(Int(now - self.lastRemoteLostAt)) 秒，先不拆：避免两端对拆")
