@@ -3,6 +3,21 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b3] 2026-11-29
+
+签发：总裁 2026-11-29 11:47 令「所有代码归纳后发 B3」。本包收 11 席启动层与 04 席 CarPlay 本机/投 iPad 全部已并 main 改动（c42e1a1..3965bf7，5 文件 +444/−32），构建号 21。
+
+### Changed
+
+- `App/BootSplashView.swift`：切后台预置启动层，回前台不再先闪内容；断网错误页并入启动层，不再另起白底页与两段动画。
+- `App/CarPlay/PeerDiscovery.swift`（新增）：iPad 应答局域网询问并回真实 ip:port，iPhone 自动填地址、waiting 超时自愈重启。
+- `App/CarPlay/CarPlayCoordinator.swift`、`App/WebViewController.swift`：长按 0.9 秒触发、提示「已触发·正在连接」、缺 SSID 用占位名 CarPlay、保存即开跑、退出待机先收原生画面。
+- `web/static/app-standby.js`：本机/投 iPad 长按链路与自动发现同步；`index.html` 缓存键更新为 `170700f5c9`。
+
+### Not included
+
+- D00 市场页指数失真按总裁 11:47 令不修、不阻断本包；12 席真机 6 项仍待复测。
+
 ## [0.0.7-b2] 2026-11-29
 
 签发：总裁 2026-11-29 10:30 授权发今日第二包 0.0.7-b2（构建号 20）。本包为纯前端增量：03 席待机心率慢拍改为按需自排队（无样本/待机关时 60 秒且不重绘，`app-standby.js` 线上 `2266496ba1`），线上 `index.html` 缓存键同步；不含 Swift 改动，壳与 b1 相同。
