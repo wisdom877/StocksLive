@@ -56,7 +56,11 @@ final class RemoteStatusListener {
         }
         candidate.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
-            if case .failed(let error) = state { self.listener = nil; self.report("lost") }
+            if case .failed = state {
+                // 监听器起不来（端口占用/权限）才是真问题；也不再立刻判死——
+                // 一次瞬态失败就把刚连上的会话判掉线，比晚 0.8 秒更亏。交给 1.6 秒无包。
+                self.listener = nil
+            }
         }
         candidate.start(queue: queue)
 
