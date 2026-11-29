@@ -130,22 +130,40 @@ final class BootSplashView: UIView {
         super.layoutSubviews()
         bg.frame = bounds
         let h: CGFloat = 76
-        // 失败态下把签名整体上提，给下面的文案和按钮留出位置；正常态保持居中。
-        let baseY = failing ? bounds.midY - 118 : bounds.midY - h / 2 - 8
-        word.frame = CGRect(x: 28, y: baseY, width: bounds.width - 56, height: h)
+        let w = bounds.width - 72
+
+        guard failing else {
+            // 正常态：签名独占居中，黄杨科技在下面一行
+            word.frame = CGRect(x: 28, y: bounds.midY - h / 2 - 8, width: bounds.width - 56, height: h)
+            sub.frame = CGRect(x: 0, y: word.frame.maxY + 4, width: bounds.width, height: 18)
+            hint.frame = CGRect(x: 0, y: sub.frame.maxY + 12, width: bounds.width, height: 16)
+            return
+        }
+
+        // 失败态：签名 + 标题 + 正文 + 重试，四段按固定间距**整组垂直居中**，
+        // 每段都按自己实测高度往下排（上一版把间距写死 10pt，正文直接压到标题上）。
+        let titleH = failTitle.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+        let bodyH = failBody.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+        failBtn.sizeToFit()
+        let btnW = max(48, failBtn.bounds.width)
+        let btnH: CGFloat = 30
+
+        let gapTitle: CGFloat = 34
+        let gapBody: CGFloat = 8
+        let gapBtn: CGFloat = 10
+        let total = h + gapTitle + titleH + gapBody + bodyH + gapBtn + btnH
+        let top = max(48, (bounds.height - total) / 2)
+
+        word.frame = CGRect(x: 28, y: top, width: bounds.width - 56, height: h)
         sub.frame = CGRect(x: 0, y: word.frame.maxY + 4, width: bounds.width, height: 18)
         hint.frame = CGRect(x: 0, y: sub.frame.maxY + 12, width: bounds.width, height: 16)
 
-        var y = word.frame.maxY + (failing ? 30 : 26)
-        let w = bounds.width - 72
-        failTitle.frame = CGRect(x: 36, y: y, width: w, height: 22)
-        y += 10
-        let bodyH = failBody.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
+        var y = word.frame.maxY + gapTitle
+        failTitle.frame = CGRect(x: 36, y: y, width: w, height: titleH)
+        y += titleH + gapBody
         failBody.frame = CGRect(x: 36, y: y, width: w, height: bodyH)
-        y += bodyH + 14
-        failBtn.sizeToFit()
-        failBtn.frame = CGRect(x: (bounds.width - failBtn.bounds.width) / 2,
-                               y: y, width: failBtn.bounds.width, height: max(30, failBtn.bounds.height))
+        y += bodyH + gapBtn
+        failBtn.frame = CGRect(x: (bounds.width - btnW) / 2, y: y, width: btnW, height: btnH)
     }
 
     @objc private func onRetryTap() {
