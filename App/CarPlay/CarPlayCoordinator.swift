@@ -684,7 +684,10 @@ final class CarPlayCoordinator: NSObject {
             }
         }
         receiver.onVideoClosed = { [weak self] in self?.videoDidClose("视频通道已关闭") }
-        receiver.onVideoStalled = { [weak self] reason in self?.videoDidClose(reason) }
+        receiver.onVideoStalled = { [weak self] reason in
+            guard let self, !self.isBackground else { return }
+            self.videoDidClose(reason)
+        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.active else { return }
             if self.isBackground {
@@ -787,7 +790,10 @@ final class CarPlayCoordinator: NSObject {
             self?.probe.didConnectControl()
         }
         receiver.onVideoClosed = { [weak self] in self?.videoDidClose("视频通道已关闭") }
-        receiver.onVideoStalled = { [weak self] reason in self?.videoDidClose(reason) }
+        receiver.onVideoStalled = { [weak self] reason in
+            guard let self, !self.isBackground else { return }
+            self.videoDidClose(reason)
+        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.active else { return }
             if self.isBackground {
@@ -925,6 +931,9 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func checkVideoHealth() {
+        // 切到后台本来就不出帧（iOS 不给后台解码画面），这不是断流。真机 14:58:19 进后台、
+        // 14:58:21 就被 watchdog 判死重启了接收端，iPad 一回来就得重新握手——就是「一切后台就断」。
+        guard !isBackground else { return }
         guard active, !covered, !recovering else { return }
         // 接收端还在等 iPhone 连入时没有控制连接，不能按“20 秒没画面”去重连，
         // 否则会每 20 秒重启一次监听，永远等不到第一台手机。

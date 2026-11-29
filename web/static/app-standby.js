@@ -466,6 +466,7 @@ function sbCpBeatStart() {
     const waiting = (st === "starting" || st === "auth" || st === "ready" || st === "waiting");
     // 等待态卡住：握手没有回调就自己收掉重来，不用等人滑回待机页按 22 秒长等。
     if (waiting) {
+      if (document.hidden) return;
       const at = Number(page.dataset.cpat) || 0;
       if (at && Date.now() - at > 3000) {
         try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
@@ -493,10 +494,18 @@ function sbCpWaitArm(state) {
     if (!sbState().on) return;
     if (st !== "starting" && st !== "auth" && st !== "ready" && st !== "waiting") return;
     // 原生探测/握手没有回调时，网页不能陪着无限等。到点主动收掉会话，再自动重来。
+    // 但后台不算：切后台时握手本来就会停摆，按超时收会话等于「一切后台就断」。
+    if (document.hidden) return;
     try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
     sbCarPlaySet("failed", "连接超时，正在自动重试");
   }, 3000);
 }
+
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) return;
+  clearTimeout(sbCpWaitTimer); sbCpWaitTimer = 0;
+  clearTimeout(window.__sbCpWaitHintT); window.__sbCpWaitHintT = 0;
+});
 
 function sbCarPlaySet(state, message) {
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
