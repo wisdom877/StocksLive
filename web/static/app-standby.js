@@ -4,7 +4,7 @@
 var SB_MID_HOLD = 1200;
 var sbMidHeld = false;
 var SB_DIM_AFTER = 30000;            // 待机闲置 30 秒后降亮，碰一下立刻恢复
-var SB_STILL_AFTER = 600000;         // 闲置 10 分钟才进静态帧（只停背景动画/推送，秒和读数照走）
+var SB_STILL_AFTER = 30000;          // 与降亮同一档：闲置 30 秒进静态帧（只停背景动画/推送，秒和读数照走）
 var SB_STILL_TICK = 60000;           // 静态帧里只剩每分钟一次时钟刷新
 
 /* 长按进入待机的手感：越接近闭合，脉冲越密、越重；闭合那一下单独来一记重击。
@@ -2919,6 +2919,16 @@ function sbAct() {
   s.actAt = now;
   s.lastTouch = now;
   sbIdleReset();            // 里面会 sbStillOff + sbStillArm + sbDimArm
+  // 操作完立刻按秒级：当场重画一次，并把待机拍子重置成 1 秒（不等旧定时器到点）
+  try {
+    const s2 = sbState();
+    if (s2.on) {
+      if (s2.tickTimer) { clearTimeout(s2.tickTimer); s2.tickTimer = setTimeout(sbTickLoop, 1000); }
+      else sbStartTimers();
+      // 只重画读数，不跑整条 sbTick（避免在弹层/登录态被它顺手收掉待机）
+      sbPaintTime(sbNow()); sbPaintFocus(); sbPaintWorkout();
+    }
+  } catch (e) {}
 }
 
 function sbIdleReset() {
@@ -3190,15 +3200,27 @@ function sbSetClose(instant) {
 /* ---------- 待处理：到点时待机自己上滑，不退出待机 ----------
    以前一到点就 sbClose 掉待机、整屏切到工作页，用户手上正看着待机就被弹走；
    现在改成底部上滑一张面板，当前这条能直接「稍后 / 知道了」，下面顺带列出今天还没做的事。 */
-function sbCpAlarmCover(on) {
+/* 提醒卡（待机底部 sb-due 或整屏 #wk-alarm）一出来，原生 CarPlay 画面就该让开：
+   stage 挂在 WebView 之上，会把「知道了 / 10 分钟后再提醒」整块压住，点不到。
+   幂等：按当前是否真有卡在屏上算，状态没变不重复发命令。 */
+var sbCpAlarmSent = null;
+function sbCpAlarmCover() {
   if (!sbCpVideo() || !sbCpWant()) return;
+  var due = $("#sb-due");
+  var on = document.body.classList.contains("wk-ringing") || !!(due && !due.classList.contains("hidden"));
+  if (on === sbCpAlarmSent) return;
+  sbCpAlarmSent = on;
   try { sbCarPlayMsg({ cmd: "alarm", hide: on ? 1 : 0 }); } catch (e) {}
 }
+(function () {
+  if (!window.MutationObserver) return;
+  new MutationObserver(sbCpAlarmCover).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+})();
 
 function sbDueShow(a) {
   const s = sbState();
   if (!s.on || !a) return;
-  sbCpAlarmCover(true);
+  sbCpAlarmCover();
   s.due = a;
   const box = $("#sb-due");
   if (!box) return;
@@ -3213,7 +3235,7 @@ function sbDueHide() {
   const box = $("#sb-due");
   if (!box || box.classList.contains("hidden")) return;
   box.classList.remove("on");
-  sbCpAlarmCover(false);
+  sbCpAlarmCover();
   sbIdleReset();                   // 收起后这一小段先别重排心率/曲线
   setTimeout(() => { if (box && !box.classList.contains("on")) box.classList.add("hidden"); }, 170);
 }
