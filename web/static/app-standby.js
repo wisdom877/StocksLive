@@ -2405,6 +2405,9 @@ window.sbForeground = function () {
   clearTimeout(sbSnapTimer);
   sbSnapHide();
   sbResyncMusic();
+  // 进后台时 sbVis 会清掉 tick；回到前台若 visibilitychange 没派发（WKWebView 冻结后只有壳叫得醒），
+  // 这条自排队要立刻接回来，否则看门狗 60 秒才补，秒针会晚 1 分钟才动。
+  try { if (sbState().on) sbStartTimers(); } catch (e) {}
   if (sbBoot && !sbBoot.finished && sbBoot.minOk && window.innerWidth > window.innerHeight + 1) sbBootFinish();
   // 车机页守着重连时，壳一叫醒就先试一次：人打开 App 就该自己连上，不用再点长按。
   if (sbCpWant()) setTimeout(() => { if (!document.hidden) sbCpResume(); }, 600);
