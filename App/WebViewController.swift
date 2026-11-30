@@ -888,6 +888,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     /// 2026-11-29 按 CarPlay/README:79 的新行为改注释：remoteHost（本机投给 iPad）与 receiver（iPad 接收端）
     /// 都开；只有本机前台自己显示时不挂（BackgroundKeepAlive 恒 false）。
     func setCarPlayKeepAlive(_ on: Bool) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.setCarPlayKeepAlive(on) }
+            return
+        }
         guard carPlayKeepAlive != on else { return }
         carPlayKeepAlive = on
         syncStandbyPlayer()
@@ -957,6 +961,11 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     /// 后台时播一条静音循环（audio 后台模式）→ 锁屏时页面定时器还在跑，到点能自己响铃+震动
     private func syncStandbyPlayer() {
+        // 这里读 applicationState、建 AVAudioPlayer：主线程限定，兜底再拦一次。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.syncStandbyPlayer() }
+            return
+        }
         let want = standbyOn || carPlayKeepAlive
         guard want else {
             standbyPlayer?.stop(); standbyPlayer = nil

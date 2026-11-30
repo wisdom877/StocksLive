@@ -509,6 +509,12 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func startRemote(ssid: String?, password: String?) {
+        // 入口之一是常驻守护的回调（PeerFinder 自己的队列）：这里会碰 stage/surface 等 UIView，
+        // 先回主线程，避免后台队列直接改 UI。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.startRemote(ssid: ssid, password: password) }
+            return
+        }
         // 网页/自动重试再发一次 start 时，不能因为 native 里 active 还是 true 就静默丢掉。
         // 先收掉旧会话，再按同一条远程链路重新握手；只多花 0.4 秒，不会卡在“正在启动”。
         if active {
@@ -592,6 +598,11 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func syncCarPlayKeepAlive() {
+        // 保活要读 UIApplication 状态、起 AVAudioPlayer：都必须在主线程。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.syncCarPlayKeepAlive() }
+            return
+        }
         // 只有 iPhone 远程主机需要后台保活：它一被挂起，iPad 就没画面。
         // iPad 接收端不再保活——它本来就靠前台显示，再挂一条 .playback 静音循环
         // 会抢占接收端的 .playAndRecord，音频包全部 -50（台账第 28 行那条）。
@@ -694,6 +705,10 @@ final class CarPlayCoordinator: NSObject {
     /// iPad 报上来的「当前真实地址」：和网页里填的不一样才推，
     /// 避免每 2 秒一次发现把提示行一直刷。
     private func handleDiscoveredPeer(ip: String, port: UInt16) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleDiscoveredPeer(ip: ip, port: port) }
+            return
+        }
         guard !ip.isEmpty, port > 0 else { return }
         lastPeerAnswerAt = CACurrentMediaTime()
         let key = "\(ip):\(port)"
@@ -757,6 +772,10 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func handleGuardPeer(ip: String, port: UInt16) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleGuardPeer(ip: ip, port: port) }
+            return
+        }
         guard remoteAutoKeep, !active, remoteTarget != nil else { stopAutoReconnectGuard(); return }
         lastPeerAnswerAt = CACurrentMediaTime()
         let key = "\(ip):\(port)"
@@ -1027,6 +1046,13 @@ final class CarPlayCoordinator: NSObject {
     }
 
     private func stop(reason: String?, state: String = "idle", keepRecovery: Bool = false) {
+        // 接收端/发现回调的队列会直接调到这里：收画面、停播放器、上传日志都要在主线程。
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.stop(reason: reason, state: state, keepRecovery: keepRecovery)
+            }
+            return
+        }
         // 会话收掉后按用户意图决定是否开启常驻重连守护（defer 保证早退路径也走到）。
         defer { suppressShakeUndo(false); syncAutoReconnectGuard() }
         alarmCover = false
