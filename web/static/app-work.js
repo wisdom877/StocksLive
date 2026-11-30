@@ -394,7 +394,7 @@ function wkCheckDue() {
 function wkArm() {
   if (state.wkArmed) return;
   state.wkArmed = true;
-  setInterval(wkCheckDue, 15000);
+  // 到期扫描并进全局单拍（每 60 秒一次），不再单独开 15 秒 interval
   // 提醒都落在整分上：再补一个「每到整分后 1 秒」的检查，别让卡片最多晚 15 秒才弹
   const wkArmMinute = () => {
     setTimeout(() => { if (!document.hidden) wkCheckDue(); wkArmMinute(); },
@@ -1211,15 +1211,42 @@ $("#wk-add-focus").addEventListener("click", () => openFocusEditor(null));
 const aiEntry = $("#wk-ai");
 if (aiEntry) aiEntry.addEventListener("click", () => openWorkAi());
 $("#wk-shift-set").addEventListener("click", () => openShiftSettings());
-setInterval(() => {
+/* 单拍调度：工作页可见 1 秒（专注环要秒级），其它页 5 秒，页面隐藏就彻底停。
+   原来是一条不分页面的 1 秒 interval（3600 次/小时）+ 一条 15 秒到期扫描（240 次/小时）；
+   现在合成一条自排队定时器，非工作页 720 次/小时，到期扫描并进 60 秒一拍，
+   回前台先补一次判定再重启，不补跑中间漏掉的每一秒。 */
+var wkBeatTimer = 0, wkBeatDueAt = 0;
+function wkBeatLoop() {
+  wkBeatTimer = 0;
   if (document.hidden) return;
-  if (state.view === "work") {
+  const work = state.view === "work";
+  const sbOn = typeof sbIsOn === "function" && sbIsOn();
+  // 待机盖着时工作页 DOM 没人看：不再逐秒重画，只留专注步进（待机第 4 页要按秒走）
+  if (work && !sbOn) {
     if (state.wkPane === "focus") wkTickFocus();
     if (state.wkPane === "shift") wkTickShift();
   }
-  wkAutoFocusTick();   // 在哪个页面都看一眼，到点自动开
-  wkAutoStepAdvance(); // 到点进下一步，见上面的说明
-}, 1000);
+  wkAutoFocusTick();
+  wkAutoStepAdvance();
+  // 到点扫描不在这里做：整分对齐的 wkArmMinute 每分鐘打一次（见 wkArm），
+  // 这里只负责界面上的秒级刷新，避免同一分钟内查两遍。
+  let delay = work ? 1000 : 5000;
+  if (sbOn) {
+    let sp = 0;
+    try { sp = sbState().page; } catch (e) { sp = 0; }
+    delay = (sp === 3) ? 1000 : 5000;   // 只有待机「体能」那页需要秒级步进，其它页 5 秒
+  }
+  wkBeatTimer = setTimeout(wkBeatLoop, delay);
+}
+function wkBeatStart() { if (!wkBeatTimer) wkBeatLoop(); }
+function wkBeatStop() { if (wkBeatTimer) { clearTimeout(wkBeatTimer); wkBeatTimer = 0; } }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) wkBeatStop();
+  else wkBeatStart();       // 回前台：先跑一拍把错过的到点判定补上
+});
+wkBeatStart();
+// 启动整分对齐的到期扫描 + 回前台补弹（原来这个函数定义了却没人调用，等于整条链没生效）
+try { wkArm(); } catch (e) {}
 // 提醒表每分钟重推一次给壳（改了专注步骤时间、加了每日提醒都能在下一次同步里生效）
 setInterval(() => { if (!document.hidden && state.wkNative) wkPushNative(); }, 60000);
 renderWkStat();
