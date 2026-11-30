@@ -2166,13 +2166,19 @@ function sbBuildCheck(force) {
     });
   } catch (e) { SB_BUILD_BUSY = false; }
 }
-/* 看门狗：任何一次异常把自排队带走，10 秒内自己接回来，别等下一次触摸 */
-setInterval(function () {
-  const s = sbState();
-  if (!s.on) return;
-  if (s.tickTimer) return;
-  sbStartTimers();
-}, 10000);
+/* 看门狗：任何一次异常把自排队带走，10 秒内自己接回来，别等下一次触摸。
+   待机没开或页面在后台时不需要这个频率：降到 60 秒一次，避免整天每 10 秒白醒。 */
+(function sbWatchdog() {
+  let delay = 60000;
+  try {
+    const s = sbState();
+    if (s.on && !document.hidden) {
+      delay = 10000;
+      if (!s.tickTimer) sbStartTimers();
+    }
+  } catch (e) {}
+  setTimeout(sbWatchdog, delay);
+})();
 
 function sbStartTimers() {
   const s = sbState();
