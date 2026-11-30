@@ -117,14 +117,34 @@ function wkRingCapMs() {
   const a = state.wkAlarm;
   return (a && a.kind && a.kind !== "task") ? 600000 : 120000;
 }
+/* 卡到底有没有上屏：没有可见的收铃入口就绝不起循环铃。
+   2026-11-30 修：待机面板/全屏卡都没露出来时，铃照起 → 用户只感到背后一直震、界面没提示。 */
+function wkAlarmVisible() {
+  const card = $("#wk-alarm");
+  if (card && !card.classList.contains("hidden")) return true;
+  const due = document.getElementById("sb-due"), sb = document.getElementById("sb");
+  if (due && sb && !sb.classList.contains("hidden") && !due.classList.contains("hidden")) return true;
+  return false;
+}
 function wkStartRing() {
   if (state.wkRing) return;
   if (!wkRingAlive()) return;
+  if (!wkAlarmVisible()) {
+    // 卡还没上屏（弹层挡着 / 待机面板没建出来）：最多等 3 秒；始终不行就只留系统通知，不起循环铃
+    state.wkRingTry = (state.wkRingTry || 0) + 1;
+    clearTimeout(state.wkRingWaitT);
+    if (state.wkRingTry <= 10) {
+      state.wkRingWaitT = setTimeout(() => { if (!state.wkRing) wkStartRing(); }, 300);
+    }
+    return;
+  }
+  state.wkRingTry = 0;
   state.wkRing = true;
   // 壳里一条 ring 消息同时「震 + 响」；没有壳（纯浏览器）才退回网页自己发声
   const beat = () => {
     if (!state.wkRing) return;
     if (!wkRingAlive()) { wkStopRing(null); return; }   // 后台 / 已勾掉 / 已删除 → 立即收铃
+    if (!wkAlarmVisible()) { wkStopRing(null); return; } // 卡被收起/被盖住 → 立刻收铃，别在背后震
     const h = wkNativeHandler();
     // 只有认 ring 的新壳才走一条消息；老壳仍然退回 tone+vibe，不会变成哑巴
     if (h && window.wkNativeCap && window.wkNativeCap.ring) {
@@ -150,6 +170,8 @@ function wkStopRing(task) {
     }, 320);
   }
   state.wkRing = false;
+  state.wkRingTry = 0;
+  clearTimeout(state.wkRingWaitT);
   if (state.wkRingTimer) { clearInterval(state.wkRingTimer); state.wkRingTimer = null; }
   clearTimeout(state.wkRingCapT); state.wkRingCapT = null;
   try { if (navigator.vibrate) navigator.vibrate(0); } catch (e) {}
@@ -1225,6 +1247,11 @@ function wkBeatLoop() {
   if (work && !sbOn) {
     if (state.wkPane === "focus") wkTickFocus();
     if (state.wkPane === "shift") wkTickShift();
+  }
+  if (state.wkAlarmPending && !anySheetOpen()) {
+    const pending = state.wkAlarmPending;
+    state.wkAlarmPending = null;
+    wkAlarmShow(pending);
   }
   wkAutoFocusTick();
   wkAutoStepAdvance();
