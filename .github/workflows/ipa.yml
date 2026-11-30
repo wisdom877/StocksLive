@@ -9,8 +9,18 @@ concurrency:
 
 on:
   workflow_dispatch:
+    inputs:
+      build_number:
+        description: '构建号（同日首包填 1；留空则用本次运行号）'
+        required: false
+        default: ''
+        type: string
   push:
     branches: [main]
+
+env:
+  # workflow_dispatch 可显式指定同日首包 b1；普通 push 仍沿用运行号。
+  BUILD_NO: ${{ github.event.inputs.build_number || github.run_number }}
 
 jobs:
   web-check:
@@ -36,6 +46,12 @@ jobs:
           printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "VERSION 不合法：$V"; exit 1; }
           echo "ver=$V" >> "$GITHUB_OUTPUT"
 
+      - name: 校验构建号
+        run: |
+          case "$BUILD_NO" in ''|*[!0-9]*) echo "BUILD_NO 必须是整数：$BUILD_NO" >&2; exit 1;; esac
+          test "$BUILD_NO" -ge 1 || { echo "BUILD_NO 必须 >= 1" >&2; exit 1; }
+          echo "构建号 b$BUILD_NO"
+
       - name: 安装 xcodegen
         run: brew install xcodegen
 
@@ -44,7 +60,7 @@ jobs:
           CARPLAY_CERT_B64: ${{ secrets.CARPLAY_CERT_B64 }}
           CARPLAY_LEAF_B64: ${{ secrets.CARPLAY_LEAF_B64 }}
           CARPLAY_KEY_B64: ${{ secrets.CARPLAY_KEY_B64 }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_NUMBER: ${{ env.BUILD_NO }}
         run: ./build-ipa.sh StocksLive
 
       - name: 构建 iPad HD ipa
@@ -52,30 +68,30 @@ jobs:
           CARPLAY_CERT_B64: ${{ secrets.CARPLAY_CERT_B64 }}
           CARPLAY_LEAF_B64: ${{ secrets.CARPLAY_LEAF_B64 }}
           CARPLAY_KEY_B64: ${{ secrets.CARPLAY_KEY_B64 }}
-          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_NUMBER: ${{ env.BUILD_NO }}
         run: ./build-ipa.sh StocksLiveHD
 
       - name: 生成发布清单
         env:
           VER: ${{ steps.ver.outputs.ver }}
-          BUILD: ${{ github.run_number }}
+          BUILD: ${{ env.BUILD_NO }}
           COMMIT: ${{ github.sha }}
         run: python3 tools/make_manifest.py
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 黄杨科技-${{ steps.ver.outputs.ver }}-b${{ github.run_number }}-iphone
-          path: build/黄杨科技-${{ steps.ver.outputs.ver }}-b${{ github.run_number }}.ipa
+          name: 黄杨科技-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}-iphone
+          path: build/黄杨科技-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}.ipa
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ github.run_number }}-ipad
-          path: build/黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ github.run_number }}.ipa
+          name: 黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}-ipad
+          path: build/黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}.ipa
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
         with:
-          name: 黄杨科技-发布清单-${{ steps.ver.outputs.ver }}-b${{ github.run_number }}
+          name: 黄杨科技-发布清单-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}
           path: build/release-manifest.json
           retention-days: 14

@@ -3,6 +3,22 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b1] 2026-12-01
+
+签发：总裁 2026-12-01 07:30 会话令「你来全权处理然后打包发版 0.0.7-b1」（承接「发今天第一版包」与「发今日首件构建」），02-版本与发布执行；`VERSION` 保持 `0.0.7`，今日首包构建号为 `1`。04 分支的 `b99` 只作 CI 验证件，不记签发号。
+
+### Changed
+
+- 并入 04 `ba81f84`：`CarPlayCoordinator` 的启动/保活/发现/守护/停止、`CarPlayLog.upload`、`WebViewController` 保活与待机播放全部回主线程；`CarPlayAudio` 拒绝日志改取 `wire.count`，修 main 的 `cannot find 'payload'` 编译失败。
+- 并入 03 `af0cca6`：首屏基线每次追加 `tools/perf_history.jsonl`，输出与上一班 delta，可用 `--no-history` 关闭。
+- 并入 07 `f509e9f`：到点提醒只在收铃卡上屏时起铃，被弹层挡住的提醒不再永久沉默；`contract_check` 修根定位、补 delete/patch/put 枚举与 smoke 5xx 连测。
+- 并入 10 `742eeed`：待机心率扫描按页开关，非心率页停扫、切回再开，已连设备不断。
+- `.github/workflows/ipa.yml` 支持 `workflow_dispatch` 显式 `build_number`，普通 push 仍用运行号；`project.yml` 三 target 构建号对齐 `1`；`docs/RELEASE-NAMING.md` 同步构建号口径。
+
+### Not included
+
+- D00 市场页指数失真按既有令不修；12 席真机复测、CarPlay 实车五项仍待验证。
+
 ## [0.0.7-b7] 2026-11-29
 
 签发：02 按总裁 16:45 会话令“检查后重构建出包”定号 b7。收 b6 后 3 笔已并 main 的 CarPlay 音频与断线守护改动（3ec2be4..00ecd5c，4 文件 +132/−8），构建号 83。
