@@ -6,13 +6,17 @@
   python3 tools/perf_baseline.py --save     # 测完把当前中位数写回基线文件
   python3 tools/perf_baseline.py --url ...  # 换地址（默认线上）
 
+  python3 tools/perf_baseline.py --no-history  # 不记档案（默认每次自动追加 tools/perf_history.jsonl）
+
 退出码：0 通过；1 退化（任一项超阈值）；2 环境缺 chromium。
+档案：每次运行追加一行 {at, median, verdict} 到 tools/perf_history.jsonl，并打印与上一班的 delta。
 阈值：fcp/dcl/load 超基线 1.25 倍或 +200ms（取大者）；首 4 秒请求数超基线 +8 记退化。
 """
 import argparse, json, os, statistics, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.join(HERE, "perf_baseline.json")
+HIST = os.path.join(HERE, "perf_history.jsonl")
 KEYS = ["ttfb", "fcp", "dcl", "load", "req4s", "api4s"]
 
 
@@ -62,6 +66,26 @@ def measure(url):
     return med, runs
 
 
+def read_hist():
+    if not os.path.exists(HIST):
+        return []
+    rows = []
+    with open(HIST, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+    return rows
+
+
+def append_hist(row):
+    with open(HIST, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def judge(med, base):
     bad = []
     for k in ("fcp", "dcl", "load"):
@@ -77,6 +101,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="https://api.wisdomhqq.top/stocks/")
     ap.add_argument("--save", action="store_true")
+    ap.add_argument("--no-history", action="store_true", help="不追加档案")
     a = ap.parse_args()
     try:
         med, runs = measure(a.url)
@@ -95,6 +120,18 @@ def main():
         bad = judge(med, base)
         out["baseline"] = base
         out["verdict"] = "REGRESS: " + "; ".join(bad) if bad else "PASS"
+        hist = read_hist()
+        if hist and hist[-1].get("median"):
+            prev = hist[-1]
+            out["prev"] = {"at": prev.get("at"), "median": prev["median"]}
+            out["delta"] = {k: med[k] - prev["median"].get(k, med[k])
+                            for k in ("fcp", "dcl", "load", "req4s")}
+        if not a.no_history:
+            append_hist({"at": out["at"], "median": med, "verdict": out["verdict"]})
+            f3 = [h["median"]["fcp"] for h in (hist + [{"median": med}])[-3:]
+                  if h.get("median", {}).get("fcp")]
+            if len(f3) == 3 and f3[2] > f3[0] * 1.15:
+                out["trend"] = "FCP 连续三班抬升 %d→%d" % (f3[0], f3[2])
         print(json.dumps(out, ensure_ascii=False))
         return 1 if bad else 0
     base = dict(med, url=a.url, at=out["at"])
