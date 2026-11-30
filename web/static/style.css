@@ -4751,6 +4751,19 @@ body.sb-exiting{overflow:hidden}
 .auth-card .err{min-height:16px;margin:2px 0 0;font-size:12.5px;line-height:1.4;text-align:center}
 .auth-card .ver-tag{margin:46px 0 0;font-size:10.5px;line-height:1.4;letter-spacing:.04em;opacity:.42}
 
+/* 品牌名与版本号沉到页面最底部，两行小字；中间只留图标 + 密码 + 进入。
+   用两个 auto 外边距把「图标+表单」夹在页面上半部居中，页脚贴底。 */
+#login.auth{justify-content:center}
+.auth-card{display:flex;flex-direction:column;align-items:center;
+  min-height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 80px)}
+.auth-logo{margin-top:auto}
+.auth-form{width:100%;margin-bottom:0}
+.auth-foot{margin-top:auto;width:100%;text-align:center;line-height:1.7}
+.auth-foot .auth-title{display:inline;margin:0;font-size:12.5px;font-weight:600;letter-spacing:.02em;opacity:.86}
+.auth-foot .auth-sub{display:inline;margin:0 0 0 2px;font-size:12px;letter-spacing:.04em;opacity:.52}
+.auth-foot .auth-sub::before{content:"·";margin:0 7px;opacity:.6}
+.auth-foot .ver-tag{display:block;margin:3px 0 0;font-size:10.5px;line-height:1.5;letter-spacing:.04em;opacity:.42}
+
 /* 浅色外观：去掉黑底光晕，输入框回到白底细边，按钮反转成墨色 */
 :root[data-theme="light"] .auth::before{background:radial-gradient(52% 52% at 50% 34%,rgba(88,92,180,.09),rgba(88,92,180,0) 68%)}
 :root[data-theme="light"] .auth-logo{box-shadow:0 0 0 .5px rgba(0,0,0,.08),0 18px 40px rgba(16,26,50,.16)}
