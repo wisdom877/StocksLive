@@ -23,3 +23,19 @@ if (!window.__wkTickStarted) {
   setTimeout(() => { wkRenderNext(); }, 800);
   state.wkNowPlay = !!window.wkNowPlayReady;
 }
+
+/* 壳回到前台会主动调 sbForeground（iOS 冻结后 visibilitychange 不一定派发）：顺带把行情页接回 */
+if (typeof window.sbForeground === "function" && !window.__wkHoldResumeHooked) {
+  window.__wkHoldResumeHooked = true;
+  const sbFg = window.sbForeground;
+  window.sbForeground = function () {
+    const r = sbFg.apply(this, arguments);
+    try { if (typeof window.wkHoldResume === "function") window.wkHoldResume(); } catch (e) { /* 接回失败不打断壳回调 */ }
+    return r;
+  };
+}
+window.addEventListener("pageshow", () => {
+  if (document.hidden) return;
+  try { if (typeof window.wkHoldResume === "function") window.wkHoldResume(); } catch (e) { /* 同上 */ }
+});
+

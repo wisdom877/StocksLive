@@ -1777,7 +1777,17 @@ function openWorkTaskEditor(t) {
 
 /* 类型管理：把「＋ 类型」从"只能加"变成"能改能删"的入口 */
 
-/* 行情页在后台：看盘自刷新也停（不留 30/60 秒空转的定时器），回前台按原标的/周期接回 */
+/* 行情页回前台：看盘自刷新按原标的/周期接回（壳叫醒路径和 visibilitychange 路径共用） */
+window.wkResumeKline = () => {
+  if (typeof state === "undefined" || !state.klinePaused) return;
+  if (document.hidden || state.view !== "hold") return;
+  if (typeof sbIsOn === "function" && sbIsOn()) return;
+  const a = state.klinePaused;
+  state.klinePaused = null;
+  const cv = $("#kchart"), tab = $("#stock-tab-chart");
+  if (!cv || !cv._d || !tab || tab.classList.contains("hidden")) return;
+  startKlineTimer(a.code, a.period);
+};
 document.addEventListener("visibilitychange", () => {
   if (typeof state === "undefined") return;
   const sb = typeof sbIsOn === "function" && sbIsOn();
@@ -1787,10 +1797,5 @@ document.addEventListener("visibilitychange", () => {
     stopKlineTimer();
     return;
   }
-  if (!state.klinePaused) return;
-  const a = state.klinePaused;
-  state.klinePaused = null;
-  const cv = $("#kchart"), tab = $("#stock-tab-chart");
-  if (state.view !== "hold" || sb || !cv || !cv._d || !tab || tab.classList.contains("hidden")) return;
-  startKlineTimer(a.code, a.period);
+  window.wkResumeKline();
 });

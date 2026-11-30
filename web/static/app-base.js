@@ -110,7 +110,9 @@ function holdBgFrozen() {
   if (!document.hidden || state.view !== "hold") return false;
   return !(typeof sbIsOn === "function" && sbIsOn());
 }
-document.addEventListener("visibilitychange", () => {
+/* 行情页回前台：补一次真数据 + 重排下一拍 + 接回心跳/详情报价/看盘定时器。
+   visibilitychange 与壳的 sbForeground 两条路都走这一个入口（iOS 冻结时只有壳叫得醒）。 */
+window.wkHoldResume = () => {
   if (document.hidden || state.view !== "hold") return;
   const frozen = !!state.holdBgStop;
   state.holdBgStop = false;
@@ -118,6 +120,11 @@ document.addEventListener("visibilitychange", () => {
   if (frozen) { try { refreshVisible(true); } catch (e) { /* 补拉失败交给下一拍 */ } }
   schedulePoll();
   if (typeof window.__wkTickRun === "function") window.__wkTickRun();
+  if (typeof window.wkResumeSheetQuote === "function") window.wkResumeSheetQuote();
+  if (typeof window.wkResumeKline === "function") window.wkResumeKline();
+};
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) window.wkHoldResume();
 });
 /* 原来这里有个 2 秒 setInterval 空转查主题：matchMedia 的 change 回调 + 回前台已经够了，
    去掉它等于少一个 1Hz/2Hz 的唤醒源（手机上一直醒着就是热。 */
