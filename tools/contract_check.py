@@ -30,7 +30,18 @@ import urllib.request
 from pathlib import Path
 
 BASE = "https://api.wisdomhqq.top/stocks"
-ROOT = Path(__file__).resolve().parent.parent
+
+
+def _find_root() -> Path:
+    """向上找含 stock-site/app.py 的目录：脚本在 chats/tools 或 native/repo/tools 都能定位到项目根。"""
+    here = Path(__file__).resolve()
+    for base in here.parents:
+        if (base / "stock-site" / "app.py").exists():
+            return base
+    return here.parents[1]
+
+
+ROOT = _find_root()
 APP_PARTS = ["app-base.js", "app-detail.js", "app-note.js", "app-tag.js",
              "app-trend.js", "app-chart.js", "app-work.js", "app-standby.js", "app-boot.js"]
 API_SAMPLE = ["/", "/api/v1/boot", "/api/v1/market", "/api/v1/board", "/api/v1/calendar",
@@ -114,11 +125,15 @@ def static_contract() -> list[dict]:
 RISKY = ("sync", "run", "refresh", "reset", "delete", "clean", "push", "rebuild", "drop", "purge")
 
 
-def routes_from_source() -> list[str]:
-    """从 stock-site/app.py 枚举全部 @app.route/@app.get/@app.post 路径，去重。"""
+def routes_from_source() -> list[tuple[str, set[str]]]:
+    """从 stock-site/app.py 枚举全部 @app.route/get/post/delete/patch/put，返回 (路径, 方法集)。"""
     src = (ROOT / "stock-site" / "app.py").read_text(encoding="utf-8", errors="ignore")
-    paths = sorted({m.group(1) for m in re.finditer(r"@app\.(?:route|get|post)\(\s*[\"']([^\"']+)", src)})
-    return paths
+    found: dict[str, set[str]] = {}
+    for m in re.finditer(r"@app\.(route|get|post|delete|patch|put)\(\s*[\"']([^\"']+)", src):
+        verb, path = m.group(1), m.group(2)
+        methods = {"GET"} if verb == "get" else ({"POST"} if verb == "post" else {verb.upper()})
+        found.setdefault(path, set()).update(methods)
+    return sorted(found.items())
 
 
 def fill_dynamic(path: str) -> str:
@@ -133,9 +148,12 @@ def fill_dynamic(path: str) -> str:
 def routes_probe() -> dict:
     """全量路由探活：200=通；401=鉴权墙（路由存在）；404=源码有线上无（部署漂移）；405=仅 POST。"""
     key = appkey()
-    paths = routes_from_source()
-    rows, skipped = [], []
-    for p in paths:
+    entries = routes_from_source()
+    rows, skipped, write_only = [], [], []
+    for p, methods in entries:
+        is_write_only = "GET" not in methods
+        if is_write_only:
+            write_only.append(f"{p} [{'/'.join(sorted(methods))}]")
         if p.startswith("/dl/"):   # 需要真实下载令牌，假 token 必 404，无法据此判漂移
             skipped.append(p)
             continue
@@ -144,11 +162,12 @@ def routes_probe() -> dict:
             continue
         url = fill_dynamic(p)
         code, body, dt = fetch(url, key, timeout=15, tries=2)
-        note = {200: "通", 401: "鉴权墙", 405: "仅POST", 404: "源码有·线上无"}.get(code, f"HTTP {code}")
+        note = {200: "通", 401: "鉴权墙", 405: "存在·仅写方法", 404: "源码有·线上无"}.get(code, f"HTTP {code}")
         rows.append({"path": p, "code": code, "ms": round(dt * 1000), "note": note})
     cnt = {k: sum(1 for r in rows if r["code"] == k) for k in (200, 401, 404, 405)}
     bad = [r for r in rows if r["code"] >= 500 or r["code"] == 599]
-    return {"total": len(paths), "probed": len(rows), "skipped_risky": skipped,
+    return {"total": len(entries), "probed": len(rows), "write_only_count": len(write_only),
+            "write_only": write_only, "skipped_risky": skipped,
             "by_code": cnt, "server_err": bad, "rows": rows}
 
 
@@ -163,12 +182,36 @@ def api_status() -> list[dict]:
     return rows
 
 
+def smoke(rounds: int = 20) -> dict:
+    """连测：API_SAMPLE 每条跑 rounds 轮，统计 5xx 次数与耗时分位（D28 可观测指标）。"""
+    key = appkey()
+    codes: dict[int, int] = {}
+    lat: list[int] = []
+    err5: list[dict] = []
+    for _ in range(rounds):
+        for p in API_SAMPLE:
+            code, body, dt = fetch(p, key, timeout=15, tries=1)
+            codes[code] = codes.get(code, 0) + 1
+            lat.append(round(dt * 1000))
+            if code >= 500:
+                err5.append({"path": p, "code": code, "ms": round(dt * 1000)})
+    lat.sort()
+    total = len(lat)
+    return {"rounds": rounds, "requests": total, "by_code": codes,
+            "five_xx": len(err5), "five_xx_detail": err5[:12],
+            "p50_ms": lat[total // 2] if total else 0,
+            "p95_ms": lat[min(total - 1, int(total * 0.95))] if total else 0,
+            "max_ms": lat[-1] if total else 0}
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
     t0 = time.time()
     out: dict = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "base": BASE}
     if mode in ("all", "static"):
         out["static"] = static_contract()
+    if mode == "smoke":
+        out["smoke"] = smoke(int(sys.argv[2]) if len(sys.argv) > 2 else 20)
     if mode == "routes":
         r = routes_probe()
         out["routes"] = {k: v for k, v in r.items() if k != "rows"}
