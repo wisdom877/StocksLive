@@ -557,6 +557,7 @@ function sbCarPlaySet(state, message) {
   if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
   page.dataset.cp = state;
   page.classList.toggle("sb-cp-live", state === "video");
+  try { sbHrSync(); } catch (e) {}
   try { sbSoloSync(); } catch (e) {}
   try { sbDimArm(); sbStillArm(); } catch (e) {}
   sbPaintPin();
@@ -1538,6 +1539,20 @@ function sbHrScan(on) {
 }
 window.sbHrScan = sbHrScan;
 
+/* 心率扫描按页开关：只有真的会显示心率的页才让蓝牙中心去扫/重试。
+   页面 0 日历、1 今日、3 体能、6 车机视频态有心率；2 数字钟、4 正在播放、5 钟+日程没有。
+   壳里的 stop 只停扫描，已连上的设备继续收 notify，不会把心率掐断；切回心率页再 start。 */
+function sbHrNeed() {
+  const s = sbState();
+  if (!s.on || document.hidden) return false;
+  if (s.page === 0 || s.page === 1 || s.page === 3) return true;
+  if (s.page === 6 && typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn()) return true;
+  return false;
+}
+function sbHrSync() {
+  try { sbHrScan(sbHrNeed()); } catch (e) {}
+}
+
 /* 进入待机先盖一层极简启动页：等横屏转完、尺寸稳定后再揭开，避免转屏那几秒的错位 */
 var SB_BOOT_MIN = 1400, SB_BOOT_MAX = 3000, SB_BOOT_STABLE = 300;
 var sbBoot = { gen: 0, finished: true, minOk: false, minTimer: 0, maxTimer: 0, stableTimer: 0, hintTimer: 0 };
@@ -2012,7 +2027,7 @@ function sbOpen() {
   if (typeof stopPoll === "function") { try { stopPoll(); } catch (e) {} }
   sbStartTimers();
   sbLoadPack();       // 首屏一次拿全，不再五个接口排队
-  sbHrScan(true);     // 待机有体能/心率页，扫描只在这一段开着
+  sbHrSync();         // 按当前页决定是否开扫（进入时默认日历页，会开）
   try {
     if (typeof wkLoadCalData === "function") {
       const p = wkLoadCalData();
@@ -2799,6 +2814,7 @@ function sbPageSet(idx) {
   // 落页是唯一真相：手指拖动（sbDragEnd）和点圆点（sbGo）都经过这里，
   // 车机原生层要跟着收/放，返回键也要跟着换形态，绝不能只挂在 sbGo 上。
   sbCarPlayPage(idx);
+  try { sbHrSync(); } catch (e) {}
   sbPaintPin();
   try { sbSoloSync(); } catch (e) {}
   // 车机页是唯一「不降亮、不进静帧」的页（画面归原生）。进出这一页要把闲置定时补挂回来，
