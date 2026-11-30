@@ -88,7 +88,9 @@ App/CarPlay/
 
 依赖与风险：保活开关本体在 `App/WebViewController.swift`（非本目录），本席只改 `CarPlayCoordinator` 里的调用条件，该文件里「iPad 接收端不沿用」的注释待主流程/07 席同步；iPad 后台会长期挂一条几乎无声的循环，耗电略增；后台 `CNCopyCurrentNetworkInfo` 可能取不到 SSID，重建时靠 `lastSSID` 兜底，需出包真机验。
 
-音频 `OSStatus -50`（每包一报、两端都能复现）本轮**没有改**：它牵涉 `AVAudioSession` 与壳的保活静音循环（`App/WebViewController.swift`，非本目录文件），需真机或台架验证后再动。
+音频 `OSStatus -50`：2026-11-29 16:44 已做参数校正（`mVariableFramesInPacket: 0`、`primeMethod = .normal`、ASC 按采样率/声道动态生成），但**日志无法证明它进了哪一版包**——旧包的拒绝行是「…（OSStatus错误-50。）」单层括号，新代码会带 `domain code` 与 `包=…B`。为此 2026-11-30 09:12 加了一行可判定的自检：AAC 流建立时打印 `AAC 解码器 v2：ASC 动态生成 / 变长包 / prime=normal`。
+
+判读口径（班次用）：日志有「AAC 解码器 v2」→ 该端装的是新解码器；没有这行而出现「音频数据包被拒绝」→ 仍是旧包，先换包再谈解码根因，不要误判成"修复无效"。
 
 > 现状（2026-11-28 20:30 二轮提速）：Swift 侧改动在本地工作副本、**未提交、未进 0.0.5 包**；前端改动已于 19:21:22 随 0.0.5 补号的 `deploy2 all` 全量 static 上线（线上 md5 `23fd5447f59fc17477f19551f1f89734`（本轮新版 `0db89ac187336d5849493c334fdde052` 待上线），旧版 `a340658eb454c551f39f6176763c3518`），项目经理 19:48 已认定「前端跟随线上、不随包走」，故不做回滚。出包后先看两件事：日志里有没有「等待对端补帧」这行，以及是否出现 `reason=periodic` 的上报。
 

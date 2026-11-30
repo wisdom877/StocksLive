@@ -206,7 +206,7 @@ final class CarPlayAudio {
             rejected += 1
             if rejected <= 3 {
                 let ns = error as NSError
-                onLog?(CWL("音频数据包被拒绝：{1}（{2} {3}）", [String(describing: error.localizedDescription), String(describing: ns.domain), String(describing: ns.code)]))
+                onLog?(CWL("音频数据包被拒绝：{1}（{2} {3}）包={4}B {5}Hz/{6}声道 AAC={7}", [String(describing: error.localizedDescription), String(describing: ns.domain), String(describing: ns.code), String(describing: payload.count), String(describing: format.sampleRate), String(describing: format.channels), String(describing: format.isAAC)]))
             }
         }
     }
