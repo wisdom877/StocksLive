@@ -98,6 +98,7 @@ function stopKlineTimer() {
 /* 开盘时自动刷新 K 线：分时 30 秒，日/周 60 秒，月 5 分钟（拖到历史/看十字光标/页面隐藏时暂停） */
 function startKlineTimer(code, period) {
   stopKlineTimer();
+  state.klineArgs = { code, period };   // 记下当前标的/周期，行情页从后台回来时照它接回
   const iv = period === "min" ? 30000 : period === "month" ? 300000 : 60000;
   state.klineTimer = setInterval(async () => {
     const cv = $("#kchart");
@@ -1775,3 +1776,21 @@ function openWorkTaskEditor(t) {
 }
 
 /* 类型管理：把「＋ 类型」从"只能加"变成"能改能删"的入口 */
+
+/* 行情页在后台：看盘自刷新也停（不留 30/60 秒空转的定时器），回前台按原标的/周期接回 */
+document.addEventListener("visibilitychange", () => {
+  if (typeof state === "undefined") return;
+  const sb = typeof sbIsOn === "function" && sbIsOn();
+  if (document.hidden) {
+    if (state.view !== "hold" || sb || !state.klineArgs) return;
+    state.klinePaused = state.klineArgs;
+    stopKlineTimer();
+    return;
+  }
+  if (!state.klinePaused) return;
+  const a = state.klinePaused;
+  state.klinePaused = null;
+  const cv = $("#kchart"), tab = $("#stock-tab-chart");
+  if (state.view !== "hold" || sb || !cv || !cv._d || !tab || tab.classList.contains("hidden")) return;
+  startKlineTimer(a.code, a.period);
+});

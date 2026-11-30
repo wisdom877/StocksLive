@@ -1611,3 +1611,22 @@ function openStock(code) {
 /* ---------- 公司介绍（东财 F10：简介 / 主营业务 / 行业背景 / 核心竞争力） ---------- */
 let profileSeq = 0;
 const profileMemo = new Map();
+
+/* 行情页在后台：详情报价整条停（SSE 关掉、3 秒兜底轮询清掉），回前台按原标的一键接回。
+   只认 state.view === "hold"——从工作页/新闻页开的弹层不在这个范围，别的页照旧。 */
+let sheetQuotePaused = "";
+document.addEventListener("visibilitychange", () => {
+  if (typeof state === "undefined") return;
+  const sb = typeof sbIsOn === "function" && sbIsOn();
+  if (document.hidden) {
+    if (state.view !== "hold" || sb) return;
+    if (sheetQuoteCode) { sheetQuotePaused = sheetQuoteCode; stopSheetQuote(); }
+    return;
+  }
+  if (!sheetQuotePaused) return;
+  const code = sheetQuotePaused;
+  sheetQuotePaused = "";
+  const sh = $("#sheet");
+  if (state.view !== "hold" || sb || !sh || sh.classList.contains("hidden")) return;
+  startSheetQuote(code);
+});

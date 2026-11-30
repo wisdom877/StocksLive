@@ -104,6 +104,21 @@ try {
   mq.addEventListener ? mq.addEventListener("change", themeRefreshAuto) : mq.addListener(themeRefreshAuto);
 } catch (e) { /* 没有 matchMedia 就只用手选 */ }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) themeRefreshAuto(); });
+/* 行情页在后台：整页功能全停（轮询 / 心跳 / 详情报价 / 看盘定时器都断），回前台一次性接回。
+   只认 state.view === "hold"：工作页的倒计时、待机页的秒针、新闻页的未读数在后台必须继续走，别的页一概不动。 */
+function holdBgFrozen() {
+  if (!document.hidden || state.view !== "hold") return false;
+  return !(typeof sbIsOn === "function" && sbIsOn());
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || state.view !== "hold") return;
+  const frozen = !!state.holdBgStop;
+  state.holdBgStop = false;
+  // 冻结过就在前台补一次真数据（后台这段可能跨了 15 秒的盘中一拍，不能等下一拍干等）
+  if (frozen) { try { refreshVisible(true); } catch (e) { /* 补拉失败交给下一拍 */ } }
+  schedulePoll();
+  if (typeof window.__wkTickRun === "function") window.__wkTickRun();
+});
 /* 原来这里有个 2 秒 setInterval 空转查主题：matchMedia 的 change 回调 + 回前台已经够了，
    去掉它等于少一个 1Hz/2Hz 的唤醒源（手机上一直醒着就是热。 */
 applyTheme(themeMode());
@@ -1089,6 +1104,8 @@ function pollDelay() {
 
 function schedulePoll(wait) {
   stopPoll();
+  // 行情页在后台：不排任何一拍（连 60 秒的复查也不留），回前台由 visibilitychange 接回
+  if (holdBgFrozen()) { state.holdBgStop = true; return; }
   if (!["feed", "hold", "watch"].includes(state.view)) return;
   state.pollTimer = setTimeout(runPoll, wait == null ? pollDelay() : wait);
 }
@@ -1105,7 +1122,9 @@ async function refreshVisible(silent) {
 async function runPoll() {
   if (!["feed", "hold", "watch"].includes(state.view)) return;
   if (window.__sbSolo) return schedulePoll(3600000);   // 车机专用档：一个字节都不拉
-  // 页面在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着
+  // 行情页切到后台：一切功能停掉（不排下一拍、不留 60 秒复查），回前台 visibilitychange 立刻接回
+  if (holdBgFrozen()) { state.holdBgStop = true; stopPoll(); return; }
+  // 其它页在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着
   if (document.hidden) return schedulePoll(60000);
   // 待机整屏盖着时 #app 只是 visibility:hidden，DOM 还在：别再按盘中节奏拉数据、重建隐藏列表
   if (typeof sbIsOn === "function" && sbIsOn()) return schedulePoll(60000);
