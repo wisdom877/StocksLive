@@ -3374,11 +3374,13 @@ function openWorkAi(prefill, opts) {
     </div>
   </div>`);
   $("#sheet").classList.add("ai-float-sheet");
-  // 键盘避让（2026-11-28）：AI 浮条贴在键盘正上方，如果这时 body 还锁着 position:fixed，
-  // 文档整段滚不了，WebKit 想把输入行顶到键盘上面却无滚动可用，就一遍遍把键盘收掉——
-  // 真机表现就是「打着打着键盘自己消失、放着不动也消失」。这里放开页面锁让它自己滚；
-  // 浮层仍是全屏遮罩，手指划不到背后列表。
-  if (typeof lockPageScroll === "function") lockPageScroll(false, "sheet");
+  // 键盘避让（2026-11-28 → 2026-12-01 改写）：AI 浮条贴在键盘正上方，如果这时 body 还锁着
+  // position:fixed，文档整段滚不了，WebKit 想把输入行顶到键盘上面却无滚动可用，就一遍遍把键盘收掉——
+  // 真机表现就是「打着打着键盘自己消失、放着不动也消失」。
+  // 12-01 总裁令「键盘弹起时背后内容必须固定不动」：现在浮条自己按视觉视口抬到键盘上沿
+  // （app-tag 里的 --wk-kb），不再需要放开页面让它滚；这里解开锁反而给了 WebKit 在焦点落下来之前
+  // 把整页上滚几百像素的机会（截图里背景整块上移就是这么来的）。所以改为保持 lockPageScroll(true,"sheet")
+  // 不放，页面在开层那一刻就钉死，关层由 closeSheet 统一解锁。
   const inp = $("#ai-in"), foldBtn = $("#ai-fold");
   const grow = () => {
     inp.style.height = "auto";
