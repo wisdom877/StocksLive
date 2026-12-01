@@ -62,9 +62,6 @@ final class CarPlayMediaSession {
                     replies.append(["type": type, "dataPort": output.dataPort, "controlPort": output.controlPort,
                                     "streamConnectionID": connectionID])
                     onLog?(CWL("音频流 {1} 已就绪：{2} {3} Hz / {4} 声道", [String(describing: type), String(describing: format.name), String(describing: format.sampleRate), String(describing: format.channels)]))
-                    // 班次要靠日志判断 iPad 上跑的到底是不是含 AAC 修复的那版包：
-                    // 旧包这里没有这一行，出现「AAC 解码器 v2」才算修复到位。
-                    if format.isAAC { onLog?(CWL("AAC 解码器 v2：ASC 动态生成 / 变长包 / prime=normal")) }
                     continue
                 }
                 guard type.intValue == 110, let connectionID = stream["streamConnectionID"] as? NSNumber else {
@@ -194,14 +191,7 @@ final class CarPlayMediaSession {
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
-        } catch {
-            onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
-            event.stop()
-            // 必须同时摘掉引用：否则 hasEventChannel 仍为真，随后每一帧触控都会再抛一次
-            // “已停止”的错并刷一行日志，直到下一次读回调才清干净。
-            self.event = nil; self.eventCipher = nil
-            return false
-        }
+        } catch { onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)])); event.stop(); return false }
     }
     func stop() {
         audio.values.forEach { $0.stop() }; audio.removeAll()

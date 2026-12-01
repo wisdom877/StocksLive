@@ -53,12 +53,6 @@ final class CarPlayLog {
     /// 上报一次。reason 说明这次为什么传：stop / failed / lost / recover / manual。
     /// 只读 cookie 里的 sk，缺 cookie 时直接放弃，不重试（下一次重建还会再传）。
     func upload(webView: WKWebView?, reason: String) {
-        // webView.url / WKWebView 的 cookieStore 都是主线程限定：stop() 可能从
-        // 接收端、发现回调的后台队列进来，这里先回主线程再读。
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.upload(webView: webView, reason: reason) }
-            return
-        }
         guard let webView else { return }
         let now = Date()
         guard now.timeIntervalSince(lastUploadAt) >= minUploadGap else { return }
