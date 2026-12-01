@@ -196,6 +196,8 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
       document.body.appendChild(dbg);
     }
     dbg.textContent = `ih${Math.round(window.innerHeight||0)} vv${Math.round(vv.height)} top${pan} kb${h} nat${nat} sw${Math.round(window.innerWidth||0)}`;
+    // 只在 AI 浮层开着时露头，平时页面干干净净
+    dbg.style.display = sheetOpen() ? "block" : "none";
   }
   /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
      body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），
