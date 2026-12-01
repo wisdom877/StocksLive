@@ -76,18 +76,6 @@ struct ReceiverConfiguration {
         }
     }
 
-    /// 本机同机模式：配件与接收端都在同一个进程里，地址回环也能自连，
-    /// 所以这里不校验「address 必须出现在本机网卡列表」，其余与 validate() 一致。
-    func validateSameDevice() throws {
-        try validateMedia()
-        guard !ssid.isEmpty, ssid.utf8.count <= 32 else {
-            throw ConfigurationError(ssid.isEmpty ? "请填写 Wi-Fi 名称。" : "Wi-Fi 名称不能超过 32 个 UTF-8 字节。")
-        }
-        guard password.isEmpty || (8...63).contains(password.utf8.count) else {
-            throw ConfigurationError("请输入 8–63 字节的 Wi-Fi 密码，开放网络则留空。")
-        }
-    }
-
     /// iPad 只做接收端：只校验本机监听地址和画面参数，不要求 Wi-Fi 密码。
     func validateReceiver() throws {
         try validateMedia()

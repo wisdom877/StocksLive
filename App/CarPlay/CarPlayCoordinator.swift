@@ -122,6 +122,9 @@ final class CarPlayCoordinator: NSObject {
     private var remoteStartedAt: CFTimeInterval = 0
     /// 最近一次 iPad 在 7001 上应答的时刻：心跳通道坏但 iPad 还在时，别急着拆会话。
     private var lastPeerAnswerAt: CFTimeInterval = 0
+    /// 最近一次「iPad 在应答 → 立刻补发请求」的时刻。发现应答每 2 秒来一发，
+    /// 不节流就等于每 2 秒把接收端拆一次重建，握手永远走不完（23:44 真机日志实锤）。
+    private var lastPeerResendAt: CFTimeInterval = 0
     var onIdleAudio: (() -> Void)?
 
     private static let ssidKey = "carplaySSID"
@@ -680,8 +683,9 @@ final class CarPlayCoordinator: NSObject {
              message: "已向 \(remoteTargetName)（\(target.host):\(target.port)）请求 CarPlay，等待 iPad 连接…",
              extra: ["target": target.host, "port": Int(target.port)])
         probe.start(configuration: config, identity: identity, expectsLocalControl: false)
-        // 3 秒：握手链实测 0.3～1.5 秒，再短就会把正在进行的握手自己打断。
-        scheduleRemoteWaitRecovery(after: 3.0)
+        // 8 秒：握手链实测 0.3～1.5 秒，但 b2 包里的接收端重启 + 回绕重试要 3～6 秒；
+        // 3 秒判死会把正在建立的会话反复拆掉（23:44/23:45 日志里每 3.5 秒一轮）。
+        scheduleRemoteWaitRecovery(after: 8.0)
 
         // 探针已经发出后再挂 UDP 7001；即便监听失败，也只影响“iPhone 显示已连接”，
         // 不影响 iPad 的真实视频链路。
@@ -723,8 +727,13 @@ final class CarPlayCoordinator: NSObject {
         // iPad 在 7001 应答 = 它正开着待机、接收端在等。这时别再盲等退避：
         // 只要这一段还没连上，就直接补一次请求（0.3 秒）。握着握手的那段不打断。
         guard lastRemoteStatus.isEmpty || lastRemoteStatus == "waiting" || lastRemoteStatus == "lost" else { return }
-        guard CACurrentMediaTime() - remoteStartedAt > 2 else { return }
-        log("iPad 在应答（待机开着），直接重发 CarPlay 请求")
+        // 头 6 秒是握手的黄金窗口，发现应答再多也不许打断；之后最快 12 秒补一次。
+        // 以前这里是「2 秒 + 0.3 秒」，发现应答 2 秒一回 → 会话被自己每 2 秒拆一次，
+        // iPad 接收端刚 listening 就被重建，iPhone 永远等不到确认（闩路循环）。
+        let now = CACurrentMediaTime()
+        guard now - remoteStartedAt > 6, now - lastPeerResendAt > 12 else { return }
+        lastPeerResendAt = now
+        log("iPad 在应答（待机开着），补一次 CarPlay 请求（节流后）")
         scheduleRemoteWaitRecovery(after: 0.3)
     }
 
@@ -911,13 +920,13 @@ final class CarPlayCoordinator: NSObject {
     private func begin(ssid: String, password: String) {
         role = .local
         guard let host else { return }
-        // 本机同机模式：配件（SameDeviceProbe）与接收端（CarPlayReceiver）都在本进程内，
-        // 没有 Wi‑Fi 局域网地址时走回环即可，不该把「手机此刻没连 Wi‑Fi」当硬失败——
-        // 12-01 18:38–18:58 现场连续十几次长按全部卡死在这一条。
-        let lanAddress = ReceiverConfiguration.wifiIPv4Address()
-        let address = lanAddress ?? "127.0.0.1"
-        if lanAddress == nil {
-            self.log("本机模式取不到局域网地址，回落到 127.0.0.1（两端同进程）")
+        // 12-01 19:21 真机实测：0.0.7-b2 的回环回落被系统否掉——iAP2 认证与「CarPlay 可用」
+        // 都过了，系统始终不往 127.0.0.1:7000 建 TCP，2 秒判「本机 TCP 未建立」重启，3 次后
+        // 监听器报 DefunctConnection。回环这条路不通，本机模式仍然必须有真实局域网地址。
+        guard let address = ReceiverConfiguration.wifiIPv4Address() else {
+            self.log("本机模式没有局域网地址，无法起会话（回环回落实测被系统拒绝）")
+            push(state: "failed", message: "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。")
+            return
         }
         guard let identity = try? AccessoryIdentityStore.loadFromBundle() else {
             push(state: "failed", message: "配件身份缺失：请确认 App/CarPlay/Identity 已随包打入")
@@ -925,7 +934,7 @@ final class CarPlayCoordinator: NSObject {
         }
         let config = makeConfiguration(address: address, ssid: ssid, password: password,
                                        port: 7000, name: "黄杨工作台")
-        do { try lanAddress == nil ? config.validateSameDevice() : config.validate() } catch {
+        do { try config.validate() } catch {
             push(state: "failed", message: error.localizedDescription)
             return
         }

@@ -63,6 +63,11 @@ final class SameDeviceProbe {
     }
     private func requestSession(_ configuration: ReceiverConfiguration) throws {
         let wifi = try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+        // 定位「iOS 不拨号」：把 0x4301 实际下发的地址/端口/设备号/SSID 原文打出来。
+        // 密码只记长度，不落明文（安全红线）。
+        onLog?(String(format: CWL("0x4301 下发：address={1} port={2} deviceID={3} ssid={4} passwordLen={5} channel={6}"),
+                      [configuration.address, String(configuration.port), configuration.deviceID,
+                       configuration.ssid, String(configuration.password.count), String(configuration.wifiChannel)]))
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))
     }
@@ -134,6 +139,9 @@ final class SameDeviceProbe {
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))
                 }
+                // 0x4300 是全链唯一能证明「iOS 允许走哪种传输」的回执，整段留档备查。
+                onLog?(CWL("0x4300 传输组 {1}：{2}", [String(describing: group.id),
+                    group.value.prefix(32).map { String(format: "%02X", $0) }.joined()]))
             }
             if controlConnected || (!expectsLocalControl && requested) { return }
             try requestSession(configuration)

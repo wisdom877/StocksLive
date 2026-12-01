@@ -106,6 +106,9 @@ final class CarPlayReceiver {
                     "flags": "0x4", "model": "StocksLive1,1", "srcvers": "509.11", "protovers": "1.1",
                     "pi": airPlayIdentity.identifier,
                     "pk": airPlayIdentity.signingKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()]
+                // 定位「iOS 不拨号」：TXT 是唯一告诉 iOS「我是 CarPlay 配件」的凭据，
+                // 缺键/值不对它就不连。全文留档，密钥类字段除外。
+                self.log("AirPlay TXT：\(txt.keys.sorted().map { "\($0)=\(txt[$0]!.prefix(24))" }.joined(separator: " "))")
                 candidate.service = NWListener.Service(name: configuration.name, type: "_airplay._tcp", txtRecord: NWTXTRecord(txt))
                 candidate.serviceRegistrationUpdateHandler = { [weak self] change in self?.log("Bonjour 注册状态：\(change)") }
             }
@@ -136,6 +139,7 @@ final class CarPlayReceiver {
                 }
             }
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
+                self?.log("监听器收到入站连接：\(String(describing: connection.endpoint))")
                 // 一个 iPad 车机只服务一台 iPhone。旧控制连接在 Wi-Fi 抖动后半死、长时间不触发
                 // failed，若只是“满 2 条就拒绝新连接”，重连的 iPhone 就会被一条僵尸连接一直挡在门外。
                 // 所以满额时先踢掉最“不活”的那条（无事件通道最优先，其次最旧），再接纳新连接。
