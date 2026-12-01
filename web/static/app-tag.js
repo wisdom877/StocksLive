@@ -192,11 +192,10 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     let dbg = document.getElementById("kb-dbg");
     if (!dbg) {
       dbg = document.createElement("div"); dbg.id = "kb-dbg";
-      dbg.style.cssText = "position:fixed;left:6px;top:0;z-index:9999;font:10px/1.2 -apple-system,monospace;color:#8a8a8e;pointer-events:none;white-space:pre";
+      dbg.style.cssText = "position:fixed;left:4px;top:2px;z-index:9999;font:11px/1.25 -apple-system,monospace;color:#fff;background:rgba(0,0,0,.55);padding:2px 4px;border-radius:4px;pointer-events:none;white-space:pre";
       document.body.appendChild(dbg);
     }
-    dbg.textContent = `ih${Math.round(window.innerHeight||0)} vv${Math.round(vv.height)} top${pan} kb${h} nat${nat} sy${Math.round(window.scrollY||0)}`;
-    dbg.style.display = kbOpen ? "block" : "none";
+    dbg.textContent = `ih${Math.round(window.innerHeight||0)} vv${Math.round(vv.height)} top${pan} kb${h} nat${nat} sw${Math.round(window.innerWidth||0)}`;
   }
   /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
      body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），

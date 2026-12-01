@@ -3403,19 +3403,19 @@ body::before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;
 /* ===== AI 悬浮输入条：贴在 tabbar 上方的一块玻璃，只有输入框 ===== */
 .sheet.ai-float-sheet .sheet-mask{background:transparent}
 .sheet.ai-float-sheet .sheet-body{padding:6px 8px;width:calc(100% - 24px);max-width:420px;
-  margin:0 auto calc(env(safe-area-inset-bottom) + 78px + var(--wk-kb, 0px));border-radius:24px;max-height:56vh;
+  margin:0 auto min(calc(env(safe-area-inset-bottom) + 78px + var(--wk-kb, 0px)), 46vh);border-radius:24px;max-height:56vh;
   transition:max-height .18s ease;
   background:var(--glass-bg);border:.5px solid var(--glass-line);
 
   box-shadow:var(--glass-shine),var(--glass-shadow)}
 /* 工作页标签栏为贴底小字上抬了 13px：AI 条跟着抬，保持和标签栏之间留 14px 空隙 */
 body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
-  margin-bottom:calc(env(safe-area-inset-bottom) + 92px + var(--wk-kb, 0px))}
+  margin-bottom:min(calc(env(safe-area-inset-bottom) + 92px + var(--wk-kb, 0px)), 46vh)}
 /* 键盘弹起：浮条贴键盘上沿，别再让出 tabbar 那 78/92px（键盘盖着它，让位是白让）；
    对话区最大高度按可见高度收，气泡多了也不会把输入行顶到键盘外面看不见 */
 :root.kb-on .sheet.ai-float-sheet .sheet-body,
 :root.kb-on body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
-  margin-bottom:calc(var(--wk-kb, 0px) + 10px);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
+  margin-bottom:min(calc(var(--wk-kb, 0px) + 10px), 46vh);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
 /* 键盘期 iOS 会把视觉视口整段上滚（offsetTop>0），fixed 的东西连同整页一起被带走——
    真机表现就是「键盘一弹背景整块往上跳」。这里把整页按 offsetTop 反向平移回去，
    背景原地不动，只有 AI 浮条自己贴着键盘上沿走（浮条是 #app 的兄弟节点，不受这条影响）。 */
