@@ -188,16 +188,6 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
     root.style.setProperty("--wk-vvtop", pan + "px");
-    // 临时诊断条（只在这一轮定位用）：键盘态左上角一行灰字，把真机读到的四个数露出来
-    let dbg = document.getElementById("kb-dbg");
-    if (!dbg) {
-      dbg = document.createElement("div"); dbg.id = "kb-dbg";
-      dbg.style.cssText = "position:fixed;left:4px;top:2px;z-index:9999;font:11px/1.25 -apple-system,monospace;color:#fff;background:rgba(0,0,0,.55);padding:2px 4px;border-radius:4px;pointer-events:none;white-space:pre";
-      document.body.appendChild(dbg);
-    }
-    dbg.textContent = `ih${Math.round(window.innerHeight||0)} vv${Math.round(vv.height)} top${pan} kb${h} nat${nat} sw${Math.round(window.innerWidth||0)}`;
-    // 只在 AI 浮层开着时露头，平时页面干干净净
-    dbg.style.display = sheetOpen() ? "block" : "none";
   }
   /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
      body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），

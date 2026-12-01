@@ -3415,7 +3415,7 @@ body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-
    对话区最大高度按可见高度收，气泡多了也不会把输入行顶到键盘外面看不见 */
 :root.kb-on .sheet.ai-float-sheet .sheet-body,
 :root.kb-on body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
-  margin-bottom:min(calc(var(--wk-kb, 0px) + 10px), 46vh);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
+  margin-bottom:min(calc(var(--wk-kb, 0px) + 8px), 50vh);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
 /* 键盘期 iOS 会把视觉视口整段上滚（offsetTop>0），fixed 的东西连同整页一起被带走——
    真机表现就是「键盘一弹背景整块往上跳」。这里把整页按 offsetTop 反向平移回去，
    背景原地不动，只有 AI 浮条自己贴着键盘上沿走（浮条是 #app 的兄弟节点，不受这条影响）。 */
