@@ -566,6 +566,25 @@ function sbCarPlaySet(state, message) {
   }
   if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
   sbCpTrace("st-" + String(state || "unknown"));
+  // 提示词按 0.0.7-b1 封版（d41c7b9）原文：每个状态立刻把对应文案写到提示行，
+  // 不在 failed 之后被每秒重绘抹掉。文案一字不改，行为（停重试/10 秒兜底）另算。
+  const hNow = $("#sb-cp-hint");
+  if (hNow) {
+    let text = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
+      : sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay"
+      : sbCpPeerHint();
+    if (state === "starting") text = message || "正在启动 CarPlay…";
+    else if (state === "auth") text = message || "正在认证配件…";
+    else if (state === "ready") text = message || "已连接，正在协商画面…";
+    else if (state === "waiting") text = message || (sbCpHd() ? "等待 iPhone 连接…" : "已向 iPad 请求 CarPlay…");
+    else if (state === "listening") text = message || "等待 iPhone 连接…";
+    else if (state === "video") text = "CarPlay 已连接";
+    else if (state === "connected") text = message || "CarPlay 已连接 · iPad 正在显示";
+    else if (state === "credentials") text = "需要先连接 Wi-Fi";
+    else if (state === "failed") text = (message || "启动失败") + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
+    hNow.textContent = text;
+    hNow.onclick = null;
+  }
   if (["video", "listening", "connected", "auth", "ready"].indexOf(state) >= 0) {
     sbCpFailMsg = ""; window.__sbCpNoWifi = false;
   }
@@ -731,7 +750,7 @@ function sbBindHelloHold() {
       const st = (pg && pg.dataset.cp) || "idle";
       if (st === "video" || st === "connected" || st === "ready" || st === "listening") return;
       sbCpTrace("localNoNet");
-      sbCpFailMsg = "本机模式需要一个局域网地址：请先连 Wi-Fi";
+      sbCpFailMsg = "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。";
       window.__sbCpNoWifi = true;
       sbCpWantSet(false);
       try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
@@ -897,13 +916,13 @@ function sbCarPlayHintPaint() {
   // 上一次是失败：把原因留在原地，别刷回默认的「长按…」——那是「按了没反应」的主因。
   // 壳在 failed 之后几毫秒会补推一条 idle（它自己把会话收干净），所以 idle 下也要留。
   if (sbCpFailMsg) {
-    hint.textContent = window.__sbCpNoWifi ? sbCpFailMsg + " · 已停重试，连上 Wi-Fi 再长按" : sbCpFailMsg + " · 长按重试";
-    hint.onclick = window.__sbCpNoWifi ? () => sbSetOpen() : null;
+    hint.textContent = sbCpFailMsg + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
+    hint.onclick = null;
     return;
   }
   hint.onclick = null;
   hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
-                       : (sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay · 需先连 Wi-Fi" : sbCpPeerHint());
+                       : (sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay" : sbCpPeerHint());
 }
 
 /* 息屏/切后台再回来，iOS 偶尔把这一层的手势断掉：回到可见时重挂一次并按状态重绘提示。 */
