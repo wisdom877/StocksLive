@@ -123,6 +123,45 @@ function wkAlarmFlush() {
 
 // 弹层头部高度会随标题行数变（长名字折两行）：把实际高度写给分栏条，
 // 分栏才能紧贴头部下沿吸住，既不留大空当也不压到标题
+/* ---- 新版本胶囊（2026-12-01 总裁令）：只在「更多」弹层头部、标题与 ✕ 之间那一小条；
+        没有新版本不出现。点它直达更新内容，右上角红点表示有新版本的设计 ---- */
+const SH_VER_NOTES = [
+  ["2026-12-01", "工作页：下方日程只列日历卡那个月，翻月自动跟随"],
+  ["2026-12-01", "更多：头部新版本胶囊，一键看更新内容并立即更新"],
+];
+function sheetVerPaint() {
+  const btn = $("#sheet-ver");
+  if (!btn) return;
+  const show = !!state.shVerStale && btn.dataset.more === "1";
+  btn.classList.toggle("hidden", !show);
+  if (show) {
+    const v = state.shVerVer || "";
+    btn.innerHTML = `<i class="sv-dot" aria-hidden="true"></i><span>新版本</span>`;
+  }
+}
+async function sheetVerCheck() {
+  try {
+    const t = localVerTokens();
+    const d = await serverVerTokens();
+    const stale = !!(d && ((d.app && t.app && d.app !== t.app) || (d.style && t.style && d.style !== t.style)));
+    state.shVerStale = stale;
+    state.shVerVer = (d && d.app) || "";
+    const bm = $("#btn-more");
+    if (bm) bm.classList.toggle("has-dot", stale);
+  } catch (e) { /* 版本检查失败就当没有更新 */ }
+  sheetVerPaint();
+}
+function openUpdateSheet() {
+  openSheet("新版本", `<div class="sv-card">
+      <div class="sv-k">新版本已就绪</div>
+      <div class="sv-t">这次改了什么</div>
+      <ul class="sv-ul">${SH_VER_NOTES.map(([d, t]) => `<li><span class="sv-d">${esc(d.slice(5))}</span>${esc(t)}</li>`).join("")}</ul>
+      <button type="button" class="sv-go" id="sv-go">立即更新</button>
+      <div class="sv-note">只换前端文件，不动你的数据</div>
+    </div>`);
+  const go = $("#sv-go");
+  if (go) go.onclick = () => { toast("正在更新…"); reloadFresh(); };
+}
 function syncSheetHeadH(sh) {
   const body = sh && sh.querySelector(".sheet-body");
   const head = sh && sh.querySelector(".sheet-head");
@@ -147,6 +186,14 @@ function openSheet(title, html) {
     !!(dgLayer && !dgLayer.classList.contains("hidden")) ||
     !!(ovLayer && !ovLayer.classList.contains("hidden")));
   $("#sheet-title").textContent = title;
+  // 头部那颗新版本胶囊只服务「更多」：别的弹层一律藏起来
+  const vb = $("#sheet-ver");
+  if (vb) {
+    vb.dataset.more = /^更多/.test(title) ? "1" : "0";
+    vb.onclick = () => openUpdateSheet();
+    sheetVerPaint();
+  }
+  if (/^更多/.test(title)) sheetVerCheck();
   $("#sheet-content").innerHTML = html;
   // AI 对话那种「浮在页面上的小面板」会把 sheet-body 的滚动关掉；
   // 从它点开别的弹层（比如历史）时必须清掉，否则新列表滑不动（openWorkAi 自己会再加回来）
