@@ -2380,8 +2380,16 @@ function wkCalHtml() {
       </button>`);
   }
   const s = wkShiftData();
-  // 表头（‹ 年月 › 今天）已拆成独立组件放到「安排」页日程表上方：这里不再重复一套
-  return `    <div class="wk-cal-dow">${["一", "二", "三", "四", "五", "六", "日"].map((x) => `<span>${x}</span>`).join("")}</div>
+  // 「班表」页这张卡片自带一条极简表头（‹ 2026 年 12 月 › + 今天）：月历在本页，
+  // 月份就在卡片上就地翻，不再在页顶另起一条选择器（总裁 2026-12-01 09:11 令）
+  const head = `<div class="wk-cal-h">
+      <button type="button" class="wk-cal-nav" data-calprev aria-label="上个月">‹</button>
+      <b>${y} 年 ${m} 月</b>
+      <button type="button" class="wk-cal-nav" data-calnext aria-label="下个月">›</button>
+      <button type="button" class="wk-cal-today" data-caltoday>今天</button>
+    </div>`;
+  return `    ${head}
+    <div class="wk-cal-dow">${["一", "二", "三", "四", "五", "六", "日"].map((x) => `<span>${x}</span>`).join("")}</div>
     <div class="wk-cal-grid">${cells.join("")}</div>
     ${(function () {
       const today = wkToday();
@@ -2431,7 +2439,6 @@ function renderShift() {
   const card = $("#wk-shift-card");
   const cal = $("#wk-cal");
   if (!card || !cal) return;
-  if (typeof renderMonBar === "function") renderMonBar();   // 班表页顶部同款年月选择器
   card.innerHTML = shiftCardHtml();
   cal.innerHTML = wkCalHtml();
   // 月份选择器由 renderWork→renderMonBar 同时写「安排」「班表」两处，这里不再写月文字
