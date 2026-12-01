@@ -179,7 +179,8 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     const pan = Math.max(0, Math.round(vv.offsetTop || 0));
     // 键盘有没有弹起来看「布局视口 − 视觉视口」，跟 pan 无关；抬多少才要减掉 pan
     const open = Math.max(nat, shrink);
-    const h = Math.max(0, open - pan);
+    // 真机键盘最高不到 430：读数超过这个值一定是量错了（曾经把整条浮条顶到状态栏上），先夹住
+    const h = Math.min(420, Math.max(0, open - pan));
     if (h !== last || kbOpen !== open > 40) {
       last = h; kbOpen = open > 40;
       root.style.setProperty("--wk-kb", h + "px");
@@ -187,6 +188,15 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
     root.style.setProperty("--wk-vvtop", pan + "px");
+    // 临时诊断条（只在这一轮定位用）：键盘态左上角一行灰字，把真机读到的四个数露出来
+    let dbg = document.getElementById("kb-dbg");
+    if (!dbg) {
+      dbg = document.createElement("div"); dbg.id = "kb-dbg";
+      dbg.style.cssText = "position:fixed;left:6px;top:0;z-index:9999;font:10px/1.2 -apple-system,monospace;color:#8a8a8e;pointer-events:none;white-space:pre";
+      document.body.appendChild(dbg);
+    }
+    dbg.textContent = `ih${Math.round(window.innerHeight||0)} vv${Math.round(vv.height)} top${pan} kb${h} nat${nat} sy${Math.round(window.scrollY||0)}`;
+    dbg.style.display = kbOpen ? "block" : "none";
   }
   /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
      body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），
