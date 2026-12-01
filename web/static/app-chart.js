@@ -1478,6 +1478,16 @@ async function loadWork(force) {
   wkCheckExtra(true);   // 冷启动点到通知进来：数据一到就把这条弹出来并接着响
 }
 
+/* 日历翻月 / 点「今天」后，下方列表跟着换月：日历卡由 app-work 重渲染，
+   所以在 document 上委托一次——翻到别的月份就回到「整月」视图，点今天就看今天 */
+document.addEventListener("click", (e) => {
+  const el = e.target && e.target.closest && e.target.closest("[data-calprev],[data-calnext],[data-caltoday]");
+  if (!el) return;
+  if (el.hasAttribute("data-caltoday")) state.wkDay = wkToday();
+  else state.wkDay = "";
+  setTimeout(() => { try { renderWork(); } catch (err) {} }, 0);
+}, true);
+
 function renderWork() {
   const listBox = $("#wk-list");
   const chipBox = $("#wk-types");
@@ -1485,29 +1495,32 @@ function renderWork() {
   const { types, tasks } = state.work || { types: [], tasks: [] };
   const sel = state.wkType || "";
   // 默认只看今天：日程多的时候（尤其是重复日程）不再一屏拉到月底；
-  // 点日历任意一天就切到那天，「全部日期」才铺开
+  // 点日历任意一天就切到那天；不选日子时按日历卡当前显示的那个月筛，
+  // 不再把「全部日期」整簿铺开（日历是 12 月，下面就只列 12 月的）
   if (state.wkDay === undefined) state.wkDay = wkToday();
   const day = state.wkDay;
-  const dayTasks = day ? tasks.filter((t) => String(t.due_at || "").slice(0, 10) === day) : tasks;
+  const month = state.wkCal || wkToday().slice(0, 7);
+  const monTasks = tasks.filter((t) => String(t.due_at || "").slice(0, 7) === month);
+  const dayTasks = day ? tasks.filter((t) => String(t.due_at || "").slice(0, 10) === day) : monTasks;
   const shown = dayTasks.filter((t) => !sel || String(t.type_id) === String(sel))
     .slice().sort((a, b) => (a.due_at < b.due_at ? -1 : a.due_at > b.due_at ? 1 : 0));
   renderWkStat();
-  // 日历下面那条：现在是哪一天、几项，以及切回全部/今天的开关
+  // 日历下面那条：现在是哪一天/哪个月、几项，以及切回整月/今天的开关
   const bar = $("#wk-daybar");
   if (bar) {
     const n = shown.length;
     const label = day
       ? `${esc(day.slice(5).replace("-", "/"))} ${esc(bjWeekday(day))}${day === wkNow().slice(0, 10) ? " · 今天" : ""}`
-      : "全部日期";
-    bar.innerHTML = `<span class="wk-dbl">${label}${day ? ` · <b>${n} 项</b>` : ""}</span>
-      <button type="button" class="wk-dbt" data-daytoggle>${day ? "全部日期" : "只看今天"}</button>`;
+      : `${Number(month.slice(5))} 月`;
+    bar.innerHTML = `<span class="wk-dbl">${label} · <b>${n} 项</b></span>
+      <button type="button" class="wk-dbt" data-daytoggle>${day ? "整月" : "只看今天"}</button>`;
     const tg = bar.querySelector("[data-daytoggle]");
     if (tg) tg.onclick = () => { state.wkDay = day ? "" : wkToday(); renderWork(); };
   }
 
   // 计数跟当前显示范围走：选中某一天就是那天的条数（否则「今天 0 项」旁边挂个「全部 131」很别扭），
-  // 只有铺开「全部日期」时才用全量
-  const base = day ? dayTasks : tasks;
+  // 整月视图就是当月的条数
+  const base = day ? dayTasks : monTasks;
   const cntOf = (id) => base.filter((t) => String(t.type_id) === String(id)).length;
   chipBox.innerHTML = `<button type="button" class="chip${!sel ? " on" : ""}" data-wktype="">全部 ${base.length}</button>`
     + types.map((t) => `<button type="button" class="chip${String(sel) === String(t.id) ? " on" : ""}" data-wktype="${t.id}" data-wktlong="${t.id}">${esc(t.name)}<i class="wk-n">${cntOf(t.id)}</i></button>`).join("")
@@ -1554,7 +1567,7 @@ function renderWork() {
       <div class="${cls.trim()}">${rows}</div>
     </div>`;
   }).join("") : `<div class="wk-empty">${!types.length ? "先建一个工作类型（比如「开发」「运营」），再往里加日程"
-    : day ? `${day.slice(5).replace("-", "/")} 这天没有日程，点「全部日期」看别的日子` : "还没有日程，点下面的「新建日程」"}</div>`;
+    : day ? `${day.slice(5).replace("-", "/")} 这天没有日程，点「整月」看当月别的日子` : `${Number(month.slice(5))} 月还没有日程，点下面的「新建日程」或翻月看别的月份`}</div>`;
 
   // 超过 5 项的那一段：把窗口高度卡在「正好 5 行」上，不要在行中间切断；
   // 行高会随标题是否折行变化，所以渲染完按真实行数一次量准
