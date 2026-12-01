@@ -1504,14 +1504,16 @@ document.addEventListener("click", (e) => {
 /* 月份选择器（2026-12-01 总裁令）：从月历表头拆出来的独立组件，
    「安排」日程表上方与「班表」月历上方各一枚，同一实例口径。
    结构＝一枚胶囊里并排「年 / 月」两格（中间 0.5px 发丝线分隔），最右「今天」独立胶囊 */
-function wkMonBarHtml(month) {
+function wkMonBarHtml(month, day) {
   const [y, m] = month.split("-").map(Number);
   const nowY = Number(wkToday().slice(0, 4));
   const ys = [];
   for (let i = Math.min(y, nowY) - 2; i <= Math.max(y, nowY) + 2; i++) ys.push(i);
-  // 文字画在自己的 span 上，原生 select 只当「看不见的点击层」：
-  // iOS 会选中 select 里的文字并冒出两个蓝色选区把手（就是那两条竖纹），
-  // 控件里没有可渲染的文字，把手自然就不会出现；点它照样拉系统选择器
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const d = Number(day || 0);
+  // 精确到日：年 / 月 / 日 三格一枚胶囊（日格首位是「整月」，不选日＝按整月看）。
+  // 文字画在自己的 span 上，原生 select 只是一层全透明点击层——点开时 iOS 不会
+  // 把控件里的字选中，也就不会再冒出两枚蓝色选区把手
   return `<div class="wk-mongrp">
       <label class="wk-monsel wk-ysel"><span class="wk-monv">${y} 年</span><select data-mon-y aria-label="年份">${
         ys.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>${v} 年</option>`).join("")
@@ -1520,6 +1522,10 @@ function wkMonBarHtml(month) {
       <label class="wk-monsel wk-msel"><span class="wk-monv">${m} 月</span><select data-mon-m aria-label="月份">${
         Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${i + 1 === m ? " selected" : ""}>${i + 1} 月</option>`).join("")
       }</select></label>
+      <span class="wk-mondiv" aria-hidden="true"></span>
+      <label class="wk-monsel wk-dsel"><span class="wk-monv">${d ? d + " 日" : "整月"}</span><select data-mon-d aria-label="日期"><option value="">整月</option>${
+        Array.from({ length: days }, (_, i) => `<option value="${i + 1}"${i + 1 === d ? " selected" : ""}>${i + 1} 日</option>`).join("")
+      }</select></label>
     </div>
     <button type="button" class="wk-mtoday" data-montoday>今天</button>`;
 }
@@ -1527,23 +1533,38 @@ function renderMonBar() {
   const boxes = ["#wk-monbar", "#wk-monbar-shift"].map((s2) => $(s2)).filter(Boolean);
   if (!boxes.length) return;
   const month = state.wkCal || wkToday().slice(0, 7);
+  const day = state.wkDay && state.wkDay.slice(0, 7) === month ? state.wkDay.slice(8, 10) : "";
   boxes.forEach((box) => {
-    box.innerHTML = wkMonBarHtml(month);
+    box.innerHTML = wkMonBarHtml(month, day);
     const isShift = box.id === "wk-monbar-shift";
     const onPick = () => {
       const y = Number(box.querySelector("[data-mon-y]").value);
       const m = Number(box.querySelector("[data-mon-m]").value);
-      state.wkCal = `${y}-${wkPad(m)}`;
-      if (state.wkDay && state.wkDay.slice(0, 7) !== state.wkCal) state.wkDay = "";
+      const dRaw = box.querySelector("[data-mon-d]").value;
+      const d = dRaw ? Number(dRaw) : 0;
+      const nCal = `${y}-${wkPad(m)}`;
+      const maxD = new Date(Date.UTC(y, m, 0)).getUTCDate();
+      const dd = d ? Math.min(d, maxD) : 0;   // 31 号 → 2 月自动落到 28/29
+      if (nCal !== state.wkCal) {
+        // 换年/月：日子归零到「整月」，和新月份对齐
+        state.wkCal = nCal;
+        state.wkDay = dd ? `${nCal}-${wkPad(dd)}` : "";
+      } else if (dd) {
+        state.wkDay = `${nCal}-${wkPad(dd)}`;
+      } else {
+        state.wkDay = "";
+      }
       renderWork();
       renderShift();
     };
-    const sy = box.querySelector("[data-mon-y]"), sm = box.querySelector("[data-mon-m]");
+    const sy = box.querySelector("[data-mon-y]"), sm = box.querySelector("[data-mon-m]"),
+      sd = box.querySelector("[data-mon-d]");
     if (sy) sy.onchange = onPick;
     if (sm) sm.onchange = onPick;
+    if (sd) sd.onchange = onPick;
     // 拉开选择器时 iOS 会把控件里的文字整段选中，冒出两个蓝色选区把手（两条竖纹）：
     // 这里在按下/聚焦的瞬间把选区清掉，配合 CSS 的 user-select:none 双保险
-    [sy, sm].forEach((el) => {
+    [sy, sm, sd].forEach((el) => {
       if (!el) return;
       const clear = () => { try { const g = window.getSelection && window.getSelection(); if (g) g.removeAllRanges(); } catch (e) {} };
       el.addEventListener("pointerdown", clear, { passive: true });

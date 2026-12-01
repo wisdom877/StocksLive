@@ -4998,9 +4998,9 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
 .wk-monbar-shift{margin:2px 4px 10px}
 .wk-mongrp{display:flex;align-items:center;height:32px;border-radius:10px;
   background:rgba(127,127,127,.10);overflow:hidden}
-.wk-monsel{position:relative;display:flex;align-items:center;height:32px;padding:0 24px 0 12px}
-.wk-ysel{width:92px}
-.wk-msel{width:76px}
+.wk-monsel{position:relative;display:flex;align-items:center;height:32px;padding:0 20px 0 10px}
+.wk-ysel{width:88px}
+.wk-msel{width:70px}
 /* 可见文字是我们自己画的 span；下面这层原生 select 全透明，只负责接点击/拉系统选择器。
    select 里不放可见文字 → 点开时 iOS 不会再选中文字、也就不会出现两枚蓝色选区把手 */
 .wk-monv{font-size:13.5px;font-weight:600;letter-spacing:.01em;color:var(--text);
@@ -5009,6 +5009,7 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
   -webkit-appearance:none;appearance:none;margin:0;padding:0;font-size:16px;line-height:32px;cursor:pointer;color:transparent}
 .wk-monsel::after{content:"";position:absolute;right:11px;width:6px;height:6px;border-right:1.4px solid var(--muted);
   border-bottom:1.4px solid var(--muted);transform:translateY(-2px) rotate(45deg);pointer-events:none;opacity:.6;z-index:2}
+.wk-dsel{width:72px}
 .wk-mondiv{width:.5px;height:16px;background:rgba(127,127,127,.28);flex:0 0 auto}
 .wk-mtoday{margin-left:auto;height:32px;padding:0 12px;border:0;border-radius:10px;
   background:rgba(127,127,127,.10);color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
