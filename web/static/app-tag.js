@@ -212,7 +212,6 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
       root.classList.toggle("kb-shrink", shrunk);
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
-    if (sheetOpen()) showDbg();
   }
   /* 采样收敛：一直采到连续 6 帧读数一致，或到 0.9s 为止 */
   let raf = 0, still = 0, prev = -1;
@@ -239,24 +238,6 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     const sh0 = document.querySelector("#sheet");
     return !!(sh0 && !sh0.classList.contains("hidden"));
   };
-  /* 临时读数（只在 AI 浮条打开时露一行，定位用；定准后删） */
-  let dbg = null;
-  function showDbg() {
-    if (!dbg) {
-      dbg = document.createElement("div");
-      dbg.id = "kb-dbg";
-      dbg.style.cssText = "position:fixed;left:6px;top:2px;z-index:99999;font:600 9px/1.35 -apple-system,monospace;" +
-        "color:#0f0;background:#000;padding:3px 5px;border-radius:5px;white-space:pre;pointer-events:none";
-      document.body.appendChild(dbg);
-    }
-    const i = window.__kbInfo();
-    const bar = document.querySelector(".sheet.ai-float-sheet .ai-bar");
-    const r = bar ? bar.getBoundingClientRect() : null;
-    dbg.style.display = "block";
-    dbg.textContent = "ih" + i.ih + " vv" + i.vvh + " top" + i.top + " nat" + i.nat + " h0" + i.h0 +
-      " kb" + i.kb + " sy" + i.sy + "\nbar " + (r ? Math.round(r.top) + "/" + Math.round(r.bottom) : "?") +
-      " shr" + (wasShrunk ? 1 : 0);
-  }
   function syncLock() {
     const inp = document.querySelector("#ai-in");
     const typing = !!(inp && inp === document.activeElement && sheetOpen());
