@@ -911,9 +911,13 @@ final class CarPlayCoordinator: NSObject {
     private func begin(ssid: String, password: String) {
         role = .local
         guard let host else { return }
-        guard let address = ReceiverConfiguration.wifiIPv4Address() else {
-            push(state: "failed", message: "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。")
-            return
+        // 本机同机模式：配件（SameDeviceProbe）与接收端（CarPlayReceiver）都在本进程内，
+        // 没有 Wi‑Fi 局域网地址时走回环即可，不该把「手机此刻没连 Wi‑Fi」当硬失败——
+        // 12-01 18:38–18:58 现场连续十几次长按全部卡死在这一条。
+        let lanAddress = ReceiverConfiguration.wifiIPv4Address()
+        let address = lanAddress ?? "127.0.0.1"
+        if lanAddress == nil {
+            self.log("本机模式取不到局域网地址，回落到 127.0.0.1（两端同进程）")
         }
         guard let identity = try? AccessoryIdentityStore.loadFromBundle() else {
             push(state: "failed", message: "配件身份缺失：请确认 App/CarPlay/Identity 已随包打入")
@@ -921,7 +925,7 @@ final class CarPlayCoordinator: NSObject {
         }
         let config = makeConfiguration(address: address, ssid: ssid, password: password,
                                        port: 7000, name: "黄杨工作台")
-        do { try config.validate() } catch {
+        do { try lanAddress == nil ? config.validateSameDevice() : config.validate() } catch {
             push(state: "failed", message: error.localizedDescription)
             return
         }
