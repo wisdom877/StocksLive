@@ -911,13 +911,13 @@ final class CarPlayCoordinator: NSObject {
     private func begin(ssid: String, password: String) {
         role = .local
         guard let host else { return }
-        // 本机同机模式：配件（SameDeviceProbe）与接收端（CarPlayReceiver）都在本进程内，
-        // 没有 Wi‑Fi 局域网地址时走回环即可，不该把「手机此刻没连 Wi‑Fi」当硬失败——
-        // 12-01 18:38–18:58 现场连续十几次长按全部卡死在这一条。
-        let lanAddress = ReceiverConfiguration.wifiIPv4Address()
-        let address = lanAddress ?? "127.0.0.1"
-        if lanAddress == nil {
-            self.log("本机模式取不到局域网地址，回落到 127.0.0.1（两端同进程）")
+        // 12-01 19:21 真机实测：0.0.7-b2 的回环回落被系统否掉——iAP2 认证与「CarPlay 可用」
+        // 都过了，系统始终不往 127.0.0.1:7000 建 TCP，2 秒判「本机 TCP 未建立」重启，3 次后
+        // 监听器报 DefunctConnection。回环这条路不通，本机模式仍然必须有真实局域网地址。
+        guard let address = ReceiverConfiguration.wifiIPv4Address() else {
+            self.log("本机模式没有局域网地址，无法起会话（回环回落实测被系统拒绝）")
+            push(state: "failed", message: "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。")
+            return
         }
         guard let identity = try? AccessoryIdentityStore.loadFromBundle() else {
             push(state: "failed", message: "配件身份缺失：请确认 App/CarPlay/Identity 已随包打入")
@@ -925,7 +925,7 @@ final class CarPlayCoordinator: NSObject {
         }
         let config = makeConfiguration(address: address, ssid: ssid, password: password,
                                        port: 7000, name: "黄杨工作台")
-        do { try lanAddress == nil ? config.validateSameDevice() : config.validate() } catch {
+        do { try config.validate() } catch {
             push(state: "failed", message: error.localizedDescription)
             return
         }
