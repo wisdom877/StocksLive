@@ -1187,8 +1187,8 @@ function sbBuild() {
       <!-- 6 CarPlay：画面由壳的原生层盖在这块 699×393 上 -->
       <div class="sb-p sb-cp" data-p="6">
         <div class="sb-hello" id="sb-cp-hello">
-          <span class="sb-hello-t" data-text="Hello CarPlay!">Hello CarPlay!</span>
-          <span class="sb-hello-hint" id="sb-cp-hint">长按 Hello 进入 CarPlay</span>
+          <span class="sb-hello-t" data-text="Hello">Hello</span>
+          <span class="sb-hello-hint" id="sb-cp-hint"></span>
         </div>
         <!-- 旧壳没有原生心率卡时，网页在右侧黑边补两颗悬浮玻璃胶囊：
              上面只放心率与竖向波形，下面轮播区间 / 本次 / 峰值 / 平均。 -->
@@ -1330,7 +1330,6 @@ function sbBuild() {
   // 退出待机改成「长按返回键、进度环走满一圈」：待机挂在那儿，误触一下不该直接踢出去。
   // 有面板打开时，单击还是先关面板（那一层本来就不需要防误触）。
   sbBindBackHold();
-  sbBindHelloHold();
   sbCarPlayHintPaint();
   $("#sb-flip").addEventListener("click", (e) => { e.stopPropagation(); sbFlip(); });
   const setBtn = $("#sb-set-btn");

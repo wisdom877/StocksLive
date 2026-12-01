@@ -57,17 +57,11 @@ jobs:
 
       - name: 构建 iPhone ipa
         env:
-          CARPLAY_CERT_B64: ${{ secrets.CARPLAY_CERT_B64 }}
-          CARPLAY_LEAF_B64: ${{ secrets.CARPLAY_LEAF_B64 }}
-          CARPLAY_KEY_B64: ${{ secrets.CARPLAY_KEY_B64 }}
           BUILD_NUMBER: ${{ env.BUILD_NO }}
         run: ./build-ipa.sh StocksLive
 
       - name: 构建 iPad HD ipa
         env:
-          CARPLAY_CERT_B64: ${{ secrets.CARPLAY_CERT_B64 }}
-          CARPLAY_LEAF_B64: ${{ secrets.CARPLAY_LEAF_B64 }}
-          CARPLAY_KEY_B64: ${{ secrets.CARPLAY_KEY_B64 }}
           BUILD_NUMBER: ${{ env.BUILD_NO }}
         run: ./build-ipa.sh StocksLiveHD
 

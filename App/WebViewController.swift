@@ -22,7 +22,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     private var webView: WKWebView!
-    private var carPlay: CarPlayCoordinator?
     // 优先走有证书的域名（HTTPS），证书有效，不会被 ATS 拦、也不吃运营商对 80 端口的限制
     private let homeURL = URL(string: "https://api.wisdomhqq.top/stocks/")!
     private let fallbackURL = URL(string: "http://106.53.132.252/stocks/")!
@@ -103,12 +102,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         pushSafeArea()
-        carPlay?.relayout()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        carPlay?.relayout()
     }
 
     override func viewDidLoad() {
@@ -135,7 +132,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         conf.allowsInlineMediaPlayback = true
         conf.userContentController.add(self, name: "dndLive")
         conf.userContentController.add(self, name: "wkNative")
-        conf.userContentController.add(self, name: "wkCarPlay")
         conf.userContentController.addUserScript(
             WKUserScript(source: Self.bridgeJS + Self.layoutJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
@@ -153,8 +149,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView.scrollView.backgroundColor = .systemBackground
         webView.underPageBackgroundColor = .systemBackground
         view.addSubview(webView)
-        carPlay = CarPlayCoordinator(host: self, webView: webView)
-        carPlay?.onIdleAudio = { [weak self] in self?.idleAudioSession() }
         HealthBridge.shared.attach(webView)
         BleHeart.shared.attach(webView)   // 蓝牙心率：手表/心率带广播的标准心率服务
         MusicNow.shared.attach(webView)   // 正在播放：镜像系统「音乐」App（不碰 DRM）
@@ -434,10 +428,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         if message.name == "wkNative" { handleNative(message.body); return }
-        if message.name == "wkCarPlay" {
-            if let body = message.body as? [String: Any] { carPlay?.handle(body) }
-            return
-        }
         guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
         guard #available(iOS 16.1, *) else { return }
 
@@ -690,7 +680,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     private var standbyOn = false   // 待机页自己的后台保活，默认关
-    private var carPlayKeepAlive = false   // iPhone 远程 CarPlay 在后台时也要让进程活着
     private var tonePlayer: AVAudioPlayer?
 
     /// 铃声交给原生播：Web Audio 在壳里经常被挂起（静音、没手势），原生播放最可靠
@@ -884,19 +873,6 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private var standbyBrightness: CGFloat?
     private var brightnessRampTimer: Timer?
 
-    /// 投屏两端都要在后台保持网络会话：借 audio 后台模式播一条几乎无声的循环（standby.wav，音量 0.01，mix 会话）。
-    /// 2026-11-29 按 CarPlay/README:79 的新行为改注释：remoteHost（本机投给 iPad）与 receiver（iPad 接收端）
-    /// 都开；只有本机前台自己显示时不挂（BackgroundKeepAlive 恒 false）。
-    func setCarPlayKeepAlive(_ on: Bool) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in self?.setCarPlayKeepAlive(on) }
-            return
-        }
-        guard carPlayKeepAlive != on else { return }
-        carPlayKeepAlive = on
-        syncStandbyPlayer()
-    }
-
     @objc private func willResignActive() {
         // 抢在系统拍照之前把封面提交上屏（见 viewDidLoad 里的说明）
         holdBootForResume(flush: true)
@@ -966,16 +942,14 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             DispatchQueue.main.async { [weak self] in self?.syncStandbyPlayer() }
             return
         }
-        let want = standbyOn || carPlayKeepAlive
+        let want = standbyOn
         guard want else {
             standbyPlayer?.stop(); standbyPlayer = nil
             restoreAudioAfterRing()          // 关掉保活也要把会话还回 ambient，别一直挂着
             return
         }
         let bg = UIApplication.shared.applicationState == .background
-        // CarPlay 远程主机在前台就要把静音循环挂起来：等 didEnterBackground 再起播
-        // 可能已经错过系统给的执行窗口，iOS 会直接挂起进程。
-        if (bg || carPlayKeepAlive), standbyPlayer == nil,
+        if bg, standbyPlayer == nil,
            let url = Bundle.main.url(forResource: "standby", withExtension: "wav") {
             if let p = try? AVAudioPlayer(contentsOf: url) {
                 // 保活音频用 mix 会话：既能在后台跑，又不会把正在听的歌压成蚊子声
@@ -985,7 +959,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
                 p.play()
                 standbyPlayer = p
             }
-        } else if !bg, !carPlayKeepAlive {
+        } else if !bg {
             standbyPlayer?.stop(); standbyPlayer = nil
             restoreAudioAfterRing()
         }
