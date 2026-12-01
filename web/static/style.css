@@ -3419,7 +3419,8 @@ body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-
 /* 键盘期 iOS 会把视觉视口整段上滚（offsetTop>0），fixed 的东西连同整页一起被带走——
    真机表现就是「键盘一弹背景整块往上跳」。这里把整页按 offsetTop 反向平移回去，
    背景原地不动，只有 AI 浮条自己贴着键盘上沿走（浮条是 #app 的兄弟节点，不受这条影响）。 */
-:root.kb-on #app{transform:translateY(var(--wk-vvtop, 0px))}
+/* 真机实测 offsetTop 恒为 0（ih852/vv463/top0），这条反向平移在本机是空转，
+   万一读到假 pan 反而会把整页连浮条一起拖走，故撤掉；背景不动由锁页保证。 */
 
 .sheet.ai-float-sheet .sheet-head{display:none}
 .sheet.ai-float-sheet #ai-in{min-height:40px;max-height:120px;padding:10px 46px;border:0;border-radius:14px;

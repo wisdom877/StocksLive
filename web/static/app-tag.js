@@ -172,22 +172,46 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     apply();
     if (typeof orig === "function") orig(px);
   };
-  function apply() {
-    // 遮挡高度取「布局视口高 − 视觉视口高」，再减掉视觉视口自身的下移量 offsetTop：
-    // iOS 键盘弹起时视觉视口会往上滚一段，fixed 元素仍按布局视口定位，不减这一段就会抬过头（浮条跑到屏幕顶上）
-    const shrink = Math.max(0, Math.round((window.innerHeight || 0) - vv.height));
-    const pan = Math.max(0, Math.round(vv.offsetTop || 0));
-    // 键盘有没有弹起来看「布局视口 − 视觉视口」，跟 pan 无关；抬多少才要减掉 pan
+  /* 只认「量得准的那一帧」：键盘动画期间 vv 会连跳好几次，中间还夹着 0/整屏 的假值。
+     做法是弹起后连采 40 帧（约 0.7s），取最后一段稳定值再写；中途只在明显成立时才更新，
+     免得第一帧读到假值就把浮条定在错误位置（真机复现过「第一次打开跑上去、再点一下才对」）。 */
+  function readKb() {
+    const ih = Math.round(window.innerHeight || 0);
+    const vh = Math.round(vv.height || 0);
+    if (!ih || !vh) return -1;
+    const shrink = ih - vh;
     const open = Math.max(nat, shrink);
-    // 真机键盘最高不到 430：读数超过这个值一定是量错了（曾经把整条浮条顶到状态栏上），先夹住
-    const h = Math.min(420, Math.max(0, open - pan));
-    if (h !== last || kbOpen !== open > 40) {
-      last = h; kbOpen = open > 40;
+    // 键盘高不到 120 或超过 62% 屏高：一律当没弹（历史上这两种假值都出现过）
+    if (open < 120 || open > ih * 0.62) return 0;
+    return open;
+  }
+  function apply() {
+    const h = readKb();
+    if (h < 0) return;
+    const open = h > 0;
+    if (h !== last || open !== kbOpen) {
+      last = h; kbOpen = open;
       root.style.setProperty("--wk-kb", h + "px");
-      root.classList.toggle("kb-on", kbOpen);
+      root.classList.toggle("kb-on", open);
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
-    root.style.setProperty("--wk-vvtop", pan + "px");
+  }
+  /* 采样收敛：一直采到连续 6 帧读数一致，或到 0.9s 为止 */
+  let raf = 0, still = 0, prev = -1;
+  function settle(ms) {
+    const t0 = performance.now();
+    if (raf) cancelAnimationFrame(raf);
+    still = 0; prev = -1;
+    const tick = () => {
+      const v = readKb();
+      apply();
+      if (v === prev) still++; else { still = 0; prev = v; }
+      if ((still < 6 && performance.now() - t0 < 900) || performance.now() - t0 < 120) raf = requestAnimationFrame(tick);
+      else { raf = 0; apply(); }
+    };
+    raf = requestAnimationFrame(tick);
+    // 键盘动画收尾后再补两针，iOS 最后一帧的 vv 值常常晚到
+    [120, 300, 520, 760].forEach((d) => setTimeout(apply, d));
   }
   /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
      body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），
@@ -207,13 +231,13 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
       lockOwner = "";
     }
   }
-  vv.addEventListener("resize", () => { apply(); syncLock(); });
+  vv.addEventListener("resize", () => { settle(); syncLock(); });
   vv.addEventListener("scroll", apply);
-  window.addEventListener("focusin", () => { setTimeout(apply, 0); setTimeout(syncLock, 120); }, true);
-  window.addEventListener("focusout", () => { setTimeout(() => { apply(); syncLock(); }, 260); }, true);
+  window.addEventListener("focusin", () => { settle(); setTimeout(syncLock, 120); }, true);
+  window.addEventListener("focusout", () => setTimeout(() => { settle(); syncLock(); }, 240), true);
   document.addEventListener("click", () => setTimeout(syncLock, 300), true);
   const sh = document.querySelector("#sheet");
-  if (sh && window.MutationObserver) new MutationObserver(() => setTimeout(() => { apply(); syncLock(); }, 30)).observe(sh, { attributes: true, attributeFilter: ["class"] });
+  if (sh && window.MutationObserver) new MutationObserver(() => setTimeout(() => { settle(); syncLock(); }, 30)).observe(sh, { attributes: true, attributeFilter: ["class"] });
   apply();
 })();
 
