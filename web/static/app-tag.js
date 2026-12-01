@@ -165,7 +165,7 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
   const vv = window.visualViewport;
   const root = document.documentElement;
   if (!vv) return;
-  let nat = 0, last = -1;
+  let nat = 0, last = -1, lockOwner = "", kbOpen = false;
   const orig = window.wkKb;
   window.wkKb = function (px) {
     nat = Math.max(0, Math.min(520, Number(px) || 0));
@@ -173,19 +173,46 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
     if (typeof orig === "function") orig(px);
   };
   function apply() {
-    const kb = Math.max(0, Math.round((window.innerHeight || 0) - vv.height));
-    const h = Math.max(nat, kb);
-    if (h !== last) {
-      last = h;
+    // 遮挡高度取「布局视口高 − 视觉视口高」，再减掉视觉视口自身的下移量 offsetTop：
+    // iOS 键盘弹起时视觉视口会往上滚一段，fixed 元素仍按布局视口定位，不减这一段就会抬过头（浮条跑到屏幕顶上）
+    const shrink = Math.max(0, Math.round((window.innerHeight || 0) - vv.height));
+    const pan = Math.max(0, Math.round(vv.offsetTop || 0));
+    // 键盘有没有弹起来看「布局视口 − 视觉视口」，跟 pan 无关；抬多少才要减掉 pan
+    const open = Math.max(nat, shrink);
+    const h = Math.max(0, open - pan);
+    if (h !== last || kbOpen !== open > 40) {
+      last = h; kbOpen = open > 40;
       root.style.setProperty("--wk-kb", h + "px");
-      root.classList.toggle("kb-on", h > 40);
+      root.classList.toggle("kb-on", kbOpen);
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
+    root.style.setProperty("--wk-vvtop", pan + "px");
   }
-  vv.addEventListener("resize", apply);
+  /* 键盘期锁页（2026-12-01 总裁令「背景不许动」）：AI 浮条开着、焦点在输入框时把
+     body 钉住（沿用 lockPageScroll，它会记住滚动位置并在解锁时复原），
+     页面不会因为键盘让位而整段上移；只有浮条自己贴着键盘上沿动。
+     键盘收起或浮层关闭就立刻解锁。 */
+  const sheetOpen = () => {
+    const sh = document.querySelector("#sheet");
+    return !!(sh && !sh.classList.contains("hidden"));
+  };
+  function syncLock() {
+    const inp = document.querySelector("#ai-in");
+    const typing = !!(inp && inp === document.activeElement && sheetOpen());
+    if (typing && kbOpen) {
+      if (!lockOwner) { lockOwner = "ai-kb"; try { lockPageScroll(true, lockOwner); } catch (e) {} }
+    } else if (lockOwner) {
+      try { lockPageScroll(false, lockOwner); } catch (e) {}
+      lockOwner = "";
+    }
+  }
+  vv.addEventListener("resize", () => { apply(); syncLock(); });
   vv.addEventListener("scroll", apply);
-  window.addEventListener("focusin", () => setTimeout(apply, 60), true);
-  window.addEventListener("focusout", () => setTimeout(apply, 220), true);
+  window.addEventListener("focusin", () => { setTimeout(apply, 0); setTimeout(syncLock, 120); }, true);
+  window.addEventListener("focusout", () => { setTimeout(() => { apply(); syncLock(); }, 260); }, true);
+  document.addEventListener("click", () => setTimeout(syncLock, 300), true);
+  const sh = document.querySelector("#sheet");
+  if (sh && window.MutationObserver) new MutationObserver(() => setTimeout(() => { apply(); syncLock(); }, 30)).observe(sh, { attributes: true, attributeFilter: ["class"] });
   apply();
 })();
 
