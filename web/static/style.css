@@ -2943,7 +2943,7 @@ body::before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;
 .wk-sh-m{margin-top:5px;font-size:11.5px;color:var(--muted);line-height:1.5}
 
 /* 值班：月历 */
-.wk-cal{margin:0 4px;background:var(--card);border-radius:14px;box-shadow:var(--shadow);padding:12px 10px 10px}
+.wk-cal{margin:0 4px 12px;background:var(--card);border-radius:14px;box-shadow:var(--shadow);padding:12px 10px 10px}
 .wk-cal-h{display:flex;align-items:center;gap:4px;padding:0 2px 6px}
 .wk-cal-h b{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;margin:0 4px}
 .wk-cal-nav{width:26px;height:26px;border:none;border-radius:8px;background:rgba(127,127,127,.10);
@@ -5004,6 +5004,13 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
   background:rgba(127,127,127,.10);color:var(--text);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
 .wk-monsel:active,.wk-mtoday:active{background:rgba(127,127,127,.20)}
 
+/* 班表页底部要让开浮动的 tabbar（58px 高）：原来最后那张「班次与轮转设置」和说明会被压在
+   玻璃胶囊下面，看着像卡片叠成一摞；这里留出 88px，滚到底时整块卡片都在 tabbar 之上 */
+#wk-pane-shift{padding-bottom:88px}
+
+/* 工作页吸顶分段条铺一层页面底色：原来只有玻璃底，滚动时下面月历的日期/班次数字会从缝里
+   透上来，视觉上就像两张卡叠住了。这里不另造材质，只铺与页面同色的底，底部 8px 渐隐过渡 */
+.seg-stick:has(> .wk-seg){background:linear-gradient(180deg,var(--bg) 0,var(--bg) calc(100% - 8px),transparent 100%)}
 /* 班表页的月文字（选择器只在「安排」页，这页只读不点） */
 .wk-cal-mlabel{margin:2px 4px 6px;font-size:13px;font-weight:600;letter-spacing:.01em;color:var(--text);
   font-variant-numeric:tabular-nums}
