@@ -248,8 +248,6 @@ var SB_CP_LAST = -1;
 var sbCpCaps = {};
 /* 读不到系统 SSID 时的占位网络名：壳的 ReceiverConfiguration 只要求非空且 ≤32 字节。 */
 var SB_CP_PLACEHOLDER = "CarPlay";
-/* 失败原因要留在提示行：默认「长按…」每秒刷回来，人看到的就是「按了没反应」。 */
-var sbCpFailMsg = "";
 
 /* 现场取证：长按到连接这条链上每一步都发一个 1px 请求，落到 nginx access log，
    这样不必靠猜——哪一步没打出来，断点就是哪一步。目标路径是 404，不影响业务。 */
@@ -437,8 +435,6 @@ function sbCpRetryArm() {
   if (sbCpRetryTimer) return;
   if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
   if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
-  // 壳明确说没连 Wi-Fi：重试只会每秒刷一条失败，起不来，等用户连上再按。
-  if (window.__sbCpNoWifi) return;
   // iPhone 投 iPad：正常断流由壳拉回（心跳 + 发现 + recover），网页只在壳明确放弃时接手。
   if (sbCpNativeOwns()) {
     const p0 = document.querySelector('#sb .sb-p[data-p="6"]');
@@ -551,13 +547,7 @@ function sbCarPlaySet(state, message) {
   // 失败不再等于用户放弃：只要这一轮是用户开的、自动续连没关，就保留 Want 并交给重试器。
   // 只有用户没开过 / 关了自动续连时才回到 idle，避免页面被一条死路永久占着。
   if (state === "failed") {
-    sbCpFailMsg = String(message || "").trim();
-    // 壳回的是「没有局域网地址」这类硬条件失败：自动重试起不来，只等人连上 Wi-Fi 再按。
-    if (/Wi[\u2011\u2010-]?Fi|局域网/.test(sbCpFailMsg)) window.__sbCpNoWifi = true;
-    // 没有局域网地址是「人没连网」，自动续连再试一万次也不会变——直接停：清掉 Want 让
-    // 重试器/回到本页的自动续连全部不再触发，只有人连上 Wi-Fi 再长按才重新试一次。
-    if (window.__sbCpNoWifi) sbCpWantSet(false);
-    else if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
+    if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
     // 只撤销自动固定；用户手动点的固定不能被一次握手失败清掉。
     if (s.pinAuto) sbPinAuto(false);
     // 投 iPad 时壳已经自己把会话收干净了，这里再补一刀 stop 会把壳的断线保活一并关掉，
@@ -565,59 +555,6 @@ function sbCarPlaySet(state, message) {
     if (!sbCpNativeOwns()) { try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {} }
   }
   if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
-  sbCpTrace("st-" + String(state || "unknown"));
-  // 原地打转保护：壳 3 秒判「iPad 尚未确认」→ 拆掉重建 → 再判，往复不停。
-  // 60 秒内第 4 次进入 starting 且一次都没到过画面，说明这条路走不通，停掉自动续连，
-  // 把原因钉在提示行等人处理（不再让「正在连接」无限滚动）。
-  try {
-    const st0 = window.__sbCpStorm || (window.__sbCpStorm = { n: 0, t: 0, stopped: false });
-    if (state === "video" || state === "connected") { st0.n = 0; st0.t = 0; st0.stopped = false; }
-    else if (state === "starting") {
-      const now = Date.now();
-      if (!st0.t || now - st0.t > 60000) { st0.t = now; st0.n = 0; st0.stopped = false; }
-      st0.n += 1;
-      if (st0.n >= 4 && !st0.stopped) {
-        st0.stopped = true;
-        sbCpTrace("stormStop");
-        // 只在这一轮停一次：清掉 Want 让节拍/回页/重试器都不再自动拉起；
-        // 人再长按一次（fire 里清标记）就重新开始。
-        sbCpWantSet(false);
-        window.__sbCpHold = true;
-        sbCpFailMsg = "启动失败";
-        try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-      }
-    }
-  } catch (e) {}
-
-  // 提示词按 0.0.7-b1 封版（d41c7b9）原文：每个状态立刻把对应文案写到提示行，
-  // 不在 failed 之后被每秒重绘抹掉。文案一字不改，行为（停重试/10 秒兜底）另算。
-  const hNow = $("#sb-cp-hint");
-  if (hNow) {
-    let text = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
-      : sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay"
-      : sbCpPeerHint();
-    if (state === "starting") text = message || "正在启动 CarPlay…";
-    else if (state === "auth") text = message || "正在认证配件…";
-    else if (state === "ready") text = message || "已连接，正在协商画面…";
-    else if (state === "waiting") text = message || (sbCpHd() ? "等待 iPhone 连接…" : "已向 iPad 请求 CarPlay…");
-    else if (state === "listening") text = message || "等待 iPhone 连接…";
-    else if (state === "video") text = "CarPlay 已连接";
-    else if (state === "connected") text = message || "CarPlay 已连接 · iPad 正在显示";
-    else if (state === "credentials") text = "需要先连接 Wi-Fi";
-    else if (state === "failed") text = (message || "启动失败") + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
-    // 已经判定「没有局域网地址」：壳随后补推的 idle / 重试中的 starting、auth 都会把
-    // 失败原因顶回默认「长按…」，人就只看到一路「正在连接/TCP」。这里一律压住，
-    // 提示行只留失败原因（壳原话）+ 封版那套后缀，直到人连上 Wi-Fi 再长按。
-    if ((window.__sbCpNoWifi || window.__sbCpHold) && state !== "video" && state !== "connected") {
-      text = (sbCpFailMsg || "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。")
-             + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
-    }
-    hNow.textContent = text;
-    hNow.onclick = null;
-  }
-  if (["video", "listening", "connected", "auth", "ready"].indexOf(state) >= 0) {
-    sbCpFailMsg = ""; window.__sbCpNoWifi = false; window.__sbCpHold = false;
-  }
   page.dataset.cp = state;
   page.classList.toggle("sb-cp-live", state === "video");
   try { sbHrSync(); } catch (e) {}
@@ -631,9 +568,7 @@ function sbCarPlaySet(state, message) {
   }
   const box = $("#sb");
   if (box) box.classList.toggle("sb-cp-failed", state === "failed");
-  // 失败没有画面时不切车机 chrome：want 还是真的，切过去就是整页黑、chrome 全退场，
-  // 人看到的就是「按了没反应、只剩震动」。失败留在待机原貌，把原因摆在提示行上。
-  const videoChrome = s.page === 6 && (state === "video" || (sbCpWant() && state !== "failed"));
+  const videoChrome = s.page === 6 && (state === "video" || sbCpWant());
   if (box) box.classList.toggle("sb-cp-video", videoChrome);
   if (state === "video") {
     sbCplGuideArmed = true;
@@ -747,9 +682,6 @@ function sbCarPlayFailHaptic() {
 function sbBindHelloHold() {
   const h = $("#sb-cp-hello");
   if (!h) return;
-  // 只绑一次：回前台/重开页面会再调一次，重复绑定会让一次长按触发两遍。
-  if (h.dataset.holdBound === "1") return;
-  h.dataset.holdBound = "1";
   // 只有压在 Hello 标题上才算；整页空白不再响应长按
   const hit = h.querySelector(".sb-hello-t") || h;
   let timer = 0, pid = null, hapticTimers = [], t0 = 0, fired = false;
@@ -763,28 +695,11 @@ function sbBindHelloHold() {
     fired = true;
     cleanup();
     window.__sbCpHoldAt = Date.now();
-    // 新一轮按下去先清掉上一轮的失败原因与「没有 Wi-Fi」标记，避免旧文案压住这次的真实回执。
-    sbCpFailMsg = "";
-    window.__sbCpNoWifi = false;
-    window.__sbCpHold = false;
-    window.__sbCpStorm = null;
     sbCpTrace("hold");
     // 把「按到没到」写在屏幕上：只剩震动时人看不出走到哪一步，这句是最好的现场证据。
     const hint = $("#sb-cp-hint");
     if (hint) hint.textContent = "已触发 · 正在连接…";
     sbCarPlayStart();
-    // 网页不再按时间判死、也不发 stop：握手本来就可能花 3~8 秒（b2 还要回绕），
-    // 10 秒一刀会把正在建立的会话当场掐死，比不判更糟。真正判死只认壳的 failed 回执
-    // （幂等：无局域网地址时壳会明确回「请先连接 Wi-Fi…」）。
-    // 这里只留一个很长的观测点：40 秒仍在启动链上才记一条信标，方便回看是不是卡住。
-    clearTimeout(window.__sbCpNoNetT);
-    window.__sbCpNoNetT = setTimeout(() => {
-      if (!sbCpLocalOn()) return;
-      const pg = document.querySelector('#sb .sb-p[data-p="6"]');
-      const st = (pg && pg.dataset.cp) || "idle";
-      if (st === "video" || st === "connected" || st === "ready" || st === "listening") return;
-      sbCpTrace("localSlow");
-    }, 40000);
   };
   const end = () => {
     // iOS 常把长按判成文本选择而发 pointercancel：只要手指按满 0.9 秒，抬起/取消也算触发。
@@ -876,11 +791,6 @@ function sbCarPlayStartNow() {
     }
     sbCpWantSet(true);
     sbCarPlaySet("starting", "正在启动本机 CarPlay…");
-    setTimeout(function () {
-      const pg = document.querySelector('#sb .sb-p[data-p="6"]');
-      const now = (pg && pg.dataset.cp) || "idle";
-      if (now === "starting" || now === "idle") sbCpTrace("localSilent");
-    }, 8000);
     return;
   }
   sbCpAudioYield(false);
@@ -939,27 +849,9 @@ function sbCarPlayHintPaint() {
     return;
   }
   const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const st = (page && page.dataset.cp) || "idle";
-  if (st !== "idle" && st !== "failed") return;
-  // 上一次是失败：把原因留在原地，别刷回默认的「长按…」——那是「按了没反应」的主因。
-  // 壳在 failed 之后几毫秒会补推一条 idle（它自己把会话收干净），所以 idle 下也要留。
-  if (sbCpFailMsg) {
-    hint.textContent = sbCpFailMsg + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
-    hint.onclick = null;
-    return;
-  }
-  hint.onclick = null;
-  hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
-                       : (sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay" : sbCpPeerHint());
+  if (page && page.dataset.cp && page.dataset.cp !== "idle" && page.dataset.cp !== "failed") return;
+  hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay" : sbCpPeerHint();
 }
-
-/* 息屏/切后台再回来，iOS 偶尔把这一层的手势断掉：回到可见时重挂一次并按状态重绘提示。 */
-function sbCpShowReArm() {
-  try { sbBindHelloHold(); } catch (e) {}
-  try { sbCarPlayHintPaint(); } catch (e) {}
-}
-window.addEventListener("pageshow", sbCpShowReArm);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) sbCpShowReArm(); });
 
 function sbCarPlayForget() {
   sbCarPlayMsg({ cmd: "forget" });
