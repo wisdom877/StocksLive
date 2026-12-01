@@ -582,6 +582,13 @@ function sbCarPlaySet(state, message) {
     else if (state === "connected") text = message || "CarPlay 已连接 · iPad 正在显示";
     else if (state === "credentials") text = "需要先连接 Wi-Fi";
     else if (state === "failed") text = (message || "启动失败") + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
+    // 已经判定「没有局域网地址」：壳随后补推的 idle / 重试中的 starting、auth 都会把
+    // 失败原因顶回默认「长按…」，人就只看到一路「正在连接/TCP」。这里一律压住，
+    // 提示行只留失败原因（壳原话）+ 封版那套后缀，直到人连上 Wi-Fi 再长按。
+    if (window.__sbCpNoWifi && state !== "video" && state !== "connected") {
+      text = (sbCpFailMsg || "请先连接 Wi-Fi；CarPlay 需要一个本机局域网地址。")
+             + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
+    }
     hNow.textContent = text;
     hNow.onclick = null;
   }
