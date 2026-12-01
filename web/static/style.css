@@ -5001,16 +5001,24 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
 .wk-monsel{position:relative;display:flex;align-items:center;height:32px;padding:0 24px 0 12px}
 .wk-ysel{width:92px}
 .wk-msel{width:76px}
-.wk-monsel select{-webkit-appearance:none;appearance:none;border:0;background:transparent;color:var(--text);
-  font:inherit;font-size:13.5px;font-weight:600;letter-spacing:.01em;height:32px;padding:0;margin:0;
-  cursor:pointer;font-variant-numeric:tabular-nums;width:100%;text-align:left;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 可见文字是我们自己画的 span；下面这层原生 select 全透明，只负责接点击/拉系统选择器。
+   select 里不放可见文字 → 点开时 iOS 不会再选中文字、也就不会出现两枚蓝色选区把手 */
+.wk-monv{font-size:13.5px;font-weight:600;letter-spacing:.01em;color:var(--text);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.wk-monsel select{position:absolute;left:0;top:0;width:100%;height:32px;opacity:0;border:0;background:transparent;
+  -webkit-appearance:none;appearance:none;margin:0;padding:0;font-size:16px;line-height:32px;cursor:pointer;color:transparent}
 .wk-monsel::after{content:"";position:absolute;right:11px;width:6px;height:6px;border-right:1.4px solid var(--muted);
-  border-bottom:1.4px solid var(--muted);transform:translateY(-2px) rotate(45deg);pointer-events:none;opacity:.6}
+  border-bottom:1.4px solid var(--muted);transform:translateY(-2px) rotate(45deg);pointer-events:none;opacity:.6;z-index:2}
 .wk-mondiv{width:.5px;height:16px;background:rgba(127,127,127,.28);flex:0 0 auto}
 .wk-mtoday{margin-left:auto;height:32px;padding:0 12px;border:0;border-radius:10px;
   background:rgba(127,127,127,.10);color:var(--text);font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .wk-monsel:active,.wk-mtoday:active{background:rgba(127,127,127,.20)}
+/* 点开选择器时 iOS 会把「2026 年」这段文字当成可选中文本，弹出两个蓝色选区把手（就是那两条竖纹）。
+   选择器是纯按钮语义，关掉文本选择/长按菜单/点按高亮，选区把手就不会再出现 */
+.wk-monbar{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.wk-monsel,.wk-monsel select,.wk-mtoday{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;
+  -webkit-tap-highlight-color:transparent}
+.wk-monsel select::selection,.wk-monsel select::-moz-selection{background:transparent;color:var(--text)}
 
 /* 班表页底部要让开浮动的 tabbar（58px 高）：原来最后那张「班次与轮转设置」和说明会被压在
    玻璃胶囊下面，看着像卡片叠成一摞；这里留出 88px，滚到底时整块卡片都在 tabbar 之上 */

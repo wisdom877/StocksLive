@@ -1509,12 +1509,15 @@ function wkMonBarHtml(month) {
   const nowY = Number(wkToday().slice(0, 4));
   const ys = [];
   for (let i = Math.min(y, nowY) - 2; i <= Math.max(y, nowY) + 2; i++) ys.push(i);
+  // 文字画在自己的 span 上，原生 select 只当「看不见的点击层」：
+  // iOS 会选中 select 里的文字并冒出两个蓝色选区把手（就是那两条竖纹），
+  // 控件里没有可渲染的文字，把手自然就不会出现；点它照样拉系统选择器
   return `<div class="wk-mongrp">
-      <label class="wk-monsel wk-ysel"><select data-mon-y aria-label="年份">${
+      <label class="wk-monsel wk-ysel"><span class="wk-monv">${y} 年</span><select data-mon-y aria-label="年份">${
         ys.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>${v} 年</option>`).join("")
       }</select></label>
       <span class="wk-mondiv" aria-hidden="true"></span>
-      <label class="wk-monsel wk-msel"><select data-mon-m aria-label="月份">${
+      <label class="wk-monsel wk-msel"><span class="wk-monv">${m} 月</span><select data-mon-m aria-label="月份">${
         Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${i + 1 === m ? " selected" : ""}>${i + 1} 月</option>`).join("")
       }</select></label>
     </div>
@@ -1538,6 +1541,15 @@ function renderMonBar() {
     const sy = box.querySelector("[data-mon-y]"), sm = box.querySelector("[data-mon-m]");
     if (sy) sy.onchange = onPick;
     if (sm) sm.onchange = onPick;
+    // 拉开选择器时 iOS 会把控件里的文字整段选中，冒出两个蓝色选区把手（两条竖纹）：
+    // 这里在按下/聚焦的瞬间把选区清掉，配合 CSS 的 user-select:none 双保险
+    [sy, sm].forEach((el) => {
+      if (!el) return;
+      const clear = () => { try { const g = window.getSelection && window.getSelection(); if (g) g.removeAllRanges(); } catch (e) {} };
+      el.addEventListener("pointerdown", clear, { passive: true });
+      el.addEventListener("focus", clear);
+      el.addEventListener("touchend", clear, { passive: true });
+    });
     const tb = box.querySelector("[data-montoday]");
     if (tb) tb.onclick = () => {
       state.wkCal = wkToday().slice(0, 7);
