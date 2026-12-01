@@ -166,6 +166,8 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
   const root = document.documentElement;
   if (!vv) return;
   let nat = 0, last = -1, lockOwner = "", kbOpen = false;
+  let h0 = Math.round(window.innerHeight || 0);   // 键盘没弹时的布局视口高（852）
+  let wasShrunk = false;
   const orig = window.wkKb;
   window.wkKb = function (px) {
     nat = Math.max(0, Math.min(520, Number(px) || 0));
@@ -175,26 +177,42 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
   /* 只认「量得准的那一帧」：键盘动画期间 vv 会连跳好几次，中间还夹着 0/整屏 的假值。
      做法是弹起后连采 40 帧（约 0.7s），取最后一段稳定值再写；中途只在明显成立时才更新，
      免得第一帧读到假值就把浮条定在错误位置（真机复现过「第一次打开跑上去、再点一下才对」）。 */
+  /* 键盘高只认视觉视口几何：键盘上沿在布局视口坐标里 = offsetTop + vv.height，
+     所以「键盘占掉多少」= innerHeight − offsetTop − vv.height。
+     · 只缩视觉视口（常规 iOS）：852 − 0 − 463 = 389，与壳推 nat 一致，浮条抬 389。
+     · 壳把网页高度也一起压了（出现过 ih 变小的那种）：这个式子自然得 0 —— 这时
+       浮条本来就贴在可见区底部，再抬就是往顶上飞，壳推的 nat 这时候是有害的，不能用。 */
   function readKb() {
     const ih = Math.round(window.innerHeight || 0);
     const vh = Math.round(vv.height || 0);
-    if (!ih || !vh) return -1;
-    const shrink = ih - vh;
-    const open = Math.max(nat, shrink);
-    // 键盘高不到 120 或超过 62% 屏高：一律当没弹（历史上这两种假值都出现过）
-    if (open < 120 || open > ih * 0.62) return 0;
-    return open;
+    if (!ih || !vh) return nat > 0 ? nat : 0;
+    const span = ih - Math.round(vv.offsetTop || 0) - vh;
+    const shrunk = h0 && ih < h0 * 0.85;
+    if (shrunk) return 0;                     // 布局视口已被压：不需要任何抬升
+    if (span < 120) {
+      // 量出来不足 120：若壳说弹了(nat>=120)且屏高没变，按壳的值兜底；否则算没弹
+      return (nat >= 120 && !shrunk) ? Math.min(nat, Math.round(h0 * 0.62)) : 0;
+    }
+    return Math.min(span, Math.round(h0 * 0.62));
   }
+  window.__kbInfo = () => ({ ih: Math.round(window.innerHeight || 0), vvh: Math.round(vv.height || 0),
+    top: Math.round(vv.offsetTop || 0), nat, h0, sy: Math.round(window.scrollY || 0), kb: last });
   function apply() {
     const h = readKb();
-    if (h < 0) return;
+    const ih = Math.round(window.innerHeight || 0);
+    // h0 只在「没有焦点、也没收缩」时更新：键盘把视口压小后不能反过来把 h0 改小
+    const focusing = document.activeElement && document.activeElement.id === "ai-in";
+    if (ih && h === 0 && !focusing && (!h0 || ih > h0)) h0 = ih;
+    const shrunk = !!(h0 && ih && ih < h0 * 0.85);
     const open = h > 0;
-    if (h !== last || open !== kbOpen) {
-      last = h; kbOpen = open;
+    if (h !== last || open !== kbOpen || shrunk !== wasShrunk) {
+      last = h; kbOpen = open; wasShrunk = shrunk;
       root.style.setProperty("--wk-kb", h + "px");
       root.classList.toggle("kb-on", open);
+      root.classList.toggle("kb-shrink", shrunk);
     }
     root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
+    if (sheetOpen()) showDbg();
   }
   /* 采样收敛：一直采到连续 6 帧读数一致，或到 0.9s 为止 */
   let raf = 0, still = 0, prev = -1;
@@ -218,9 +236,27 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
      页面不会因为键盘让位而整段上移；只有浮条自己贴着键盘上沿动。
      键盘收起或浮层关闭就立刻解锁。 */
   const sheetOpen = () => {
-    const sh = document.querySelector("#sheet");
-    return !!(sh && !sh.classList.contains("hidden"));
+    const sh0 = document.querySelector("#sheet");
+    return !!(sh0 && !sh0.classList.contains("hidden"));
   };
+  /* 临时读数（只在 AI 浮条打开时露一行，定位用；定准后删） */
+  let dbg = null;
+  function showDbg() {
+    if (!dbg) {
+      dbg = document.createElement("div");
+      dbg.id = "kb-dbg";
+      dbg.style.cssText = "position:fixed;left:6px;top:2px;z-index:99999;font:600 9px/1.35 -apple-system,monospace;" +
+        "color:#0f0;background:#000;padding:3px 5px;border-radius:5px;white-space:pre;pointer-events:none";
+      document.body.appendChild(dbg);
+    }
+    const i = window.__kbInfo();
+    const bar = document.querySelector(".sheet.ai-float-sheet .ai-bar");
+    const r = bar ? bar.getBoundingClientRect() : null;
+    dbg.style.display = "block";
+    dbg.textContent = "ih" + i.ih + " vv" + i.vvh + " top" + i.top + " nat" + i.nat + " h0" + i.h0 +
+      " kb" + i.kb + " sy" + i.sy + "\nbar " + (r ? Math.round(r.top) + "/" + Math.round(r.bottom) : "?") +
+      " shr" + (wasShrunk ? 1 : 0);
+  }
   function syncLock() {
     const inp = document.querySelector("#ai-in");
     const typing = !!(inp && inp === document.activeElement && sheetOpen());
@@ -238,6 +274,12 @@ if (window.visualViewport) window.visualViewport.addEventListener("resize", () =
   document.addEventListener("click", () => setTimeout(syncLock, 300), true);
   const sh = document.querySelector("#sheet");
   if (sh && window.MutationObserver) new MutationObserver(() => setTimeout(() => { settle(); syncLock(); }, 30)).observe(sh, { attributes: true, attributeFilter: ["class"] });
+  /* 键盘期轻量轮询：只在自己弹着 / 输入框有焦点时跑，300ms 一针，用来兜住
+     「事件没来但视口已经变了」的情况（收起键盘后 300ms 内必然复位）。 */
+  setInterval(() => {
+    const inp = document.querySelector("#ai-in");
+    if (kbOpen || (inp && inp === document.activeElement)) apply();
+  }, 300);
   apply();
 })();
 

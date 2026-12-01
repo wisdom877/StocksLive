@@ -3411,6 +3411,10 @@ body::before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;
 /* 工作页标签栏为贴底小字上抬了 13px：AI 条跟着抬，保持和标签栏之间留 14px 空隙 */
 body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
   margin-bottom:min(calc(env(safe-area-inset-bottom) + 92px + var(--wk-kb, 0px)), 46vh)}
+/* 壳把网页高度也一起压了（kb-shrink）：布局视口已经缩到键盘之上，浮条贴底即可，别再抬 */
+:root.kb-shrink .sheet.ai-float-sheet .sheet-body,
+:root.kb-shrink body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
+  margin-bottom:min(8px, 50vh);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
 /* 键盘弹起：浮条贴键盘上沿，别再让出 tabbar 那 78/92px（键盘盖着它，让位是白让）；
    对话区最大高度按可见高度收，气泡多了也不会把输入行顶到键盘外面看不见 */
 :root.kb-on .sheet.ai-float-sheet .sheet-body,
