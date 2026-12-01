@@ -4989,3 +4989,21 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
   font-size:15px;font-weight:600;cursor:pointer}
 .sv-go:active{opacity:.86}
 .sv-note{margin-top:10px;font-size:11px;color:var(--muted);text-align:center}
+
+/* ---- 月份选择器（2026-12-01 总裁令）：月历表头拆出来放到「安排」日程表上方 ----
+   占位与原来那条表头同高（32px），左「年」右「月」两枚下拉，最右「今天」 */
+.wk-monbar{display:flex;align-items:center;gap:6px;height:32px;margin:6px 4px 0}
+.wk-monsel{position:relative;display:flex;align-items:center;height:32px;border-radius:10px;
+  background:rgba(127,127,127,.10);padding:0 22px 0 12px;min-width:0}
+.wk-monsel select{-webkit-appearance:none;appearance:none;border:0;background:transparent;color:var(--text);
+  font:inherit;font-size:14px;font-weight:600;letter-spacing:.01em;height:32px;padding:0;margin:0;cursor:pointer}
+.wk-monsel::after{content:"▾";position:absolute;right:9px;font-size:10px;line-height:1;color:var(--muted);pointer-events:none}
+.wk-ysel{flex:1 1 auto;min-width:0}
+.wk-msel{flex:0 0 auto}
+.wk-mtoday{margin-left:auto;height:32px;padding:0 12px;border:0;border-radius:10px;
+  background:rgba(127,127,127,.10);color:var(--text);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+.wk-monsel:active,.wk-mtoday:active{background:rgba(127,127,127,.20)}
+
+/* 班表页的月文字（选择器只在「安排」页，这页只读不点） */
+.wk-cal-mlabel{margin:2px 4px 6px;font-size:13px;font-weight:600;letter-spacing:.01em;color:var(--text);
+  font-variant-numeric:tabular-nums}
