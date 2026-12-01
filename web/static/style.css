@@ -3404,12 +3404,19 @@ body::before{content:"";position:fixed;left:0;top:0;right:0;bottom:0;
 .sheet.ai-float-sheet .sheet-mask{background:transparent}
 .sheet.ai-float-sheet .sheet-body{padding:6px 8px;width:calc(100% - 24px);max-width:420px;
   margin:0 auto calc(env(safe-area-inset-bottom) + 78px + var(--wk-kb, 0px));border-radius:24px;max-height:56vh;
+  transition:margin-bottom .18s ease, max-height .18s ease;
   background:var(--glass-bg);border:.5px solid var(--glass-line);
 
   box-shadow:var(--glass-shine),var(--glass-shadow)}
 /* 工作页标签栏为贴底小字上抬了 13px：AI 条跟着抬，保持和标签栏之间留 14px 空隙 */
 body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
   margin-bottom:calc(env(safe-area-inset-bottom) + 92px + var(--wk-kb, 0px))}
+/* 键盘弹起：浮条贴键盘上沿，别再让出 tabbar 那 78/92px（键盘盖着它，让位是白让）；
+   对话区最大高度按可见高度收，气泡多了也不会把输入行顶到键盘外面看不见 */
+:root.kb-on .sheet.ai-float-sheet .sheet-body,
+:root.kb-on body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-float-sheet .sheet-body{
+  margin-bottom:calc(var(--wk-kb, 0px) + 10px);max-height:calc(var(--wk-vvh, 60vh) - 96px)}
+
 .sheet.ai-float-sheet .sheet-head{display:none}
 .sheet.ai-float-sheet #ai-in{min-height:40px;max-height:120px;padding:10px 46px;border:0;border-radius:14px;
   background:transparent;resize:none;overflow-y:auto;font-size:14px;

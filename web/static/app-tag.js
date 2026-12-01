@@ -155,6 +155,40 @@ window.addEventListener("resize", () => {
 });
 window.addEventListener("orientationchange", () => setTimeout(syncChrome, 300));
 if (window.visualViewport) window.visualViewport.addEventListener("resize", () => syncChrome());
+/* 键盘遮挡兜底（11 界面体验 2026-12-01）：真机反馈「AI 输入框一弹键盘就跑到看不见」。
+   原因是这条玻璃浮层是 position:fixed 贴底，键盘弹起只缩视觉视口、不缩布局视口，
+   浮条就留在键盘底下；壳推来的 window.wkKb 若没到（或到得慢），--wk-kb 一直是 0。
+   这里用 visualViewport 自己量一次遮挡高度，与壳推来的值取大者写进 --wk-kb，
+   并顺手把当前可见高度写进 --wk-vvh 给 CSS 收一下对话区的最大高度。
+   只动这两个变量，不缩页面高度（缩页面会把工作页压扁一次，真机复现过）。 */
+(function () {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  if (!vv) return;
+  let nat = 0, last = -1;
+  const orig = window.wkKb;
+  window.wkKb = function (px) {
+    nat = Math.max(0, Math.min(520, Number(px) || 0));
+    apply();
+    if (typeof orig === "function") orig(px);
+  };
+  function apply() {
+    const kb = Math.max(0, Math.round((window.innerHeight || 0) - vv.height));
+    const h = Math.max(nat, kb);
+    if (h !== last) {
+      last = h;
+      root.style.setProperty("--wk-kb", h + "px");
+      root.classList.toggle("kb-on", h > 40);
+    }
+    root.style.setProperty("--wk-vvh", Math.round(vv.height) + "px");
+  }
+  vv.addEventListener("resize", apply);
+  vv.addEventListener("scroll", apply);
+  window.addEventListener("focusin", () => setTimeout(apply, 60), true);
+  window.addEventListener("focusout", () => setTimeout(apply, 220), true);
+  apply();
+})();
+
 if (document.readyState !== "complete") window.addEventListener("load", syncChrome);
 /* 冷启动/登录慢时，上面那次 sync 读到的顶栏高度还是 0（#app 尚未显示），
    之后也没人再写，--topbar-h 就一直是 0，正文会顶到 fixed 顶栏底下。
