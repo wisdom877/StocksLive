@@ -554,7 +554,10 @@ function sbCarPlaySet(state, message) {
     sbCpFailMsg = String(message || "").trim();
     // 壳回的是「没有局域网地址」这类硬条件失败：自动重试起不来，只等人连上 Wi-Fi 再按。
     if (/Wi[\u2011\u2010-]?Fi|局域网/.test(sbCpFailMsg)) window.__sbCpNoWifi = true;
-    if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
+    // 没有局域网地址是「人没连网」，自动续连再试一万次也不会变——直接停：清掉 Want 让
+    // 重试器/回到本页的自动续连全部不再触发，只有人连上 Wi-Fi 再长按才重新试一次。
+    if (window.__sbCpNoWifi) sbCpWantSet(false);
+    else if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
     // 只撤销自动固定；用户手动点的固定不能被一次握手失败清掉。
     if (s.pinAuto) sbPinAuto(false);
     // 投 iPad 时壳已经自己把会话收干净了，这里再补一刀 stop 会把壳的断线保活一并关掉，
@@ -719,6 +722,22 @@ function sbBindHelloHold() {
     const hint = $("#sb-cp-hint");
     if (hint) hint.textContent = "已触发 · 正在连接…";
     sbCarPlayStart();
+    // 本机模式先要一个局域网地址：10 秒还停在 starting/auth 就不必等壳自己空转
+    // （在架 b2 包会拿回环连试 3 轮、约 30 秒才回 failed），直接落成「没有地址」并停掉重试。
+    clearTimeout(window.__sbCpNoNetT);
+    window.__sbCpNoNetT = setTimeout(() => {
+      if (!sbCpLocalOn()) return;
+      const pg = document.querySelector('#sb .sb-p[data-p="6"]');
+      const st = (pg && pg.dataset.cp) || "idle";
+      if (st === "video" || st === "connected" || st === "ready" || st === "listening") return;
+      sbCpTrace("localNoNet");
+      sbCpFailMsg = "本机模式需要一个局域网地址：请先连 Wi-Fi";
+      window.__sbCpNoWifi = true;
+      sbCpWantSet(false);
+      try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
+      sbCarPlaySet("idle", "");
+      sbCarPlayHintPaint();
+    }, 10000);
   };
   const end = () => {
     // iOS 常把长按判成文本选择而发 pointercancel：只要手指按满 0.9 秒，抬起/取消也算触发。
@@ -878,12 +897,13 @@ function sbCarPlayHintPaint() {
   // 上一次是失败：把原因留在原地，别刷回默认的「长按…」——那是「按了没反应」的主因。
   // 壳在 failed 之后几毫秒会补推一条 idle（它自己把会话收干净），所以 idle 下也要留。
   if (sbCpFailMsg) {
-    hint.textContent = window.__sbCpNoWifi ? sbCpFailMsg + " · 点这里看设置" : sbCpFailMsg + " · 长按重试";
+    hint.textContent = window.__sbCpNoWifi ? sbCpFailMsg + " · 已停重试，连上 Wi-Fi 再长按" : sbCpFailMsg + " · 长按重试";
     hint.onclick = window.__sbCpNoWifi ? () => sbSetOpen() : null;
     return;
   }
   hint.onclick = null;
-  hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay" : sbCpPeerHint();
+  hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
+                       : (sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay · 需先连 Wi-Fi" : sbCpPeerHint());
 }
 
 /* 息屏/切后台再回来，iOS 偶尔把这一层的手势断掉：回到可见时重挂一次并按状态重绘提示。 */
