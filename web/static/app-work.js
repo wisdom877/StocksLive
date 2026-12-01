@@ -2431,15 +2431,10 @@ function renderShift() {
   const card = $("#wk-shift-card");
   const cal = $("#wk-cal");
   if (!card || !cal) return;
+  if (typeof renderMonBar === "function") renderMonBar();   // 班表页顶部同款年月选择器
   card.innerHTML = shiftCardHtml();
   cal.innerHTML = wkCalHtml();
-  // 表头选择器已移到「安排」：这页只留一行月文字，避免「不知道看的是哪个月」
-  const mlab = $("#wk-cal-mlabel");
-  if (mlab) {
-    const mm = state.wkCal || wkToday().slice(0, 7);
-    const [my, mmn] = mm.split("-").map(Number);
-    mlab.textContent = `${my} 年 ${mmn} 月`;
-  }
+  // 月份选择器由 renderWork→renderMonBar 同时写「安排」「班表」两处，这里不再写月文字
   wkLoadCalData();
   const month = () => state.wkCal || wkToday().slice(0, 7);
   const shiftMonth = (n) => {

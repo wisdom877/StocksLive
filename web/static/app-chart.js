@@ -1501,43 +1501,52 @@ document.addEventListener("click", (e) => {
   setTimeout(() => { try { renderWork(); } catch (err) {} }, 0);
 }, true);
 
-/* 月份选择器（2026-12-01 总裁令）：从「班表」月历的表头拆出来，放在「安排」日程表上方；
-   占位与原来那条表头同高，左年份、右月份两枚下拉，中间偏右「今天」 */
+/* 月份选择器（2026-12-01 总裁令）：从月历表头拆出来的独立组件，
+   「安排」日程表上方与「班表」月历上方各一枚，同一实例口径。
+   结构＝一枚胶囊里并排「年 / 月」两格（中间 0.5px 发丝线分隔），最右「今天」独立胶囊 */
 function wkMonBarHtml(month) {
   const [y, m] = month.split("-").map(Number);
   const nowY = Number(wkToday().slice(0, 4));
   const ys = [];
   for (let i = Math.min(y, nowY) - 2; i <= Math.max(y, nowY) + 2; i++) ys.push(i);
-  return `<label class="wk-monsel wk-ysel"><select id="wk-mony" aria-label="年份">${
-    ys.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>${v} 年</option>`).join("")
-  }</select></label>
-    <label class="wk-monsel wk-msel"><select id="wk-monm" aria-label="月份">${
-    Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${i + 1 === m ? " selected" : ""}>${i + 1} 月</option>`).join("")
-  }</select></label>
+  return `<div class="wk-mongrp">
+      <label class="wk-monsel wk-ysel"><select data-mon-y aria-label="年份">${
+        ys.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>${v} 年</option>`).join("")
+      }</select></label>
+      <span class="wk-mondiv" aria-hidden="true"></span>
+      <label class="wk-monsel wk-msel"><select data-mon-m aria-label="月份">${
+        Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${i + 1 === m ? " selected" : ""}>${i + 1} 月</option>`).join("")
+      }</select></label>
+    </div>
     <button type="button" class="wk-mtoday" data-montoday>今天</button>`;
 }
 function renderMonBar() {
-  const box = $("#wk-monbar");
-  if (!box) return;
+  const boxes = ["#wk-monbar", "#wk-monbar-shift"].map((s2) => $(s2)).filter(Boolean);
+  if (!boxes.length) return;
   const month = state.wkCal || wkToday().slice(0, 7);
-  box.innerHTML = wkMonBarHtml(month);
-  const onPick = () => {
-    const y = Number($("#wk-mony").value), m = Number($("#wk-monm").value);
-    state.wkCal = `${y}-${wkPad(m)}`;
-    if (state.wkDay && state.wkDay.slice(0, 7) !== state.wkCal) state.wkDay = "";
-    renderWork();
-    renderShift();
-  };
-  const sy = $("#wk-mony"), sm = $("#wk-monm");
-  if (sy) sy.onchange = onPick;
-  if (sm) sm.onchange = onPick;
-  const tb = box.querySelector("[data-montoday]");
-  if (tb) tb.onclick = () => {
-    state.wkCal = wkToday().slice(0, 7);
-    state.wkDay = wkToday();
-    renderWork();
-    renderShift();
-  };
+  boxes.forEach((box) => {
+    box.innerHTML = wkMonBarHtml(month);
+    const isShift = box.id === "wk-monbar-shift";
+    const onPick = () => {
+      const y = Number(box.querySelector("[data-mon-y]").value);
+      const m = Number(box.querySelector("[data-mon-m]").value);
+      state.wkCal = `${y}-${wkPad(m)}`;
+      if (state.wkDay && state.wkDay.slice(0, 7) !== state.wkCal) state.wkDay = "";
+      renderWork();
+      renderShift();
+    };
+    const sy = box.querySelector("[data-mon-y]"), sm = box.querySelector("[data-mon-m]");
+    if (sy) sy.onchange = onPick;
+    if (sm) sm.onchange = onPick;
+    const tb = box.querySelector("[data-montoday]");
+    if (tb) tb.onclick = () => {
+      state.wkCal = wkToday().slice(0, 7);
+      // 「安排」上的今天＝今天就只看今天；「班表」上的今天只把月历带回本月，不动日程选中
+      if (!isShift) state.wkDay = wkToday();
+      renderWork();
+      renderShift();
+    };
+  });
 }
 
 function renderWork() {
