@@ -3266,6 +3266,7 @@ function openAiCfg() {
         <a class="ai-mini low" id="ai-rech" href="https://platform.deepseek.com/top_up" target="_blank" rel="noopener">充值</a></div>
       <div class="ai-prow"><span>单价<i id="ai-peak">空闲 · 半价</i></span>
         <span class="ai-nums"><b data-p="in">1</b>/<b data-p="hit">0.02</b>/<b data-p="out">4</b><em>元 · 百万 tokens</em></span></div>
+      <div class="ai-ext" id="ai-ext" hidden></div>
     </div>
   </div>
     <div class="sheet-actions"><button class="btn primary" id="ai-key-save">保存</button></div>
@@ -3311,12 +3312,39 @@ function openAiCfg() {
   fillBal();
   const ref = $("#ai-bal-ref");
   if (ref) ref.onclick = fillBal;
+  // 外链页白屏时给一句话+复制链接，别让用户对着黑屏不知道下一步
+  const aiExtHint = (url, label) => {
+    const box = $("#ai-ext");
+    if (!box) return;
+    box.hidden = false;
+    box.style.cssText = "display:block;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.06);font-size:12px;line-height:1.55;color:rgba(235,235,245,.72);display:flex;flex-wrap:wrap;gap:8px;align-items:center";
+    box.innerHTML = `<span>${label}页在手机浏览器可能白屏（DeepSeek 网关侧拦手机 UA）。白屏就复制链接，用电脑浏览器打开 platform.deepseek.com。</span>
+      <button type="button" class="ai-mini" id="ai-ext-copy">复制链接</button>
+      <button type="button" class="ai-mini low" id="ai-ext-hide">知道了</button>`;
+    const cp = $("#ai-ext-copy");
+    if (cp) cp.onclick = () => {
+      const done = () => { cp.textContent = "已复制"; setTimeout(() => { cp.textContent = "复制链接"; }, 1500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done).catch(() => {});
+      else {
+        const ta = document.createElement("textarea");
+        ta.value = url; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); done(); } catch (err) {}
+        ta.remove();
+      }
+    };
+    const hd = $("#ai-ext-hide");
+    if (hd) hd.onclick = () => { box.hidden = true; };
+  };
   // 壳（v19+）里 target="_blank" 原生就支持；老壳里走 wkNative 的 open 指令也通，两边都兜一下
   const rech = $("#ai-rech");
   if (rech) rech.onclick = (e) => {
+    aiExtHint(rech.href, "充值");
     const h = wkNativeHandler();
     if (h) { e.preventDefault(); try { h.postMessage({ cmd: "open", url: rech.href }); } catch (err) {} }
   };
+  const gen = $("#ai-gen");
+  if (gen) gen.onclick = () => { aiExtHint(gen.href, "Key 生成"); };
 
   // 现在算高峰还是空闲：周末/法定假日整天算空闲
   const hmMin = Number(wkNow().slice(11, 13)) * 60 + Number(wkNow().slice(14, 16));
