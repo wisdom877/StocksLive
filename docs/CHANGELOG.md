@@ -3,6 +3,39 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.7-b4] 2026-12-02
+
+签发：总裁 2026-12-02 00:23 会话令「直接推 b4，简化流程一步上线」；02-版本与发布执行；04 先以 `5c0780a` 将 CarPlay 全部回退到 `0.0.7-b1` 封版状态。
+
+### Changed
+
+- 撤销 `ba1513a/2f7a597/6265176/ccfe440/7d2322a/bd554b8/10f4511/5d4d17d` 涉 CarPlay 部分：`CarPlayCoordinator.swift`、`CarPlayReceiver.swift`、`SameDeviceProbe.swift`、`web/static/app-standby.js` 回到 b1。
+- `app-standby.js` 同步回 b1：237583B、md5 `fc0b773c3123b1e20f8d48f3ddf94c7b`，线上已生效。
+- 双端包：iPhone 1014606B、iPad 916809B；build 4，commit `5c0780a`；`release.json` published `2026-12-02 00:25`。
+- `project.yml` 三 target 构建号补写 `4`（本提交，`[skip ci]`，不再触发构建）。
+
+### Not included
+
+- `app-work.js` 线上仍为 `142c1f87`，与 main 的 `6f9c236` 脱钩，`gate_check` 仍 FAIL 1 件；b4 未覆盖。
+- 真机复测未完成；b4 为回滚版，不是 CarPlay 修复版。
+
+## [0.0.7-b3] 2026-12-02
+
+签发：总裁 2026-12-02 00:07 会话令「紧急发了 b3 建好了，发到双端上线」；02-版本与发布执行；04 修复集 `961b7ff`。b3 已于同日 00:23 由 b4 全量回退，保留记录。
+
+### Changed
+
+- 撤销 b2 的 `127.0.0.1` 回环回落：真机实测系统不连 `127.0.0.1:7000`，本机模式恢复必须真实局域网地址。
+- 本机模式默认提示写明需先连 Wi‑Fi；按下 10 秒未起画面即判定无地址并停重试；判定无地址后压住壳补推的 idle/starting。
+- 停止无限重建风暴：壳侧应答补发节流 12 秒、等待判死 3→8 秒；网页撤掉 10 秒硬停、加打转保护。
+- 加三项定位日志：0x4301 下发内容、0x4300 传输组原文、AirPlay TXT 全文、入站连接。
+- 双端包：iPhone 1016465B、iPad 918449B；b3 于 `2026-12-02 00:09` 发布，`release.json` 切 build 3。
+
+### Not included
+
+- 线上 `app-work.js` 仍为 `142c1f87`，与 main 的 `6f9c236` 脱钩，`gate_check` 仍 FAIL 1 件；b3 只发 IPA，未部署 static。
+- 真机复测未完成；b3 的 CarPlay 改动随后被 b4 全量回退。
+
 ## [0.0.7-b2] 2026-12-01
 
 签发：总裁 2026-12-01 19:04 会话令「出包b2」；02-版本与发布执行；`VERSION` 保持 `0.0.7`，今日第二包构建号为 `2`。
