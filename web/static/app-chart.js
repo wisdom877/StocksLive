@@ -1514,6 +1514,7 @@ function wkMonBarHtml(month, day) {
       <span class="wk-monv">${label}</span>
       <input type="date" class="wk-dateinput" data-mon-date value="${val}" aria-label="选择日期">
     </label>
+    ${d ? '<button type="button" class="wk-mmonth" data-monthscope>整月</button>' : ''}
     <button type="button" class="wk-mtoday" data-montoday>今天</button>`;
 }
 function renderMonBar() {
@@ -1530,6 +1531,8 @@ function renderMonBar() {
     renderWork();
     renderShift();
   };
+  const ms = box.querySelector("[data-monthscope]");
+  if (ms) ms.onclick = () => { state.wkDay = ""; renderWork(); renderShift(); };
   const tb = box.querySelector("[data-montoday]");
   if (tb) tb.onclick = () => {
     state.wkCal = wkToday().slice(0, 7);
@@ -1557,18 +1560,8 @@ function renderWork() {
   const shown = dayTasks.filter((t) => !sel || String(t.type_id) === String(sel))
     .slice().sort((a, b) => (a.due_at < b.due_at ? -1 : a.due_at > b.due_at ? 1 : 0));
   renderWkStat();
-  // 日历下面那条：现在是哪一天/哪个月、几项，以及切回整月/今天的开关
-  const bar = $("#wk-daybar");
-  if (bar) {
-    const n = shown.length;
-    const label = day
-      ? `${esc(day.slice(5).replace("-", "/"))} ${esc(bjWeekday(day))}${day === wkNow().slice(0, 10) ? " · 今天" : ""}`
-      : `${Number(month.slice(5))} 月`;
-    bar.innerHTML = `<span class="wk-dbl">${label} · <b>${n} 项</b></span>
-      <button type="button" class="wk-dbt" data-daytoggle>${day ? "整月" : "只看今天"}</button>`;
-    const tg = bar.querySelector("[data-daytoggle]");
-    if (tg) tg.onclick = () => { state.wkDay = day ? "" : wkToday(); renderWork(); };
-  }
+  // 原来日历下面那条「12/01 周二 · 今天 · N 项 ｜ 整月」已并进上面那行：
+  // 日期/今天/条数都跟顶部胶囊和下面的分组、chips 重复，「整月」开关挂在胶囊右边
 
   // 计数跟当前显示范围走：选中某一天就是那天的条数（否则「今天 0 项」旁边挂个「全部 131」很别扭），
   // 整月视图就是当月的条数
