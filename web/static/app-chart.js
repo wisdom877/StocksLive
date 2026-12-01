@@ -1481,14 +1481,67 @@ async function loadWork(force) {
 /* 日历翻月 / 点「今天」后，下方列表跟着换月：日历卡由 app-work 重渲染，
    所以在 document 上委托一次——翻到别的月份就回到「整月」视图，点今天就看今天 */
 document.addEventListener("click", (e) => {
-  const el = e.target && e.target.closest && e.target.closest("[data-calprev],[data-calnext],[data-caltoday]");
+  const el = e.target && e.target.closest
+    && e.target.closest("[data-calprev],[data-calnext],[data-caltoday],[data-showday]");
   if (!el) return;
+  if (el.hasAttribute("data-showday")) {
+    // 月历在「班表」页：轻点某天 → 回「安排」看那天；长按（会先弹班次层）不抢
+    setTimeout(() => {
+      try {
+        const sh = $("#sheet");
+        if (sh && !sh.classList.contains("hidden")) return;
+        renderWork();
+        if (typeof wkSetPane === "function") wkSetPane("sch");
+      } catch (err) {}
+    }, 60);
+    return;
+  }
   if (el.hasAttribute("data-caltoday")) state.wkDay = wkToday();
   else state.wkDay = "";
   setTimeout(() => { try { renderWork(); } catch (err) {} }, 0);
 }, true);
 
+/* 月份选择器（2026-12-01 总裁令）：从「班表」月历的表头拆出来，放在「安排」日程表上方；
+   占位与原来那条表头同高，左年份、右月份两枚下拉，中间偏右「今天」 */
+function wkMonBarHtml(month) {
+  const [y, m] = month.split("-").map(Number);
+  const nowY = Number(wkToday().slice(0, 4));
+  const ys = [];
+  for (let i = Math.min(y, nowY) - 2; i <= Math.max(y, nowY) + 2; i++) ys.push(i);
+  return `<label class="wk-monsel wk-ysel"><select id="wk-mony" aria-label="年份">${
+    ys.map((v) => `<option value="${v}"${v === y ? " selected" : ""}>${v} 年</option>`).join("")
+  }</select></label>
+    <label class="wk-monsel wk-msel"><select id="wk-monm" aria-label="月份">${
+    Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}"${i + 1 === m ? " selected" : ""}>${i + 1} 月</option>`).join("")
+  }</select></label>
+    <button type="button" class="wk-mtoday" data-montoday>今天</button>`;
+}
+function renderMonBar() {
+  const box = $("#wk-monbar");
+  if (!box) return;
+  const month = state.wkCal || wkToday().slice(0, 7);
+  box.innerHTML = wkMonBarHtml(month);
+  const onPick = () => {
+    const y = Number($("#wk-mony").value), m = Number($("#wk-monm").value);
+    state.wkCal = `${y}-${wkPad(m)}`;
+    if (state.wkDay && state.wkDay.slice(0, 7) !== state.wkCal) state.wkDay = "";
+    renderWork();
+    renderShift();
+  };
+  const sy = $("#wk-mony"), sm = $("#wk-monm");
+  if (sy) sy.onchange = onPick;
+  if (sm) sm.onchange = onPick;
+  const tb = box.querySelector("[data-montoday]");
+  if (tb) tb.onclick = () => {
+    state.wkCal = wkToday().slice(0, 7);
+    state.wkDay = wkToday();
+    renderWork();
+    renderShift();
+  };
+}
+
 function renderWork() {
+  renderMonBar();
   const listBox = $("#wk-list");
   const chipBox = $("#wk-types");
   if (!listBox || !chipBox) return;

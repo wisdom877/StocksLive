@@ -2380,13 +2380,8 @@ function wkCalHtml() {
       </button>`);
   }
   const s = wkShiftData();
-  return `<div class="wk-cal-h">
-      <button type="button" class="wk-cal-nav" data-calprev aria-label="上个月">‹</button>
-      <b>${y} 年 ${m} 月</b>
-      <button type="button" class="wk-cal-nav" data-calnext aria-label="下个月">›</button>
-      <button type="button" class="wk-cal-today" data-caltoday>今天</button>
-    </div>
-    <div class="wk-cal-dow">${["一", "二", "三", "四", "五", "六", "日"].map((x) => `<span>${x}</span>`).join("")}</div>
+  // 表头（‹ 年月 › 今天）已拆成独立组件放到「安排」页日程表上方：这里不再重复一套
+  return `    <div class="wk-cal-dow">${["一", "二", "三", "四", "五", "六", "日"].map((x) => `<span>${x}</span>`).join("")}</div>
     <div class="wk-cal-grid">${cells.join("")}</div>
     ${(function () {
       const today = wkToday();
@@ -2438,6 +2433,13 @@ function renderShift() {
   if (!card || !cal) return;
   card.innerHTML = shiftCardHtml();
   cal.innerHTML = wkCalHtml();
+  // 表头选择器已移到「安排」：这页只留一行月文字，避免「不知道看的是哪个月」
+  const mlab = $("#wk-cal-mlabel");
+  if (mlab) {
+    const mm = state.wkCal || wkToday().slice(0, 7);
+    const [my, mmn] = mm.split("-").map(Number);
+    mlab.textContent = `${my} 年 ${mmn} 月`;
+  }
   wkLoadCalData();
   const month = () => state.wkCal || wkToday().slice(0, 7);
   const shiftMonth = (n) => {
