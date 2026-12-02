@@ -186,8 +186,8 @@ final class MusicNow: NSObject {
         }
     }
 
-    /// 本机就是 CarPlay 接收端时，系统「音乐」的默认输出会被吸到虚拟 carAudio 路由，
-    /// 结果就是界面在播、车里/手机上都没声。这里和接收端一样把输出拉回物理扬声器。
+    /// 系统把「音乐」的默认输出吸到车载（carAudio）路由时，界面在播但手机上没声，
+    /// 这里把输出拉回物理扬声器。
     private func activatePlaybackSession() {
         let s = AVAudioSession.sharedInstance()
         let outputs = s.currentRoute.outputs.map { $0.portType }

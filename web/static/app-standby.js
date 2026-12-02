@@ -1969,10 +1969,6 @@ function sbDragStart(e) {
   s.dragLeft = track.scrollLeft;
   s.dragT = Date.now();
   s.dragV = 0;
-  s.cpStage = !!void 0 && void 0 && Math.abs(s.page - 6) <= 1;
-  if (s.cpStage) {
-    const w = track.clientWidth || 1;
-  }
 }
 
 function sbDragMove(e) {
@@ -1987,7 +1983,6 @@ function sbDragMove(e) {
   // 屏幕位移换回舞台的横轴位移（竖屏时舞台转了 90°，手指上滑就是下一张）
   const along = Math.cos(th) * dx + Math.sin(th) * dy;
   track.scrollLeft = s.dragLeft - along;
-  if (s.cpStage) void 0;
   const now = Date.now();
   const dt = Math.max(1, now - s.dragT);
   s.dragV = (-along) / dt;         // 舞台横轴上的速度（px/ms）
@@ -2004,10 +1999,6 @@ function sbDragEnd() {
   clearTimeout(s.swipeTimer);
   if (!track || !s.dragMoved) {
     // 只是点了一下没拖动：原生层若已经 grab 抬起，要原样放回，不能留在屏外悬着。
-    if (s.cpStage) {
-      s.cpStage = false;
-      const pw = (track && track.clientWidth) || 1;
-    }
     $("#sb").classList.remove("sb-swipe");
     sbHealPage();
     return;
@@ -2025,13 +2016,6 @@ function sbDragEnd() {
   page = Math.max(0, Math.min(SB_PAGES - 1, page));
   // 松手：原生画面沿着手指方向补完剩下的距离（和 sbGlide 同一条曲线、同一时长），
   // 滑出屏幕后才收起，所以不会再出现「页面滑完了画面才闪掉」。
-  if (s.cpStage) {
-    s.cpStage = false;
-    s.cpSettling = true;
-    const dist = Math.abs((6 - page) * w - (6 * w - track.scrollLeft));
-    const dur = Math.min(360, 150 + dist / 3);
-    setTimeout(() => { s.cpSettling = false; }, dur + 80);
-  }
   sbPageSet(page);
   s.scrollingAt = Date.now();
   sbGlide(page);

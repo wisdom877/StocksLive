@@ -1,10 +1,9 @@
 # 黄杨工作台 · StocksLive
 
-一个单仓库项目：**iOS 原生壳 + 行情/工作/待机 Web 前端 + 本机 CarPlay 接收端**。
+一个单仓库项目：**iOS 原生壳 + 行情/工作/待机 Web 前端**。
 
-- iOS App：Swift + WKWebView，承载行情页面、健康/专注/日程、待机页和本机 CarPlay。
+- iOS App：Swift + WKWebView，承载行情页面、健康/专注/日程与待机页。
 - Web 前端：FastAPI + 原生 JS（无构建步骤），入口 `web/app.py`。
-- CarPlay：私有 `CoreAccessories` 虚拟配件端点，走 iAP2 认证与 RTSP/H.264，画面由 `AVSampleBufferDisplayLayer` 显示。
 - CI：GitHub Actions 在每次 `main` 分支更新后自动构建**未签名 IPA**，产物在 Actions Artifact 中下载。
 - 当前构建号从 **1** 重新开始；完整上线步骤见 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)。
 
@@ -14,8 +13,7 @@
 
 ```
 .
-├── App/                     # iOS 原生壳、WebViewController、CarPlay 接收端
-│   └── CarPlay/             # 协议栈、身份加载、接收器、协调器（Identity 不入库）
+├── App/                     # iOS 原生壳、WebViewController、组件
 ├── Shared/  Widget/         # 共享代码与手表/小组件
 ├── web/                     # FastAPI 行情站点
 │   ├── app.py               # 主入口
@@ -30,7 +28,7 @@
 
 ## 部署手册
 
-完整版：[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)，包含服务器 systemd/nginx/HTTPS、数据库备份、`deploy2.py`、GitHub Actions、签名和 CarPlay 排障。
+完整版：[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)，包含服务器 systemd/nginx/HTTPS、数据库备份、`deploy2.py`、GitHub Actions 与签名。
 
 ## IPA 自动构建
 
@@ -38,23 +36,17 @@
 
 - 触发：推送到 `main`，或手动 `workflow_dispatch`
 - Runner：`macos-15-intel`
-- 步骤：安装 `xcodegen` → 注入 CarPlay 身份 → `./build-ipa.sh` → 上传 Artifact
+- 步骤：安装 `xcodegen` → `./build-ipa.sh` → 上传 Artifact
 - 产物：`StocksLive-unsigned-ipa` 中的 `StocksLive-unsigned.ipa`
 
 需要在仓库 Settings → Secrets and variables → Actions 配置：
 
 | Secret | 内容 |
 | --- | --- |
-| `CARPLAY_CERT_B64` | `certificate.p7b` 的 Base64 |
-| `CARPLAY_LEAF_B64` | `leaf.cer` 的 Base64 |
-| `CARPLAY_KEY_B64` | `private.x963` 的 Base64 |
 
 生成 Base64：
 
 ```bash
-base64 < App/CarPlay/Identity/certificate.p7b | tr -d '\n'
-base64 < App/CarPlay/Identity/leaf.cer        | tr -d '\n'
-base64 < App/CarPlay/Identity/private.x963    | tr -d '\n'
 ```
 
 本地构建：
@@ -93,12 +85,9 @@ python3 tools/deploy2.py backend  # Python + 重启 + 健康检查
 
 `tools/deploy.env` 已被忽略，不要把密码提交进仓库。
 
-## CarPlay 说明
-
-本机 CarPlay 接收端需要 iPhone 实际加入一个 Wi-Fi 网络，网络可以没有互联网，也可以是车机 Wi-Fi、路由器或另一台手机的热点；**自己开热点不能替代**加入 Wi-Fi 这一步。具体原因和替代方案见 `App/CarPlay/README.md`。
 
 ## 安全
 
-- 不提交：`App/CarPlay/Identity/`、`web/data/` 运行库与密钥、`web/android/*.keystore`、`tools/deploy.env`。
+- 不提交：`web/data/` 运行库与密钥、`web/android/*.keystore`、`tools/deploy.env`。
 - 所有生产密码、App Key、MFi 私钥都通过环境变量或 GitHub Secrets 注入。
 - 仓库保持私有；如需公开，先确认代码中的第三方许可证与 MFi 合规边界。

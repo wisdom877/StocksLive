@@ -22,8 +22,7 @@ html.wk-hd .topbar{
   /* 玻璃：iPad 顶栏原本铺实底 --bg，换成同一套玻璃 token（见文件末 HD 玻璃段） */
 }
 /* 顶栏背后的内容滚上来时不能透出日期/表格线，否则会出现「字压在字上」 */
-html.wk-hd .topbar .top-left,
-html.wk-hd .topbar .top-right:has(.icon-btn:not(.hidden)){border-radius:15px}
+html.wk-hd .topbar .top-left,html.wk-hd .topbar .top-right:has(.icon-btn:not(.hidden)){border-radius:15px}
 html.wk-hd .topbar .top-mid{height:44px}
 
 /* 主内容：从 720 放宽到 1120，短行文本仍保持可读；底部给悬浮 tabbar 留空间 */
@@ -37,10 +36,7 @@ html.wk-hd #main{
    HD 统一抬到悬浮导航上方，任何页面都不再出现半行字 */
 html.wk-hd .wk-next{bottom:calc(env(safe-area-inset-bottom, 0px) + 86px)}
 
-html.wk-hd .card,
-html.wk-hd .rows,
-html.wk-hd .idx,
-html.wk-hd .empty{border-radius:var(--hd-radius)}
+html.wk-hd .card,html.wk-hd .rows,html.wk-hd .idx,html.wk-hd .empty{border-radius:var(--hd-radius)}
 
 html.wk-hd .row{padding:15px 18px}
 html.wk-hd .section-head{margin-top:26px}
@@ -59,8 +55,7 @@ html.wk-hd .auth-card{max-width:360px}
 html.wk-hd .auth-logo{width:96px;height:96px;margin-bottom:28px}
 html.wk-hd .auth-title{font-size:34px}
 html.wk-hd .auth-form{margin-top:36px}
-html.wk-hd .auth-input,
-html.wk-hd .auth-btn{height:54px}
+html.wk-hd .auth-input,html.wk-hd .auth-btn{height:54px}
 
 /* 记录页：宽屏两列，卡片按自身高度排列；窄 iPad（744）仍保持一列 */
 @media (min-width:900px){
@@ -119,9 +114,7 @@ html.wk-hd .sheet-actions{margin-top:18px}
 
 /* 全局搜索 / 资讯：内容居中，两侧留白，不贴着 iPad 屏幕边 */
 html.wk-hd .gsearch{padding-left:var(--hd-pad);padding-right:var(--hd-pad)}
-html.wk-hd .gs-head,
-html.wk-hd .gs-body,
-html.wk-hd #gs-info{
+html.wk-hd .gs-head,html.wk-hd .gs-body,html.wk-hd #gs-info{
   width:100%;
   max-width:1000px;
   margin-left:auto;
@@ -156,8 +149,7 @@ html.wk-hd .wk-ov-scroll{
   padding-top:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 20px) + 66px + var(--wk-filh, 96px) + 30px);
 }
 html.wk-hd .wk-ov-body{max-width:1180px;margin-left:auto;margin-right:auto;width:100%}
-html.wk-hd .wk-ov-fil,
-html.wk-hd .wk-ov-scroll{width:auto}
+html.wk-hd .wk-ov-fil,html.wk-hd .wk-ov-scroll{width:auto}
 
 /* 工作页：日历和列表都放宽；底部按钮不压住最后一行 */
 html.wk-hd #view-work .wk-cal{max-width:100%}
@@ -176,11 +168,8 @@ html.wk-hd #sb.sb-land.sb-flip .sb-stage{
   transform-origin:50% 50%;
   transform:rotate(180deg);
 }
-html.wk-hd #sb .sb-set-grid{column-count:2}
-html.wk-hd #sb .sb-set-scroll{
-  padding-left:max(32px, calc(env(safe-area-inset-left) + 26px));
-  padding-right:max(32px, calc(env(safe-area-inset-right) + 26px));
-}
+
+
 html.wk-hd #sb .sb-peek-list{padding-left:max(28px, calc(env(safe-area-inset-left) + 24px));padding-right:max(28px, calc(env(safe-area-inset-right) + 24px))}
 
 /* 横屏 iPad 上，表单类弹层和手机一样贴底没有意义；让它们保持居中卡片 */
@@ -246,7 +235,7 @@ html.wk-hd #sb{
   --hd-art:clamp(180px, 28vh, 300px);
 }
 
-/* 所有普通待机页：统一安全区。CarPlay 页仍保持满屏 Hello，不套这个 padding。 */
+
 html.wk-hd #sb .sb-p{
   box-sizing:border-box;
   padding:clamp(76px, 7.2vh, 96px) clamp(26px, 3vw, 42px) clamp(52px, 5.5vh, 68px) clamp(74px, 7vw, 104px);
@@ -325,8 +314,7 @@ html.wk-hd #sb .sb-day-main{
   min-height:0;
   margin-top:0;
 }
-html.wk-hd #sb .sb-day-l,
-html.wk-hd #sb .sb-day-r{
+html.wk-hd #sb .sb-day-l,html.wk-hd #sb .sb-day-r{
   height:100%;
   min-height:0;
 }
@@ -382,8 +370,7 @@ html.wk-hd #sb .sb-wo{
   gap:var(--hd-gap);
   height:100%;
 }
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{
   height:100%;
   min-height:0;
   padding:clamp(26px, 3.2vw, 44px);
@@ -422,8 +409,7 @@ html.wk-hd #sb .sb-mu-body{
   justify-content:space-between;
 }
 html.wk-hd #sb .sb-mu-t{font-size:clamp(22px, 2.5vw, 34px)}
-html.wk-hd #sb .sb-mu-rail,
-html.wk-hd #sb .sb-mu-row{width:min(100%, 480px)}
+html.wk-hd #sb .sb-mu-rail,html.wk-hd #sb .sb-mu-row{width:min(100%, 480px)}
 
 /* ---------- 5 钟 + 日程：左右等高，日程行均分余下高度 ---------- */
 html.wk-hd #sb .sb-duo{
@@ -464,12 +450,9 @@ html.wk-hd #sb .sb-ag-row{
   min-height:calc(var(--sb-u) * 46px);
 }
 
-/* ---------- 6 CarPlay：保留极简 Hello，只把字号/提示位置按大屏重算 ---------- */
-html.wk-hd #sb .sb-hello-t{font-size:clamp(54px, 7.6vw, 112px)}
-html.wk-hd #sb .sb-hello-hint{
-  bottom:clamp(74px, 9vh, 108px);
-  font-size:clamp(12px, 1.15vw, 16px);
-}
+
+
+
 
 /* ---------- 竖屏 iPad：两栏一律改成上下两段，内容仍从左侧按钮通道右侧开始 ---------- */
 @media (orientation:portrait){
@@ -528,8 +511,7 @@ html.wk-hd #sb .sb-mu{
   justify-content:center;
 }
 html.wk-hd #sb .sb-mu-body{max-width:560px}
-html.wk-hd #sb .sb-mu-rail,
-html.wk-hd #sb .sb-mu-row{width:100%;max-width:560px}
+html.wk-hd #sb .sb-mu-rail,html.wk-hd #sb .sb-mu-row{width:100%;max-width:560px}
 html.wk-hd #sb .sb-mu-chip{
   min-width:96px;
   padding:0 clamp(16px, 1.5vw, 24px);
@@ -624,24 +606,21 @@ html.wk-hd #sb .sb-day-main{
   height:clamp(360px, 54vh, 520px);
   align-self:center;
 }
-html.wk-hd #sb .sb-day-l,
-html.wk-hd #sb .sb-day-r{height:100%}
+html.wk-hd #sb .sb-day-l,html.wk-hd #sb .sb-day-r{height:100%}
 
 /* 3 体能：左右卡同样收口，心率曲线在有限高度里吃满 */
 html.wk-hd #sb .sb-wo{
   height:clamp(380px, 56vh, 560px);
   align-self:center;
 }
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:100%}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:100%}
 
 /* 5 时钟+日程：日程卡按内容高度，不再拉满整屏 */
 html.wk-hd #sb .sb-duo{
   height:clamp(380px, 56vh, 560px);
   align-self:center;
 }
-html.wk-hd #sb .sb-duo-l,
-html.wk-hd #sb .sb-duo-r{height:100%}
+html.wk-hd #sb .sb-duo-l,html.wk-hd #sb .sb-duo-r{height:100%}
 html.wk-hd #sb .sb-ag{height:100%}
 
 /* 竖屏同样遵守自然高度，避免小屏上再次把卡片拉长 */
@@ -659,16 +638,13 @@ html.wk-hd #sb .sb-day-main{
   height:clamp(360px, 52vh, 480px);
   margin-block:auto;
 }
-html.wk-hd #sb .sb-day-l,
-html.wk-hd #sb .sb-day-r{height:100%}
+html.wk-hd #sb .sb-day-l,html.wk-hd #sb .sb-day-r{height:100%}
 
 html.wk-hd #sb .sb-wo{align-content:center}
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:clamp(340px, 50vh, 440px)}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:clamp(340px, 50vh, 440px)}
 
 html.wk-hd #sb .sb-duo{align-content:center}
-html.wk-hd #sb .sb-duo-l,
-html.wk-hd #sb .sb-duo-r{height:clamp(300px, 43vh, 360px)}
+html.wk-hd #sb .sb-duo-l,html.wk-hd #sb .sb-duo-r{height:clamp(300px, 43vh, 360px)}
 html.wk-hd #sb .sb-ag{flex:1 1 auto}
 html.wk-hd #sb .sb-ag-row{
   flex:0 0 56px;
@@ -697,9 +673,7 @@ html.wk-hd #sb{
   --hd-status:max(env(safe-area-inset-top, 0px), 32px);
   --hd-top:calc(var(--hd-status) + 56px);
 }
-html.wk-hd #sb .sb-p,
-html.wk-hd #sb .sb-p[data-p="3"],
-html.wk-hd #sb .sb-cal{padding-top:var(--hd-top)}
+html.wk-hd #sb .sb-p,html.wk-hd #sb .sb-p[data-p="3"],html.wk-hd #sb .sb-cal{padding-top:var(--hd-top)}
 html.wk-hd #sb .sb-back{top:calc(var(--hd-status) + 6px)}
 html.wk-hd #sb .sb-day-hd{top:calc(var(--hd-status) + 12px)}
 
@@ -717,8 +691,7 @@ html.wk-hd #sb .sb-day-hd .sb-cap{flex:0 1 auto}
 html.wk-hd #sb .sb-wo{
   height:clamp(340px, 50vh, 400px);
 }
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:100%}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:100%}
 html.wk-hd #sb .sb-wo-curve{
   flex:0 0 clamp(60px, 9vh, 90px);
   min-height:0;
@@ -730,8 +703,7 @@ html.wk-hd #sb .sb-wo-stats{
 }
 
 /* 5 日程：iPad 显示 4 条；行高固定 56，不再两条各占半张卡 */
-html.wk-hd #sb .sb-duo-l,
-html.wk-hd #sb .sb-duo-r{height:clamp(330px, 46vh, 380px)}
+html.wk-hd #sb .sb-duo-l,html.wk-hd #sb .sb-duo-r{height:clamp(330px, 46vh, 380px)}
 html.wk-hd #sb .sb-ag-row{
   flex:0 0 56px;
   height:56px;
@@ -741,14 +713,12 @@ html.wk-hd #sb .sb-ag-more{margin-top:8px}
 
 /* v14：体能卡给足内部高度，统计和区间图例不再掉出卡片底边 */
 html.wk-hd #sb .sb-wo{height:clamp(400px, 54vh, 460px)}
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:100%}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:100%}
 
 /* ---- HD 玻璃（值全部来自 glass.css 的 --gls-*，这里只把 iPad 的实底换成同一套玻璃） ---- */
 /* 深/浅主题各有一条 :root[data-theme] .topbar 的 background:none，比这里优先级高，
    所以顶栏要用同一条路径写回来，否则只剩模糊、没有底 */
-:root[data-theme="dark"].wk-hd .topbar,
-:root[data-theme="light"].wk-hd .topbar{
+:root[data-theme="dark"].wk-hd .topbar,:root[data-theme="light"].wk-hd .topbar{
   background:linear-gradient(180deg, var(--gls-card-hi) 0%, var(--gls-card-lo) 82%, transparent 100%);
   -webkit-backdrop-filter:var(--gls-f);backdrop-filter:var(--gls-f);
 }
@@ -775,12 +745,10 @@ html.wk-hd .sheet-body:has(.stock-tabs-wrap) .stock-tabs-wrap::before{
 
 /* v15：体能页回到整屏高度，卡片用明确高度，内部统计不再被页面 padding 挤出去 */
 html.wk-hd #sb .sb-wo{height:100%}
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:clamp(400px, 54vh, 460px)}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:clamp(400px, 54vh, 460px)}
 
 /* v16：体能卡再收到内容高度，去掉卡底 100px 空档 */
-html.wk-hd #sb .sb-wo-l,
-html.wk-hd #sb .sb-wo-r{height:clamp(340px, 48vh, 380px)}
+html.wk-hd #sb .sb-wo-l,html.wk-hd #sb .sb-wo-r{height:clamp(340px, 48vh, 380px)}
 
 /* v17：日历左栏所有卡片拉到同一右边界，不再一张长一张短 */
 html.wk-hd #sb #sb-cal-meta{
@@ -790,12 +758,10 @@ html.wk-hd #sb #sb-cal-meta{
 html.wk-hd #sb .sb-cal-l{justify-items:stretch}
 
 /* v18：日历卡在 1366 上不再被拉成 544px，统一收到 480 以内 */
-html.wk-hd #sb .sb-cal-l,
-html.wk-hd #sb .sb-cal-r{height:clamp(420px, 60vh, 480px)}
+html.wk-hd #sb .sb-cal-l,html.wk-hd #sb .sb-cal-r{height:clamp(420px, 60vh, 480px)}
 
 /* v19：日历页左栏内容顶对齐、BPM 胶囊压到与右卡同一条底边 */
-html.wk-hd #sb .sb-cal-l,
-html.wk-hd #sb .sb-cal-r{height:clamp(420px, 60vh, 520px)}
+html.wk-hd #sb .sb-cal-l,html.wk-hd #sb .sb-cal-r{height:clamp(420px, 60vh, 520px)}
 html.wk-hd #sb .sb-cal-l{justify-content:flex-start}
 html.wk-hd #sb .sb-cal-hr{margin-top:auto}
 
@@ -963,8 +929,7 @@ html.wk-hd #sb .sb-duo-f{
 html.wk-hd #sb .sb-cal{
   grid-template-columns:minmax(0, .74fr) minmax(0, 1.26fr);
 }
-html.wk-hd #sb .sb-cal-l,
-html.wk-hd #sb .sb-cal-r{
+html.wk-hd #sb .sb-cal-l,html.wk-hd #sb .sb-cal-r{
   height:clamp(500px, 68vh, 560px);
 }
 html.wk-hd #sb .sb-cal-md{
@@ -1064,8 +1029,7 @@ html.wk-hd #sb .sb-gc-dur{
   font-size:clamp(7.5px, .65vw, 9px);
   line-height:1.05;
 }
-html.wk-hd #sb .sb-gc-h,
-html.wk-hd #sb .sb-gc-x{display:none}
+html.wk-hd #sb .sb-gc-h,html.wk-hd #sb .sb-gc-x{display:none}
 html.wk-hd #sb .sb-gc.off .sb-gc-s{color:var(--sb-3);font-weight:400}
 html.wk-hd #sb .sb-gc.wk .sb-gc-s{color:var(--sb-1)}
 
@@ -1075,8 +1039,7 @@ html.wk-hd #sb .sb-gc.wk .sb-gc-s{color:var(--sb-1)}
 html.wk-hd #sb .sb-cal{
   grid-template-columns:minmax(0, .80fr) minmax(0, 1.20fr);
 }
-html.wk-hd #sb .sb-cal-l,
-html.wk-hd #sb .sb-cal-r{
+html.wk-hd #sb .sb-cal-l,html.wk-hd #sb .sb-cal-r{
   height:clamp(450px, 58vh, 500px);
 }
 html.wk-hd #sb .sb-cal-md{
@@ -1144,8 +1107,7 @@ html.wk-hd #sb .sb-gc-l{
 
 /* v29：卡再收一档后，月历网格要跟着卡高走，不能留下 38px 的死行高；
    480–520 的卡高刚好让六行日期有呼吸，又不至于把整页压满。 */
-html.wk-hd #sb .sb-cal-l,
-html.wk-hd #sb .sb-cal-r{
+html.wk-hd #sb .sb-cal-l,html.wk-hd #sb .sb-cal-r{
   height:clamp(480px, 60vh, 520px);
 }
 html.wk-hd #sb .sb-cal-r .sb-grid{
@@ -1172,11 +1134,7 @@ html.wk-hd #sb .sb-cal-r{
   padding:clamp(16px, 1.8vw, 24px);
 }
 /* 左列：日期、星期、交易日、信息卡、心率自上而下等距；不靠 margin 硬顶 */
-html.wk-hd #sb .sb-cal-md,
-html.wk-hd #sb .sb-cal-wk,
-html.wk-hd #sb #sb-cal-tr,
-html.wk-hd #sb #sb-cal-meta,
-html.wk-hd #sb .sb-cal-hr{margin-top:0}
+html.wk-hd #sb .sb-cal-md,html.wk-hd #sb .sb-cal-wk,html.wk-hd #sb #sb-cal-tr,html.wk-hd #sb #sb-cal-meta,html.wk-hd #sb .sb-cal-hr{margin-top:0}
 html.wk-hd #sb .sb-cal-hr{margin-bottom:0}
 /* 月份标题：年小、月大，像 Apple 日历的“五月” */
 html.wk-hd #sb .sb-cal-mh{
@@ -1263,9 +1221,7 @@ html.wk-hd #sb .sb-gc-s{
   letter-spacing:0;
 }
 html.wk-hd #sb .sb-gc.off .sb-gc-s{color:var(--sb-3);font-weight:400}
-html.wk-hd #sb .sb-gc-dur,
-html.wk-hd #sb .sb-gc-h,
-html.wk-hd #sb .sb-gc-x{display:none}
+html.wk-hd #sb .sb-gc-dur,html.wk-hd #sb .sb-gc-h,html.wk-hd #sb .sb-gc-x{display:none}
 
 /* 缩成半张面积后，右卡在右列垂直居中，底边与左列心率胶囊接近 */
 html.wk-hd #sb .sb-cal-r{align-self:center}
@@ -1322,7 +1278,7 @@ html.wk-hd #sb .sb-batt{
 /* 和歌词层同一个根因：HD 全局给 .sheet-head 上了渐变底 + 整幅 backdrop-filter，
    但这些整屏弹层的头部本来是透明、悬浮的，底下的内容会从胶囊后面穿过去。
    这里一次性覆盖全部整屏弹层，只保留标题/按钮自身的玻璃胶囊。 */
-html.wk-hd #sb :is(.sb-mlyr,.sb-mup,.sb-peek,.sb-set,.sb-due,.sb-cp-sheet) .sheet-head{
+html.wk-hd #sb :is(.sb-mlyr,.sb-mup,.sb-peek,.sb-due){
   background:none !important;
   -webkit-backdrop-filter:none !important;
   backdrop-filter:none !important;
@@ -1407,189 +1363,63 @@ html.wk-hd .wk-next{
   z-index:32;
 }
 
-/* ================= v43：HD CarPlay 页设置键从返回键下方脱开 ================= */
+
 /* 返回键底部 = --hd-status + 6 + 38u；设置键此前固定 56u，正好压在返回键上。
    这里把设置键放到返回键下方，留出一段明显间距，并和返回键中心对齐。 */
-html.wk-hd #sb .sb-set-btn{
-  left:calc(max(env(safe-area-inset-left, 0px), 24px) + calc(var(--sb-u) * 5px));
-  top:calc(var(--hd-status) + 6px + calc(var(--sb-u) * 38px) + calc(var(--sb-u) * 14px));
-}
 
-/* ================= v44：HD CarPlay 页设置键改为返回键右侧并排 ================= */
+
+
 /* 不再做左上竖排：设置键变成和返回键同高的小胶囊，横向排在返回键右侧，
    彻底消除“叠在返回键上/下方”的视觉。 */
-html.wk-hd #sb .sb-set-btn{
-  left:calc(max(env(safe-area-inset-left, 0px), 24px) + calc(var(--sb-u) * 48px));
-  top:calc(var(--hd-status) + 6px);
-  width:calc(var(--sb-u) * 52px);
-  height:calc(var(--sb-u) * 40px);
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.06em;
-}
 
-/* ================= v45：把 HD CarPlay 设置键与返回键之间的间距真正拉开 ================= */
+
+
 /* 48u 在真机玻璃投影下仍显得贴在一起；改为返回键右侧 28u 的空档。 */
-html.wk-hd #sb .sb-set-btn{
-  left:calc(max(env(safe-area-inset-left, 0px), 24px) + calc(var(--sb-u) * 66px));
-}
+
 
 /* ================= v46：HD 设置面板不再在左上角挂标题 ================= */
-/* 设置页左上角已有返回键 + 设置键，面板自身再浮一枚“CarPlay 设置”标题，
-   正好和两颗键叠在一起。HD 下直接收掉这枚标题，顶部只保留两颗键。 */
-html.wk-hd #sb .sb-set .sheet-head{
-  display:none !important;
-}
+
+
 
 /* ================= v48：HD 设置页两张卡片再下移，彻底避开顶部按钮 ================= */
 /* 顶部按钮底边 = --hd-status + 6 + 40u；v47 只留 18u，真机上玻璃投影仍会压到卡片上沿。
    这里把间距拉到 40u，按钮与第一张卡之间留出明确空白，不再有“贴在一起”的观感。 */
-html.wk-hd #sb .sb-set-scroll{
-  padding-top:calc(var(--hd-status) + 6px + calc(var(--sb-u) * 40px) + calc(var(--sb-u) * 40px));
-}
 
-/* ================= v49：HD CarPlay 视频态底部操作条 =================
-   车机画面是 16:9，上下本来就会留出黑边。把返回 / 设置 / 固定 / 翻转
-   全部收进底部黑边，不再压到车机原生画面；四颗键保持同一高度、同一玻璃材质。
-   底部操作条不额外加底板，避免在车机界面下面再出现一层“工具条”的 AI 感。 */
-html.wk-hd #sb.sb-cp-video{
-  --hd-cp-left:max(env(safe-area-inset-left, 0px), 24px);
-  --hd-cp-gap:8px;
-  --hd-cp-bottom:8px;
-  --hd-cp-h:42px;
-}
-html.wk-hd #sb.sb-cp-video .sb-back{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:var(--hd-cp-left);
-  width:var(--hd-cp-h);
-  height:var(--hd-cp-h);
-}
-html.wk-hd #sb.sb-cp-video .sb-set-btn{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 50px);
-  width:64px;
-  height:var(--hd-cp-h);
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-}
-html.wk-hd #sb.sb-cp-video .sb-pin{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 122px);
-  width:56px;
-  height:var(--hd-cp-h);
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-}
-html.wk-hd #sb.sb-cp-video .sb-flip{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 186px);
-  right:auto;
-  width:56px;
-  height:var(--hd-cp-h);
-  padding:0;
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-  border:.5px solid var(--sb-rim);
-  border-radius:999px;
-  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  color:var(--sb-2);
-  box-shadow:var(--sb-pill-sh);
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-}
+
+
+
+
+
+
+
 /* 视频态不需要页码圆点：底部已经是一条完整的操作行，圆点只会和按钮抢位置。 */
-html.wk-hd #sb.sb-cp-video .sb-dots{
-  display:none;
-}
+
 /* HD 的心率由原生 HeartRateRailView 浮在画面顶部，这里关掉网页右侧那条旧兜底，
    避免两个心率入口同时出现。 */
-html.wk-hd #sb.sb-cp-video .sb-cp-hr{
-  display:none !important;
-}
+
 /* 按钮移到底部后，设置面板顶部不再需要为左上两颗键让出 80u 的空白；
    只留状态栏安全区，面板直接从顶部展开。 */
-html.wk-hd #sb .sb-set-scroll{
-  padding-top:calc(var(--hd-status) + 14px);
-}
+
 
 /* 打开设置时只保留返回和设置；固定/翻转没有意义，也不该压在设置面板下面。 */
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-pin,
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-flip{
-  display:none !important;
-  opacity:0 !important;
-  visibility:hidden !important;
-  pointer-events:none !important;
-}
 
-/* ================= v50：HD CarPlay 底栏——去掉固定键空位，心率条改成网页自绘 =================
-   v49 按「返回 42 + 设置 64 + 固定 56 + 翻转 56」写死 left。可固定键在车机页
-   （sb-cp-nopin）是收起的，位置还留着，设置与翻转之间就空出一格。
-   这里把可见控件实际宽度作为唯一定位源：紧凑态 178，带固定 242，间隔统一 8；
-   心率条起点 = 按钮组右缘 + 12，且改成网页画的胶囊（同一套 --sb-fill/rim/pill-sh），
-   和设置、翻转同材质同透明度，不再出现「一颗亮一颗透」。
-   原生 HeartRateRailView 由网页发 rail show:0 收起，等包恢复时这里删掉两处 show 即可。 */
+
+
 /* 兜底：离开车机页后这条胶囊必须彻底不出现。
-   v50 的样式全部挂在 .sb-cp-video 下，一旦 hidden=false 残留（视频态退出时只清了类、
    没清 hidden），它就退回普通 div 的块级排版，横在待机页最顶部压状态栏——
    2026-11-29 真机左上角那条「♥ 66 BPM … 64–68」就是这么来的。 */
-html.wk-hd #sb .sb-cp-hband{
-  display:none;
-}
 
-html.wk-hd #sb.sb-cp-video .sb-cp-hband{
-  display:flex;
-  align-items:center;
-  gap:10px;
-  position:absolute;
-  left:calc(var(--hd-cp-left) + 182px);
-  right:max(env(safe-area-inset-right, 0px), 24px);
-  bottom:var(--hd-cp-bottom);
-  height:var(--hd-cp-h);
-  box-sizing:border-box;
-  padding:0 14px;
-  border:.5px solid var(--sb-rim);
-  border-radius:999px;
-  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  box-shadow:var(--sb-pill-sh);
-  color:var(--sb-2);
-  z-index:26;
-  -webkit-touch-callout:none;
-  transition:opacity .25s ease,transform .15s ease;
-}
-html.wk-hd #sb.sb-cp-video .sb-cp-hband[hidden]{display:none}
+
+
+
 /* 用户手动固定过（固定键恢复显示）时，按钮组仍是 242，心率条整体右移一格。 */
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-cp-hband{
-  left:calc(var(--hd-cp-left) + 246px);
-}
-html.wk-hd #sb.sb-cp-video .sb-set-btn{
-  width:56px;
-}
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-pin{
-  left:calc(var(--hd-cp-left) + 114px);
-}
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-flip{
-  left:calc(var(--hd-cp-left) + 178px);
-}
-html.wk-hd #sb.sb-cp-video.sb-cp-nopin .sb-flip{
-  left:calc(var(--hd-cp-left) + 114px);
-}
-html.wk-hd #sb.sb-land.sb-flip.sb-cp-video .sb-cp-hband{
-  transform:rotate(180deg);
-}
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-cp-hband{
-  display:none !important;
-}
+
+
+
+
+
+
+
 /* 条内排版：心率 / 数字 / 单位 / 区间 / 走势 / 本次范围，一条读完，不加分隔线 */
 html.wk-hd #sb .sb-hband-heart{
   flex:none;
