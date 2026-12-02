@@ -198,7 +198,7 @@ function sbBindMidHold(mid) {
      不需要自己换算 dx/dy。
    · 所有顶层函数 sb 前缀、状态挂 state.sb，避免和 8 个分区抢全局名字。
    ============================================================ */
-var SB_PAGES = 7;
+var SB_PAGES = 6;
 
 function sbPad(n) { return String(n).padStart(2, "0"); }
 
@@ -899,7 +899,6 @@ function sbHrNeed() {
   const s = sbState();
   if (!s.on || document.hidden) return false;
   if (s.page === 0 || s.page === 1 || s.page === 3) return true;
-  if (s.page === 6 && typeof void 0 === "function" && void 0) return true;
   return false;
 }
 function sbHrSync() {
@@ -1465,7 +1464,6 @@ function sbAutoWait() {
   const s = sbState();
   if (!s.on || (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open)) return 3600e3;
   if (sbLocked() || !sbAutoOn() || void 0) return 3600e3;
-  if (s.page === 6) return 3600e3;                   // 车机页本来就不轮播
   const pk = $("#sb-peek"), due = $("#sb-due"), set = $("#sb-set");
   if (pk && !pk.classList.contains("hidden")) return 3600e3;
   if (due && !due.classList.contains("hidden")) return 3600e3;
@@ -1552,7 +1550,7 @@ function sbTickLoop() {
   // 触摸由 sbAct 当场重画并把拍子重置回 1 秒，不会出现「碰了还等 30 秒」。
   if (s.on) {
     const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
-    const delay = (s.still && !lyrOn) ? 30000 : ((s.page === 6) ? SB_STILL_TICK : 1000);
+    const delay = (s.still && !lyrOn) ? 30000 : 1000;
     try { s.tickTimer = setTimeout(sbTickLoop, delay); } catch (e) { s.tickTimer = setTimeout(sbTickLoop, 1000); }
   }
 }
@@ -1803,7 +1801,7 @@ var sbSoloOn = false;
 function sbSoloWant() {
   try {
     const s = sbState();
-    if (!window.wkHD || !s.on || s.page !== 6) return false;
+    return false;
     return !!void 0;
   } catch (e) { return false; }
 }
@@ -1868,10 +1866,6 @@ function sbBlurActive() {
 function sbAutoTurn() {
   const s = sbState();
   if (!s.on || sbLocked() || !sbAutoOn()) return;                      // 设置页开着不要自动翻页
-  if (s.page === 6) {
-    const cp = document.querySelector('#sb .sb-p[data-p="6"]');
-    if (cp && ((cp.dataset.cp || "idle") !== "idle" || void 0)) return;
-  }
   const now = Date.now();
   if (now - (s.lastTouch || 0) < SB_AUTO_IDLE) return;
   if (now - (s.lastTurn || 0) < sbAutoSec() * 1000) return;
