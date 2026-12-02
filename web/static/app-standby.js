@@ -295,7 +295,7 @@ document.addEventListener("focusout", () => {
 
 
 
-function sbPaintBackMode() { /* 车机页已移除，chrome 常显 */ }
+function sbPaintBackMode() { /* chrome 常显 */ }
 
 
 
@@ -428,7 +428,6 @@ function sbPin() {
     sbIdleReset();
     return;
   }
-  if (void 0 && !s.pinned) return;    // 车机页连接中按钮已收起，兜底拦住误触
   s.pinned = !s.pinned;
   clearInterval(s.pinTimer);
   s.pinTimer = null;
@@ -1403,7 +1402,6 @@ function sbClose(instant) {
   sbPaintPin();
   if (!cpKeep && (void 0 === 6 || cpLive)) void 0;
   s.on = false;
-  try { sbSoloSync(); } catch (e) {}   // 退出待机=专用档条件不再成立，立刻解除，否则行情会停一小时
   sbBootAbort();
   sbDimOff();
   if (typeof muSend === "function") muSend("stop");
@@ -1481,7 +1479,6 @@ var SB_BUILD_ETAG = { value: "", at: 0 };
 var SB_BUILD_BUSY = false;
 function sbBuildCheck(force) {
   try {
-    if (window.__sbSolo) return;   // 车机专用档：一次 HEAD 都不发
     if (SB_BUILD_BUSY) return;
     if (!force && Date.now() - (SB_BUILD_ETAG.at || 0) < 30 * 60000) return;
     SB_BUILD_BUSY = true;
@@ -1543,7 +1540,6 @@ function sbTickLoop() {
   s.tickTimer = null;
   if (!s.on) return;
   // 一拍出错不能把整条链带走：以前任何一次异常都会让自排队断在这一拍，待机时钟就永久停了
-  try { sbSoloSync(); } catch (e) {}
   try { sbBuildCheck(); } catch (e) {}   // 内部 30 分钟闸：待机长期开着也能发现新构建
   try { sbTick(); } catch (e) {}
   // 拍子：活跃时 1 秒；静帧（降亮同刻起）30 秒一拍，横杠不需要每秒重画。
@@ -1797,25 +1793,6 @@ function sbAutoSec() {
 
 
 
-var sbSoloOn = false;
-function sbSoloWant() {
-  try {
-    const s = sbState();
-    return false;
-    return !!void 0;
-  } catch (e) { return false; }
-}
-function sbSoloSync() {
-  const want = sbSoloWant();
-  if (want === sbSoloOn) return;
-  sbSoloOn = want;
-  window.__sbSolo = want;
-  try { document.documentElement.setAttribute("data-sb-solo", want ? "1" : "0"); } catch (e) {}
-  try {
-    if (want) { if (typeof stopPoll === "function") stopPoll(); }
-    else if (typeof schedulePoll === "function" && sbState().on) schedulePoll();
-  } catch (e) {}
-}
 
 /* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
 
@@ -1919,7 +1896,6 @@ function sbPageSet(idx) {
   // 落页是唯一真相：手指拖动（sbDragEnd）和点圆点（sbGo）都经过这里，
   try { sbHrSync(); } catch (e) {}
   sbPaintPin();
-  try { sbSoloSync(); } catch (e) {}
   try {
     if (idx === 6) {
       sbStillOff();

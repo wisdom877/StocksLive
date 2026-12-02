@@ -724,7 +724,6 @@ let autoNoteTimer = null;
 function watchAutoNotes() {
   if (autoNoteTimer) return;
   autoNoteTimer = setInterval(async () => {
-    if (state.view !== "note" || document.hidden || window.__sbSolo) return;
     const ae = document.activeElement;
     if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
     const sh = $("#sheet");
@@ -1094,7 +1093,6 @@ function nextResumeAt() {
 }
 
 function pollDelay() {
-  if (window.__sbSolo) return 3600000;
   if (!isQuoteView()) return 60000;
   // 盘中 15 秒一拍：列表本身已经是单元格级更新（patchBoardQuotes），一秒内价格变不动几次；
   // 详情页还有 SSE 3 秒推送兜住细看，列表按 15 秒刷新，射频唤醒直接砍半。
@@ -1127,7 +1125,6 @@ async function refreshVisible(silent) {
 
 async function runPoll() {
   if (!["feed", "hold", "watch"].includes(state.view)) return;
-  if (window.__sbSolo) return schedulePoll(3600000);   // 车机专用档：一个字节都不拉
   // 行情页切到后台：一切功能停掉（不排下一拍、不留 60 秒复查），回前台 visibilitychange 立刻接回
   if (holdBgFrozen()) { state.holdBgStop = true; stopPoll(); return; }
   // 其它页在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着

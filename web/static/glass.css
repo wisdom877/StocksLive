@@ -8,7 +8,7 @@
 /* ---- 默认 = 标准（深色）：没写 data-glass 时也成立 ---- */
 :root{
   --gls-f:blur(12px) saturate(1.7);
-  --gls-f-lg:blur(12px) saturate(1.6);      /* 大面板封顶 20px，车机上再高就是白烧 GPU */
+  --gls-f-lg:blur(12px) saturate(1.6);      /* 大面板封顶 20px，再高就是白烧 GPU */
   --gls-fill-hi:rgba(255,255,255,.10);
   --gls-fill-lo:rgba(255,255,255,.045);
   --gls-card-hi:rgba(255,255,255,.075);
@@ -39,7 +39,7 @@ html[data-glass="deep"]{
   --gls-hi:inset 0 1px 0 rgba(255,255,255,.34),inset 0 -.5px 0 rgba(255,255,255,.06);
   --gls-sh:0 8px 22px rgba(0,0,0,.42),0 1px 4px rgba(0,0,0,.28);
 }
-/* 实心：不跑滤镜，纯色 + 顶面高光。车机掉帧 / 关玻璃时用它，观感等于原来的磨砂 */
+
 html[data-glass="solid"]{
   --gls-f:none; --gls-f-lg:none;
   --gls-fill-hi:rgba(56,56,60,.92); --gls-fill-lo:rgba(38,38,42,.94);

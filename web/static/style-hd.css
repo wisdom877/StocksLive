@@ -243,7 +243,7 @@ html.wk-hd #sb .sb-p{
 html.wk-hd #sb .sb-p[data-p="3"]{
   padding:clamp(76px, 7.2vh, 96px) clamp(26px, 3vw, 42px) clamp(52px, 5.5vh, 68px) clamp(74px, 7vw, 104px);
 }
-html.wk-hd #sb .sb-p[data-p="6"]{padding:0}
+
 html.wk-hd #sb .sb-glass{border-radius:var(--hd-radius)}
 
 /* ---------- 0 日历：日期区 + 整高月历 ---------- */
@@ -466,7 +466,6 @@ html.wk-hd #sb .sb-ag-row{
   html.wk-hd #sb .sb-p[data-p="3"]{
     padding:clamp(72px, 6.8vh, 92px) clamp(18px, 4vw, 30px) clamp(58px, 6vh, 74px) clamp(62px, 8.5vw, 86px);
   }
-  html.wk-hd #sb .sb-p[data-p="6"]{padding:0}
 
   html.wk-hd #sb .sb-cal{
     grid-template-columns:1fr;
@@ -1405,9 +1404,7 @@ html.wk-hd .wk-next{
 
 
 
-/* 兜底：离开车机页后这条胶囊必须彻底不出现。
-   没清 hidden），它就退回普通 div 的块级排版，横在待机页最顶部压状态栏——
-   2026-11-29 真机左上角那条「♥ 66 BPM … 64–68」就是这么来的。 */
+
 
 
 
