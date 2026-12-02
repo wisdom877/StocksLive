@@ -1094,7 +1094,6 @@ function nextResumeAt() {
 }
 
 function pollDelay() {
-  // HD 车机专用档：CarPlay 连着且车机页定住，行情轮询全停（退出由 sbSoloSync 调 schedulePoll 恢复）
   if (window.__sbSolo) return 3600000;
   if (!isQuoteView()) return 60000;
   // 盘中 15 秒一拍：列表本身已经是单元格级更新（patchBoardQuotes），一秒内价格变不动几次；

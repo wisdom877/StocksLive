@@ -241,38 +241,19 @@ function sbState() {
 function sbIsOn() { return !!(state.sb && state.sb.on); }
 
 /* ---------- 建 DOM（只建一次） ---------- */
-/* ---------- CarPlay：第 7 页是壳的原生图层，网页只做入口与状态 ---------- */
-var SB_CP_LAST = -1;
+
 /* 壳报上来的能力位：目前只有 stage（原生画面能跟手滑出 / 滑回）。旧壳没有这一位，
    网页就退回原来「一把收起」的做法，不能对着不认识的壳发新指令。 */
-var sbCpCaps = {};
+
 /* 读不到系统 SSID 时的占位网络名：壳的 ReceiverConfiguration 只要求非空且 ≤32 字节。 */
-var SB_CP_PLACEHOLDER = "CarPlay";
+
 
 /* 现场取证：长按到连接这条链上每一步都发一个 1px 请求，落到 nginx access log，
    这样不必靠猜——哪一步没打出来，断点就是哪一步。目标路径是 404，不影响业务。 */
-function sbCpTrace(tag) {
-  try {
-    const img = new Image();
-    img.width = 1; img.height = 1;
-    img.src = "/stocks/cptrace/" + tag + ".gif?t=" + Date.now();
-  } catch (e) {}
-}
 
-function sbCarPlayMsg(payload) {
-  try {
-    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkCarPlay;
-    if (h) { h.postMessage(payload); return true; }
-  } catch (e) { /* 浏览器预览没有壳 */ }
-  return false;
-}
 
-/* ---------- 键盘态（2026-11-29） ----------
-   待机里打开 CarPlay 设置要先填 Wi-Fi，键盘一弹有两件事会出事：
-   ① 视口变矮 → sbLayout 按新的 innerHeight 重排，舞台与 --sb-u 一起缩水，整页像被压扁；
-   ② 表单是两栏平铺在整屏高上，键盘盖住下半截，按钮和输入行掉到键盘后面。
-   处理：输入框一聚焦就冻结尺寸（布局函数直接 return），只把表单改成单列贴顶，靠自身滚动
-   把输入行留在键盘上面；失焦且确实没人再打字时，才按恢复后的视口重排一次。 */
+
+
 function sbTyping() {
   const ae = document.activeElement;
   const box = $("#sb");
@@ -290,10 +271,6 @@ function sbKbPaint() {
   const on = sbTyping();
   if (box.classList.contains("sb-kb") === on) return;
   box.classList.toggle("sb-kb", on);
-  if (on) {
-    const body = $(".sb-cp-body");
-    if (body) body.scrollTop = 0;     // 输入行贴到可见区顶部，别藏在键盘后面
-  }
 }
 document.addEventListener("focusin", () => {
   if (!sbState || !sbState().on) return;
@@ -311,592 +288,62 @@ document.addEventListener("focusout", () => {
   }, 280);
 }, true);
 
-function sbCpWant() {
-  try { return localStorage.getItem("sbCpWant") === "1"; } catch (e) { return false; }
-}
-function sbCpWantSet(on) {
-  try { localStorage.setItem("sbCpWant", on ? "1" : "0"); } catch (e) {}
-  if (on) sbCpBeatStart(); else sbCpBeatStop();
-  // 「想连车机」是视频态判定的一部分：意图一变，专用档与降亮要立刻重判，不等 60 秒那一拍
-  try { sbSoloSync(); } catch (e) {}
-  try { sbDimArm(); sbStillArm(); } catch (e) {}
-}
 
-/* CarPlay 里左上角就是右上角那颗叉：和待机返回键一样长按走满一圈才退出。 */
-function sbCarPlayClose() {
-  const s = sbState();
-  s.cpClosing = true;
-  sbCpRetryClear();
-  sbCpWantSet(false);
-  sbSetClose(true);
-  try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-  sbCarPlaySet("idle", "");
-  s.cpClosing = false;
-  sbPaintBackMode();
-}
 
-/* 左上位在 CarPlay 出画面时换成叉；其余时候仍是长按退出的返回箭头。 */
-/* CarPlay 正在显示原生视频时，下面这层网页只负责 chrome、时钟和兜底心率卡。
-   其余每秒绘制（音乐、歌词、健康、专注、轮播和数据刷新）都被原生画面遮住，
-   继续跑只会和视频抢主线程。 */
-function sbCarPlayVideoOn() {
-  const s = sbState();
-  if (!s.on || s.page !== 6) return false;
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  // data-cp 是上一次会话留下的残影也可能还是 "video"：必须同时有「这一轮想要车机」的意图，
-  // 否则重开待机后会误判成画面还在，降亮/轮询全被压住。
-  return !!page && page.dataset.cp === "video" && sbCpWant();
-}
 
-function sbPaintBackMode() {
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const s = sbState();
-  // 车机态 chrome 只在车机页出现：连着但人在别的轮播页时，返回键要退回普通返回箭头，
-  // 否则左上角会挂着一颗点了也没用的叉。
-  const video = !!page && s.page === 6 && (page.dataset.cp === "video" || sbCpWant());
-  const b = $("#sb-back"), box = $("#sb");
-  if (box) box.classList.toggle("sb-cp-video", video);
-  if (b) {
-    // 车机页左上角不再单独变成一颗叉：整页和其它待机页同一颗返回箭头，
-    // 长按同样是「退出待机」，行为不再分叉。
-    b.classList.remove("is-x");
-    b.setAttribute("aria-label", "长按退出待机");
-  }
-  // 兜底：车机视频层的状态回调偶发晚到/乱序时，CSS 类可能被短暂抹掉。
-  // 这里直接给四颗 chrome 写内联可见性，确保返回 / 固定 / 翻转 / 设置不会只剩一颗。
-  const top = $("#sb .sb-top");
-  const chrome = [b, $("#sb-pin"), $("#sb-flip"), $("#sb-set-btn")];
-  if (top) {
-    top.style.opacity = video ? "1" : "";
-    top.style.visibility = video ? "visible" : "";
-    top.style.pointerEvents = video ? "auto" : "";
-    top.style.zIndex = video ? "26" : "";
-  }
-  chrome.forEach((el) => {
-    if (!el) return;
-    el.style.opacity = video ? "1" : "";
-    el.style.visibility = video ? "visible" : "";
-    el.style.pointerEvents = video ? "auto" : "";
-    el.style.zIndex = video ? "26" : "";
-  });
-}
 
-/* 切后台回来不再要求重新长按：只要这一轮 CarPlay 是用户开着的，就自动续上。 */
-var sbCpResumeAt = 0;
-function sbCpResume() {
-  const s = sbState();
-  if (!s.on || document.hidden || !sbCpWant() || !sbCpAutoOn()) return;
-  if (sbSetIsOpen()) return;                      // 设置页里改信息时先别自动续连
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const st = (page && page.dataset.cp) || "idle";
-  // 视频/已连接不打扰；等待态（starting/auth/ready/waiting/listening）只有在原地卡了
-  // 8 秒以上才算「对端没了」——iPad 被清后台、断网时壳不一定立刻回错误，
-  // 界面就一直停在「等待 iPad 确认」，人只能手动点。回到前台也走这条，自动重来。
-  if (st === "video" || st === "connected") return;
-  if (st === "starting" || st === "auth" || st === "ready" || st === "waiting" || st === "listening") {
-    const at = Number((page && page.dataset.cpat) || 0);
-    if (!at || Date.now() - at < 3000) return;
-    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-    sbCarPlaySet("idle", "");
-  }
-  if (Date.now() - sbCpResumeAt < 2600) return;
-  sbCpResumeAt = Date.now();
-  sbCarPlayStart();
-}
+
+
+
+function sbPaintBackMode() { /* 车机页已移除，chrome 常显 */ }
+
+
+
 
 /* iPad 横屏的心率一律用网页那条。壳在 beginReceiver / beginRemote 时会把 railShow 重置回 true，
    光在 video 回调里发一次 show:0 不够——新会话一开原生条又会冒出来跟网页条叠一起。
    这里在视频期间每 8 秒幂等补一次，离开视频自己停。 */
-var sbCpRailHoldTimer = 0;
-function sbCpRailHold(on) {
-  if (!on) { clearInterval(sbCpRailHoldTimer); sbCpRailHoldTimer = 0; return; }
-  if (sbCpRailHoldTimer) return;
-  const tick = () => {
-    if (!sbCpVideo() || !sbCpHd()) { sbCpRailHold(false); return; }
-    sbCarPlayMsg({ cmd: "rail", show: 0 });
-  };
-  tick();
-  sbCpRailHoldTimer = setInterval(tick, 8000);
-}
+
+
 
 /* 断网 / 对端先停 / 系统杀会话之后的重连：不要求人再滑回本页长按。
    前台退避 3–6 秒（前 20 次），之后 20 秒、>24 次 60 秒；后台统一放慢到 15 秒一次。 */
-var sbCpRetryTimer = 0;
-function sbCpRetryClear() {
-  clearTimeout(sbCpRetryTimer); sbCpRetryTimer = 0;
-  sbState().cpRetryN = 0;
-}
-function sbCpRetryArm() {
-  // iPad 的后台宽限期（约几秒）里网页定时器还会跑一拍：这一拍要是发了 startReceiver，
-  // 就把自己这边还活着的会话拆了——真机 14:58:19 进后台、14:58:21 就是这样重启的。
-  // iPhone 不拦，它要靠后台重连；iPad 一律等回前台再说。
-  if (document.hidden && sbCpHd()) return;
-  const s = sbState();
-  if (sbCpRetryTimer) return;
-  if (sbSetIsOpen()) return;                      // 设置页开着：暂停自动重连，等人保存
-  if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
-  // iPhone 投 iPad：正常断流由壳拉回（心跳 + 发现 + recover），网页只在壳明确放弃时接手。
-  if (sbCpNativeOwns()) {
-    const p0 = document.querySelector('#sb .sb-p[data-p="6"]');
-    if (((p0 && p0.dataset.cp) || "idle") !== "failed") return;
-  }
-  // 后台也守：外放音响在放时 App 靠音频维持存活，网页定时器不会被冻；
-  // 真被系统挂起时定时器本来就不走，这里放行不会有多余动作。
-  // iPad 接收端的画面只存在于待机第 7 页，退出待机就没地方放，不盲起重连；
-  // iPhone 远程主机不发画面，退出待机也该继续守着重连（以前这里要求 s.on，退待机就永不重连）。
-  if (!s.on && sbCpHd()) return;
-  const n = (Number(s.cpRetryN) || 0) + 1;
-  s.cpRetryN = n;
-  // 只要「iPad 开着待机 + 这台手机连过它 + 手机进程还活着」就一直在连：
-  // 前 30 次 1.2 秒起，30–60 次 3 秒，之后 6 秒；不再有 60 秒那档。
-  const delay = (n > 60 ? 6 : (n <= 30 ? Math.min(2, 0.6 + n * 1.2) : 3)) * 1000;
-  // 后台也守：保活音频在放时进程还在，没必要放到 10 秒。
-  const wait = document.hidden ? Math.max(delay, 3000) : delay;
-  sbCpRetryTimer = setTimeout(() => {
-    sbCpRetryTimer = 0;
-    const cur = sbState();
-    if (!sbCpWant() || !sbCpAutoOn() || cur.cpClosing) return;
-    if (!cur.on && sbCpHd()) return;
-    const page = document.querySelector('#sb .sb-p[data-p="6"]');
-    const st = (page && page.dataset.cp) || "idle";
-    if (st !== "idle" && st !== "failed") return;
-    sbCarPlayStart();
-  }, wait);
-}
 
-/* 与待机页解耦的兜底节拍：iPhone 退出待机后没有任何页面事件会再触发重连，
-   这里每 4 秒看一眼：状态掉回 idle/failed 就交给 sbCpRetryArm 按退避重来；
-   卡在 starting/auth/ready/waiting 超过 3 秒也当断了处理，不在等待态里干耗。 */
-var sbCpBeatTimer = 0;
-function sbCpBeatStart() {
-  if (sbCpBeatTimer) return;
-  sbCpBeatTimer = setInterval(() => {
-    if (document.hidden && sbCpHd()) return;
-    const s = sbState();
-    if (!sbCpWant() || !sbCpAutoOn() || s.cpClosing) return;
-    // 后台不拦：外放音响在放时 App 带音频存活，定时器照走；真挂了也不会执行。
-    if (sbSetIsOpen()) return;                    // 设置页开着：别把人在改的连接信息顶掉
-    const page = document.querySelector('#sb .sb-p[data-p="6"]');
-    const st = (page && page.dataset.cp) || "idle";
-    const waiting = (st === "starting" || st === "auth" || st === "ready" || st === "waiting");
-    // 等待态卡住：握手没有回调就自己收掉重来，不用等人滑回待机页按 22 秒长等。
-    if (waiting) {
-      if (document.hidden) return;
-      const at = Number(page.dataset.cpat) || 0;
-      // iPhone 投 iPad 时壳自己每 3 秒重发、最多 8 轮才放弃，网页 12 秒才收一次兜底，
-      // 否则两边一起拆，永远停在「开始—拆掉—再开始」。
-      const limit = sbCpNativeOwns() ? 12000 : 5000;
-      if (at && Date.now() - at > limit) {
-        try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-        sbCarPlaySet("failed", "连接超时，正在自动重试");
-      }
-      return;
-    }
-    if (s.on && s.page === 6) return;             // 待机页正停在车机页，原有路径已接管
-    if (sbCpHd()) return;                         // iPad 接收端只在待机页里有画面
-    sbCpRetryArm();
-  }, 4000);
-}
-function sbCpBeatStop() {
-  clearInterval(sbCpBeatTimer); sbCpBeatTimer = 0;
-}
 
-var sbCpWaitTimer = 0, sbCpWaitAt = 0;
-function sbCpWaitArm(state) {
-  clearTimeout(sbCpWaitTimer); sbCpWaitTimer = 0;
-  if (state !== "starting" && state !== "auth" && state !== "ready" && state !== "waiting") return;
-  if (sbCpNativeOwns()) return;        // 壳主导：握手慢由壳 3 秒重发，网页不拆
-  sbCpWaitAt = Date.now();
-  sbCpWaitTimer = setTimeout(() => {
-    const page = document.querySelector('#sb .sb-p[data-p="6"]');
-    const st = page && page.dataset.cp;
-    if (!sbState().on) return;
-    if (st !== "starting" && st !== "auth" && st !== "ready" && st !== "waiting") return;
-    // 原生探测/握手没有回调时，网页不能陪着无限等。到点主动收掉会话，再自动重来。
-    // 但后台不算：切后台时握手本来就会停摆，按超时收会话等于「一切后台就断」。
-    if (document.hidden) return;
-    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-    sbCarPlaySet("failed", "连接超时，正在自动重试");
-  }, 5000);
-}
+
+
+
+
+
+
+
+
 
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden) return;
-  clearTimeout(sbCpWaitTimer); sbCpWaitTimer = 0;
-  clearTimeout(window.__sbCpWaitHintT); window.__sbCpWaitHintT = 0;
+  clearTimeout(void 0); __sbGoneVar = 0;
 });
 
-function sbCarPlaySet(state, message) {
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  if (!page) return;
-  // 非 stats / caps 的状态变化都记一次进入时间：节拍靠它判断是否卡在等待态。
-  if (state !== "stats" && state !== "caps") page.dataset.cpat = String(Date.now());
-  if (state === "caps") {
-    sbCpCaps = {};
-    (message || "").split(",").forEach((k) => { const t = k.trim(); if (t) sbCpCaps[t] = true; });
-    return;
-  }
-  // 每秒一行运行状态（原生 videoQueue 的实测值）：只写设置页底部那行，不参与状态机。
-  if (state === "stats") {
-    const stats = $("#sb-cp-stats");
-    if (stats) { stats.textContent = message || ""; stats.classList.remove("hidden"); }
-    return;
-  }
-  const s = sbState();
-  const prev = page.dataset.cp;
-  // 失败不再等于用户放弃：只要这一轮是用户开的、自动续连没关，就保留 Want 并交给重试器。
-  // 只有用户没开过 / 关了自动续连时才回到 idle，避免页面被一条死路永久占着。
-  if (state === "failed") {
-    if (!sbCpWant() || !sbCpAutoOn()) sbCpWantSet(false);
-    // 只撤销自动固定；用户手动点的固定不能被一次握手失败清掉。
-    if (s.pinAuto) sbPinAuto(false);
-    // 投 iPad 时壳已经自己把会话收干净了，这里再补一刀 stop 会把壳的断线保活一并关掉，
-    // 重建前的空窗里进程就可能被系统挂起。交给壳自己收。
-    if (!sbCpNativeOwns()) { try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {} }
-  }
-  if (state === "starting" || state === "video") window.__sbCpNeedWifi = false;
-  page.dataset.cp = state;
-  page.classList.toggle("sb-cp-live", state === "video");
-  try { sbHrSync(); } catch (e) {}
-  try { sbSoloSync(); } catch (e) {}
-  try { sbDimArm(); sbStillArm(); } catch (e) {}
-  sbPaintPin();
-  sbCpWaitArm(state);
-  if (state === "idle" || state === "failed") {
-    const stats = $("#sb-cp-stats");
-    if (stats) { stats.classList.add("hidden"); stats.textContent = ""; }
-  }
-  const box = $("#sb");
-  if (box) box.classList.toggle("sb-cp-failed", state === "failed");
-  const videoChrome = s.page === 6 && (state === "video" || sbCpWant());
-  if (box) box.classList.toggle("sb-cp-video", videoChrome);
-  if (state === "video") {
-    sbCplGuideArmed = true;
-    sbCplGuideUntil = 0;
-    clearTimeout(sbCplGuideTimer);
-  } else {
-    sbCplGuideArmed = false;
-    sbCplGuideUntil = 0;
-    clearTimeout(sbCplGuideTimer);
-    const hr = $("#sb-cp-hr");
-    if (hr) hr.classList.remove("guiding");
-  }
-  if (state !== "video" && state !== "starting" && state !== "auth" && state !== "ready" && !sbSetIsOpen()) sbSetClose(true);
 
-  // 原生右上角的叉 → 网页左上角的叉：网页接管后让壳把原生那颗收起来。
-  if (state === "video") sbCarPlayMsg({ cmd: "chrome", close: 0 });
-
-  if (state === "video") {
-    sbCpWantSet(true);
-    sbCpRetryClear();
-    // 不再自动「固定」页面：车机连着时也要能左右轮播，离页用 overlay 收起而不是 stop。
-    // 只有这一轮刚接通时才把页面带回来；已经在别的轮播页上时不要把人拽走。
-    if (s.on && s.page !== 6 && prev !== "video") { s.page = 6; sbGo(6, true); }
-    // 视频层已经在了，底部心率胶囊必须复位；之前拖动离页发过 show:0 的会话不该一直吞掉它。
-    // 2026-11-29：iPad 横屏底栏的心率改成网页自绘的胶囊（与设置/翻转同材质），
-    // 原生 HeartRateRailView 收起，否则两颗材质、透明度不同的胶囊并排出现。
-    if (sbCpHd()) { sbCpRailHold(true); sbCpHeartBandPaint(); }
-  } else {
-    sbCpRailHold(false);
-    const band = $("#sb-cp-hband");
-    if (band) band.hidden = true;
-  }
-  if (state === "waiting" && !sbCpHd()) {
-    // iPhone 投 iPad 卡在「等待 iPad 确认连接」：最常见不是网络，是人把 iPad 地址填成了旧的。
-    // 6 秒还等不到，就把「你填的是哪个地址」摆到提示行上，并让人能一点进设置改。
-    clearTimeout(window.__sbCpWaitHintT);
-    window.__sbCpWaitHintT = setTimeout(() => {
-      const p = document.querySelector('#sb .sb-p[data-p="6"]');
-      if (!p || p.dataset.cp !== "waiting") return;
-      const hint = $("#sb-cp-hint");
-      if (!hint) return;
-      const peer = sbCpPeer();
-      hint.textContent = `一直等不到：核对 iPad 屏幕底部的地址（现在填 ${peer.host || "空"}:${peer.port}）`;
-      hint.onclick = () => sbSetOpen();
-      sbCpTrace("waitHint");
-    }, 6000);
-  } else {
-    clearTimeout(window.__sbCpWaitHintT);
-  }
-  if (state === "connected") {
-    sbCpWantSet(true);
-    sbCpRetryClear();
-  }
-  if (state === "starting" || state === "auth" || state === "ready" || state === "waiting" || state === "listening") {
-    clearTimeout(sbCpRetryTimer); sbCpRetryTimer = 0;
-  }
-
-  // 原生叉自己点掉时也会回 idle；靠文案区分“进后台被停”和“用户主动停止”。
-  if (state === "idle" && prev === "video" && !s.cpClosing && !document.hidden && !/后台/.test(message || "")) {
-    // 网络/对端异常断开：不再把 Want 清掉、也不撤销固定，直接走自动重连。
-    sbCpRetryArm();
-  } else if ((state === "idle" || state === "failed") && !sbCpWant() && s.pinAuto) {
-    sbPinAuto(false);
-  }
-  if ((state === "idle" || state === "failed") && sbCpWant() && sbCpAutoOn() && !s.cpClosing) {
-    sbCpRetryArm();
-  }
-  // 本机会话停了就把待机保活还回去（重连期间 Want 仍为真，等真正收尾再还）。
-  if ((state === "idle" || state === "failed") && !sbCpWant()) sbCpAudioYield(false);
-
-  const hint = $("#sb-cp-hint");
-  if (hint) {
-    let text = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay"
-      : sbCpLocalOn() ? "长按 Hello 在本机显示 CarPlay"
-      : sbCpPeerHint();
-    if (state === "starting") text = message || "正在启动 CarPlay…";
-    else if (state === "auth") text = message || "正在认证配件…";
-    else if (state === "ready") text = message || "已连接，正在协商画面…";
-    else if (state === "waiting") text = message || (sbCpHd() ? "等待 iPhone 连接…" : "已向 iPad 请求 CarPlay…");
-    else if (state === "listening") text = message || "等待 iPhone 连接…";
-    else if (state === "video") text = "CarPlay 已连接";
-    else if (state === "connected") text = message || "CarPlay 已连接 · iPad 正在显示";
-    else if (state === "failed") text = (message || "启动失败") + (sbCpWant() && sbCpAutoOn() ? " · 正在自动重试" : " · 长按重试");
-    else if (state === "credentials") text = "需要先连接 Wi-Fi";
-    hint.textContent = text;
-  }
-  if (state === "failed" && prev !== "failed") sbCarPlayFailHaptic();
-  sbPaintBackMode();
-  // 画面接通后原生可能还会补发 ready / geometry，晚一点再压一次，避免 chrome 被后续回调抹掉。
-  if (state === "video") {
-    setTimeout(() => { if (s.page === 6) sbPaintBackMode(); }, 260);
-    setTimeout(() => { if (s.page === 6) sbPaintBackMode(); }, 900);
-  }
-  sbCpHeartPaint();
-}
 
 /* 连接失败：三记短促重击，明显区别于成功时的那一下收尾 */
-function sbCarPlayFailHaptic() {
-  if (typeof window.wkHaptic === "function") {
-    [[0, 0.78], [140, 1], [320, 0.72]].forEach(([ms, i]) => {
-      setTimeout(() => { try { window.wkHaptic("heavy", i); } catch (e) {} }, ms);
-    });
-    return;
-  }
-  if (!window.wkNativeCap && navigator.vibrate) {
-    try { navigator.vibrate([28, 55, 28, 55, 28]); } catch (e) {}
-  }
-}
+
 
 /* 第 7 页的 Hello 长按进入：不叠按钮，长按 1 秒才算数 */
-function sbBindHelloHold() {
-  const h = $("#sb-cp-hello");
-  if (!h) return;
-  // 只有压在 Hello 标题上才算；整页空白不再响应长按
-  const hit = h.querySelector(".sb-hello-t") || h;
-  let timer = 0, pid = null, hapticTimers = [], t0 = 0, fired = false;
-  const cleanup = () => {
-    clearTimeout(timer); timer = 0; pid = null; t0 = 0;
-    hapticTimers.forEach(clearTimeout); hapticTimers = [];
-    h.classList.remove("press");
-  };
-  const fire = () => {
-    if (fired) return;
-    fired = true;
-    cleanup();
-    window.__sbCpHoldAt = Date.now();
-    sbCpTrace("hold");
-    // 把「按到没到」写在屏幕上：只剩震动时人看不出走到哪一步，这句是最好的现场证据。
-    const hint = $("#sb-cp-hint");
-    if (hint) hint.textContent = "已触发 · 正在连接…";
-    sbCarPlayStart();
-  };
-  const end = () => {
-    // iOS 常把长按判成文本选择而发 pointercancel：只要手指按满 0.9 秒，抬起/取消也算触发。
-    if (!fired && t0 && Date.now() - t0 >= 900) { fire(); return; }
-    cleanup();
-  };
-  const begin = (e, id) => {
-    if (pid !== null) return;
-    e.preventDefault();
-    pid = id;
-    fired = false;
-    t0 = Date.now();
-    if (typeof id === "number") { try { hit.setPointerCapture(id); } catch (err) {} }
-    h.classList.add("press");
-    clearTimeout(timer);
-    hapticTimers.forEach(clearTimeout);
-    // 和顶栏「待机」同一套渐强节奏，只是 1 秒走完：越接近触发越密越重，最后一记重击。
-    hapticTimers = SB_MID_HAPTIC.map((step) => setTimeout(() => {
-      if (pid !== null) sbHoldHaptic(step.style, step.i);
-    }, step.p * 1000));
-    timer = setTimeout(fire, 1000);
-  };
-  hit.addEventListener("pointerdown", (e) => begin(e, e.pointerId));
-  hit.addEventListener("touchstart", (e) => begin(e, "touch"), { passive: false });
-  hit.addEventListener("pointerup", end);
-  hit.addEventListener("pointercancel", end);
-  hit.addEventListener("touchend", end, { passive: true });
-  hit.addEventListener("touchcancel", end, { passive: true });
-  hit.addEventListener("contextmenu", (e) => e.preventDefault());
-}
 
-window.wkCarPlayState = function (payload) {
-  const p = typeof payload === "string" ? { state: payload, msg: "" } : (payload || {});
-  const st = String(p.state || "idle");
-  if (st === "credentials") {
-    // 不再弹整屏凭据输入：Wi-Fi 与 iPad 地址只有「设置 → 连接信息」一个入口。
-    // 壳缺 Wi-Fi 凭据时先停掉自动重试（重试也起不来），直接把人送到设置页，填完长按即可。
-    sbCpTrace("cred");
-    window.__sbCpNeedWifi = true;
-    window.__sbCpHoldAt = Date.now();
-    sbCpWantSet(false);
-    sbCarPlaySet("failed", "需要 Wi-Fi 名与密码");
-    const hNow = $("#sb-cp-hint");
-    if (hNow) { hNow.textContent = "点这里填 Wi-Fi 名和密码"; hNow.onclick = () => sbSetOpen(); }
-    toast("本机 CarPlay 要 Wi-Fi 名和密码：点提示行进设置填一次");
-    sbSetOpen();
-    return;
-  }
-  if (st === "peer") { sbCpPeerAuto(p.ip, p.port); return; }
-  if (st === "link") { sbCpLinkShow(p); return; }
-  sbCarPlaySet(st, String(p.msg || ""));
-};
 
-/* 用户一旦开始过这一轮 CarPlay，就把 Want 留着：壳被系统停掉、网断掉、
-   App 被杀掉再开，都靠它自动把同一角色重新拉起来，不再让人滑回本页长按。 */
-function sbCarPlayStartNow() {
-  sbBlurActive();
-  sbCpTrace("now");
-  const c = sbCpConfig();
-  sbCpRetryClear();
-  if (sbCpHd()) {
-    // HD 接收端用 .playAndRecord，待机页那条 0.01 音量静音循环（.playback）一叠上去
-    // 就是每包一条 OSStatus -50。等连期间先把它让出去，退出待机/收会话时再按原状还回。
-    sbCpAudioYield(true);
-    if (!sbCarPlayMsg(Object.assign({ cmd: "startReceiver" }, c))) {
-      sbCpWantSet(false);
-      sbCarPlaySet("failed", "当前壳版本不支持 CarPlay 接收端"); return;
-    }
-    sbCpWantSet(true);
-    sbCarPlaySet("starting", "正在启动 iPad 接收端…");
-    return;
-  }
-  if (sbCpLocalOn()) {
-    // iPhone 自己显示：回到原来的同机 CarPlay，不依赖 iPad，也不要求先填 iPad 地址。
-    // 本机画面要独占音频，先把待机静音循环让出去，否则 CarPlay 音频出不来。
-    // 2026-11-29：壳的 start(ssid:) 拿不到 Wi-Fi 名就回 credentials（日志实测），
-    // 之前这里没把设置页填过的 SSID 带上去，等于每次长按都在原地打转。
-    let localSSID = "";
-    try { localSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
-    // 系统常不给读当前 SSID，人也不该被逼着去设置页填一次：壳对 ssid 只校验「非空且 ≤32 字节」，
-    // 所以名称为空时先用占位名 CarPlay 起一次（本次不写 localStorage，填过真名的仍优先用真名）。
-    if (!localSSID) localSSID = SB_CP_PLACEHOLDER;
-    sbCpAudioYield(true);
-    sbCpTrace("localSendSsid");
-    if (!sbCarPlayMsg(Object.assign({ cmd: "startLocal" }, c, localSSID ? { ssid: localSSID } : {}))) {
-      sbCpTrace("localNoBridge");
-      sbCpWantSet(false);
-      sbCarPlaySet("failed", "当前壳版本不支持本机 CarPlay"); return;
-    }
-    sbCpWantSet(true);
-    sbCarPlaySet("starting", "正在启动本机 CarPlay…");
-    return;
-  }
-  sbCpAudioYield(false);
-  const peer = sbCpPeer();
-  if (!peer.host) {
-    // 不弹层：连接信息只有一个入口，就是设置页那张「连接信息」卡。
-    toast("先在设置里填 iPad 地址：iPad 屏幕底部能看到");
-    sbSetOpen();
-    return;
-  }
-  let ssid = "";
-  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
-  if (!sbCarPlayMsg(Object.assign({ cmd: "startRemote", target: peer.host, port: peer.port, targetName: "iPad", ssid: ssid }, c))) {
-    sbCpWantSet(false);
-    sbCarPlaySet("failed", "当前壳版本不支持 CarPlay 远程主机"); return;
-  }
-  sbCpWantSet(true);
-  sbCarPlaySet("starting", "");
-}
 
-var sbCarPlayStartAt = 0;
-function sbCarPlayStart() {
-  sbCpTrace("start");
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const st = (page && page.dataset.cp) || "idle";
-  // 上一次会话停在 starting/auth/ready/waiting/video 时，壳里其实还占着 active，
-  // 再发一次 start 会被原生 guard 静默丢掉，界面就永远停在「正在启动」。
-  // 先收干净再起一次，长按或自动重试都不会被旧会话卡住。
-  const busy = st === "starting" || st === "auth" || st === "ready" ||
-               st === "waiting" || st === "video" || st === "connected";
-  if (busy && Date.now() - sbCarPlayStartAt > 1200) {
-    sbCpTrace("startBusy");
-    sbCarPlayStartAt = Date.now();
-    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-    sbCarPlaySet("idle", "");
-    setTimeout(() => {
-      if (sbState().on) sbCarPlayStartNow();
-    }, 360);
-    return;
-  }
-  if (Date.now() - sbCarPlayStartAt < 1200) { sbCpTrace("startThrottle"); return; }
-  sbCarPlayStartAt = Date.now();
-  sbCarPlayStartNow();
-}
 
-function sbCarPlayHintPaint() {
-  // 刚长按触发过的 6 秒内不覆盖提示，否则「已触发 · 正在连接…」会被这条立刻刷回「长按…」，
-  // 人看到的就是「按了没反应」。
-  if (window.__sbCpHoldAt && Date.now() - window.__sbCpHoldAt < 6000) return;
-  const hint = $("#sb-cp-hint");
-  if (!hint) return;
-  // 壳明确回过「未读到当前 Wi‑Fi」：这一行就不再是干等的「长按」，而是去设置填凭据的入口。
-  if (window.__sbCpNeedWifi) {
-    hint.textContent = "点这里填 Wi‑Fi 名和密码";
-    hint.onclick = () => sbSetOpen();
-    return;
-  }
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  if (page && page.dataset.cp && page.dataset.cp !== "idle" && page.dataset.cp !== "failed") return;
-  hint.textContent = sbCpHd() ? "长按 Hello 接收 iPhone 的 CarPlay" : sbCpPeerHint();
-}
 
-function sbCarPlayForget() {
-  sbCarPlayMsg({ cmd: "forget" });
-  toast("已清除 CarPlay 配对，需要时在设置里重新填");
-}
 
-function sbCarPlayPage(idx) {
-  const box = $("#sb");
-  const s = sbState();
-  if (box) box.classList.toggle("sb-cp-page", idx === 6);
-  if (idx === 6) {
-    sbCarPlayMsg({ cmd: "geometry", flip: box && box.classList.contains("sb-flip") ? 1 : 0 });
-    // 滑回/停在本页，右侧心率胶囊复位。
-    // 等卡片滑完再让胶囊淡回来，别在补间中途突然弹出。
-    setTimeout(() => {
-      if (!sbCpVideo() || sbState().page !== 6) return;
-      // 2026-11-29：iPad 横屏的心率是网页自绘的 #sb-cp-hband，原生条必须一直收着；
-      // 这里原来无条件 show:1，滑回车机页就把原生条又放出来，和新条叠成两条。
-      sbCarPlayMsg({ cmd: "rail", show: sbCpHd() ? 0 : 1 });
-      if (sbCpHd()) sbCpHeartBandPaint();
-    }, 460);
-    // 轮播回来时把画面放回去：这一轮会话从头到尾没停过，不需要重新握手。
-    // 拖动补完动画期间由原生自己归位，这里别再插一条 overlay 把它拽回正中。
-    const setEl = $("#sb-set");
-    if (!s.cpSettling && sbCpVideo() && !(setEl && setEl.classList.contains("on"))) {
-      sbCarPlayMsg({ cmd: "overlay", covered: 0 });
-    }
-    // 若这期间被系统停过（切后台），回到车机页要能自己续上，不用再长按 Hello。
-    if (sbCpWant()) setTimeout(() => { if (sbState().on && sbState().page === 6) sbCpResume(); }, 240);
-    sbDimOff();
-    sbCpHeartPaint();
-  } else if (SB_CP_LAST === 6) {
-    // 划到别的页面只收起原生画面，不断连接：车机那边继续送流，回来就是活的。
-    // 拖动时原生画面已经在滑出去了，等它滑完再收，不要提前隐藏。
-    if (sbCpVideo() && !s.cpSettling) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
-    sbDimArm();
-  }
-  sbPaintBackMode();
-  SB_CP_LAST = idx;
-}
 
-/* ---------- 固定：唯一语义是先手动点「固定」= 冻住整站（禁翻页、禁轮播、收圆点/翻转/返回）。
-   车机页（第 7 页）不借用这颗按钮：它在连接期间本来就不参与轮播（见 sbAutoTurn 特判），
-   再显示一颗「已固定」只是拿文案假装锁住，实际并没锁。所以该页连接期间直接不显示固定，
-   只有历史遗留的手动固定仍留在按钮上，作为解除入口。 ---------- */
+
+
+
+
+
+
+
 /* 固定以 localStorage 为准：即使状态对象被某次异步回调短暂重置，用户点过的固定也不能失效。 */
 function sbLocked() {
   const s = sbState();
@@ -907,23 +354,13 @@ function sbLocked() {
 function sbPinSave() {
   const s = sbState();
   try {
-    // 只持久化「用户手动点过的固定」：系统自动固定（车机连着时的临时冻页）
     // 绝不能写进 localStorage，否则自动固定一解除，sbLocked() 仍然为真、
-    // 而 s.pinned 已是 false → 固定按钮被 sb-cp-nopin 收起，页面锁死又找不到解除入口。
     localStorage.setItem("sbPin", (s.pinned && !s.pinAuto) ? "1" : "0");
     localStorage.setItem("sbPage", String(s.page));
   } catch (e) {}
 }
 
-/* 车机页是否处于「连接中/期待中」：这是它不被自动轮播带走的判据，
-   也是固定按钮在该页收起判据（同一条件，两处不能各写一遍）。 */
-function sbCpPageBusy() {
-  const s = sbState();
-  if (!s.on || s.page !== 6) return false;
-  const cp = document.querySelector('#sb .sb-p[data-p="6"]');
-  if (!cp) return false;
-  return (cp.dataset.cp || "idle") !== "idle" || sbCpWant();
-}
+
 
 function sbPaintPin() {
   const s = sbState();
@@ -932,15 +369,12 @@ function sbPaintPin() {
     try { if (localStorage.getItem("sbPin") === "1") s.pinned = true; } catch (e) {}
   }
   const box = $("#sb"), b = $("#sb-pin");
-  // 车机页连接期间本来就不会被轮播带走，固定按钮在这页没有可做的事，直接收起。
   // 例外：用户之前手动固定过（从别页带过来/开机恢复），按钮必须留着当解除入口，不能把人锁死。
   // 只在「没有任何锁定」时才收起：手动固定、自动固定、或 localStorage 里还留着的手动固定，
   // 都必须把解除入口挂在屏上，不能出现「锁着但没按钮」。
-  const hidePin = sbCpPageBusy() && !sbLocked();
-  // sb-pinned 会顺带藏掉圆点/翻转/返回，这里只跟随用户手动固定，别让车机页的 chrome 消失
+
   if (box) {
     box.classList.toggle("sb-pinned", !!s.pinned);
-    box.classList.toggle("sb-cp-nopin", hidePin);
   }
   if (b) {
     b.classList.toggle("on", !!s.pinned);
@@ -968,7 +402,6 @@ function sbPinHold() {
   if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 30000); }
 }
 
-/* CarPlay 连通时由系统自动固定：按钮显示「已固定」，不可再点掉。 */
 function sbPinAuto(on) {
   const s = sbState();
   const wasAuto = s.pinAuto;
@@ -987,8 +420,6 @@ function sbPinAuto(on) {
 
 function sbPin() {
   const s = sbState();
-  // 自动固定也要能被点掉：车机连着时页面被系统冻住，如果这颗按钮不响应，
-  // 人就只能看着车机画面、连退出待机都做不到（真机反馈的原话）。
   if (s.pinAuto) {
     s.pinAuto = false;
     s.pinned = false;
@@ -997,7 +428,7 @@ function sbPin() {
     sbIdleReset();
     return;
   }
-  if (sbCpPageBusy() && !s.pinned) return;    // 车机页连接中按钮已收起，兜底拦住误触
+  if (void 0 && !s.pinned) return;    // 车机页连接中按钮已收起，兜底拦住误触
   s.pinned = !s.pinned;
   clearInterval(s.pinTimer);
   s.pinTimer = null;
@@ -1047,7 +478,6 @@ function sbBuild() {
           <circle class="sb-ring-fg" id="sb-ring-fg" cx="20" cy="20" r="18.5"/>
         </svg>
       </button>
-      <button type="button" class="sb-set-btn" id="sb-set-btn" aria-label="打开设置">设置</button>
 
       <button type="button" class="sb-focus" id="sb-focus" hidden>
         <i class="sb-fdot"></i><span id="sb-focus-t"></span>
@@ -1184,43 +614,6 @@ function sbBuild() {
         </div>
       </div>
 
-      <!-- 6 CarPlay：画面由壳的原生层盖在这块 699×393 上 -->
-      <div class="sb-p sb-cp" data-p="6">
-        <div class="sb-hello" id="sb-cp-hello">
-          <span class="sb-hello-t" data-text="Hello">Hello</span>
-          <span class="sb-hello-hint" id="sb-cp-hint"></span>
-        </div>
-        <!-- 旧壳没有原生心率卡时，网页在右侧黑边补两颗悬浮玻璃胶囊：
-             上面只放心率与竖向波形，下面轮播区间 / 本次 / 峰值 / 平均。 -->
-        <div class="sb-cp-hr" id="sb-cp-hr" hidden>
-          <div class="sb-cp-cap sb-cph">
-            <span class="sb-cph-word" aria-hidden="true">PULSE</span>
-            <i class="sb-cph-live" aria-hidden="true"></i>
-            <div class="sb-cph-wave">
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <defs><linearGradient id="sb-cph-grad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#ffb2a8"/><stop offset=".55" stop-color="#ff453a"/><stop offset="1" stop-color="#ff1d12"/>
-                </linearGradient></defs>
-                <path class="area" id="sb-cph-area" d=""></path>
-                <path class="line" id="sb-cph-path" d=""></path>
-                <circle class="dot" id="sb-cph-dot" cx="50" cy="96" r="1.7"></circle>
-              </svg>
-            </div>
-            <div class="sb-cph-read"><b id="sb-cph-bpm">—</b></div>
-          </div>
-
-          <div class="sb-cp-cap sb-cpl" id="sb-cp-live">
-            <div class="sb-cpl-guide" id="sb-cpl-guide" aria-hidden="true"><span>切<br>换<br>音<br>道</span></div>
-            <div class="sb-cpl-track">
-              <div class="sb-cpl-page on" data-k="zone"><span class="sb-cpl-k">当前</span><b id="sb-cpl-v-zone">静息</b><span class="sb-cpl-u" id="sb-cpl-u-zone">Z1</span></div>
-              <div class="sb-cpl-page" data-k="range"><span class="sb-cpl-k">本次</span><b id="sb-cpl-v-range">—</b><span class="sb-cpl-u">BPM</span></div>
-              <div class="sb-cpl-page" data-k="peak"><span class="sb-cpl-k">峰值</span><b id="sb-cpl-v-peak">—</b><span class="sb-cpl-u">BPM</span></div>
-              <div class="sb-cpl-page" data-k="avg"><span class="sb-cpl-k">平均</span><b id="sb-cpl-v-avg">—</b><span class="sb-cpl-u">BPM</span></div>
-            </div>
-            <div class="sb-cpl-dots" id="sb-cpl-dots"><i class="on"></i><i></i><i></i><i></i></div>
-          </div>
-        </div>
-      </div>
     </div>
 
     <span class="sb-awake" id="sb-awake" aria-hidden="true"><i></i></span>
@@ -1230,15 +623,6 @@ function sbBuild() {
     <!-- iPad 横屏底栏：设置在左、翻转紧随其后，右侧整段留给心率。
          心率改用网页自绘的同一颗胶囊（与设置/翻转共用 --sb-fill / --sb-rim / --sb-pill-sh），
          原生 HeartRateRailView 由网页发 rail show:0 收起，避免两颗材质不一样的胶囊并排。 -->
-    <div class="sb-cp-hband" id="sb-cp-hband" hidden aria-hidden="true">
-      <svg class="sb-hband-heart" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path></svg>
-      <b class="sb-hband-bpm" id="sb-hb-bpm">—</b>
-      <span class="sb-hband-unit">BPM</span>
-      <i class="sb-hband-dot" id="sb-hb-dot" aria-hidden="true"></i>
-      <span class="sb-hband-zone" id="sb-hb-zone">静息</span>
-      <svg class="sb-hband-wave" viewBox="0 0 240 18" preserveAspectRatio="none" aria-hidden="true"><path id="sb-hb-path" d=""></path></svg>
-      <span class="sb-hband-range" id="sb-hb-range">—</span>
-    </div>
   </div>
 
     <div class="sb-mlyr hidden" id="sb-mlyr">
@@ -1294,15 +678,6 @@ function sbBuild() {
       </div>
     </div>
 
-    <div class="sb-set hidden" id="sb-set">
-      <div class="sheet-body">
-        <div class="sheet-head">
-          <b>CarPlay 设置</b>
-        </div>
-        <div class="sb-set-scroll" id="sb-set-scroll"></div>
-        <div class="sb-cp-stats hidden" id="sb-cp-stats"></div>
-      </div>
-    </div>
 
     <div class="sb-due hidden" id="sb-due">
       <div class="sheet-body">
@@ -1322,7 +697,7 @@ function sbBuild() {
 
   document.body.appendChild(box);
   // 两颗胶囊挂在 #sb 根上：翻转时只转文字，不跟着舞台整体位移
-  ["#sb-back", "#sb-flip", "#sb-pin", "#sb-awake", "#sb-set-btn"].forEach((sel) => {
+  ["#sb-back", "#sb-flip", "#sb-pin", "#sb-awake"].forEach((sel) => {
     const b = box.querySelector(sel);
     if (b) box.appendChild(b);
   });
@@ -1330,22 +705,8 @@ function sbBuild() {
   // 退出待机改成「长按返回键、进度环走满一圈」：待机挂在那儿，误触一下不该直接踢出去。
   // 有面板打开时，单击还是先关面板（那一层本来就不需要防误触）。
   sbBindBackHold();
-  sbCarPlayHintPaint();
   $("#sb-flip").addEventListener("click", (e) => { e.stopPropagation(); sbFlip(); });
-  const setBtn = $("#sb-set-btn");
-  if (setBtn) setBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const box = $("#sb-set");
-    // 设置键自己就是返回键：面板开着时再点一次收起，并回到 CarPlay 页（连接不中断）。
-    if (box && !box.classList.contains("hidden") && box.classList.contains("on")) {
-      sbSetClose();
-      if (sbCpWant() || sbCpVideo()) sbGo(6, true);
-      return;
-    }
-    sbSetOpen();
-  });
-  const setBox = $("#sb-set");
-  if (setBox) setBox.addEventListener("pointerdown", (e) => e.stopPropagation(), true);
+
   box.addEventListener("click", (e) => {
     const hit = e.target.closest("[data-sb-lyr]");
     if (hit && sbState().page === 4) {
@@ -1508,10 +869,6 @@ function sbBuild() {
       if (e2 && typeof muFmt === "function") e2.textContent = muFmt(ratio * dur);
     });
   }
-  const cpGo = $("#sb-cp-go");
-  if (cpGo) cpGo.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlayStart(); });
-  const cpReset = $("#sb-cp-reset");
-  if (cpReset) cpReset.addEventListener("click", (e) => { e.stopPropagation(); sbCarPlayForget(); });
   const pin = $("#sb-pin");
   if (pin) pin.addEventListener("click", (e) => { e.stopPropagation(); sbPin(); });
 
@@ -1538,14 +895,11 @@ function sbHrScan(on) {
 }
 window.sbHrScan = sbHrScan;
 
-/* 心率扫描按页开关：只有真的会显示心率的页才让蓝牙中心去扫/重试。
-   页面 0 日历、1 今日、3 体能、6 车机视频态有心率；2 数字钟、4 正在播放、5 钟+日程没有。
-   壳里的 stop 只停扫描，已连上的设备继续收 notify，不会把心率掐断；切回心率页再 start。 */
 function sbHrNeed() {
   const s = sbState();
   if (!s.on || document.hidden) return false;
   if (s.page === 0 || s.page === 1 || s.page === 3) return true;
-  if (s.page === 6 && typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn()) return true;
+  if (s.page === 6 && typeof void 0 === "function" && void 0) return true;
   return false;
 }
 function sbHrSync() {
@@ -1773,10 +1127,7 @@ function sbLayout() {
 
 /* ---------- 返回键：长按退出 ---------- */
 var SB_BACK_HOLD = 1200;            // 一圈走完要按住多久（ms）
-function sbCpVideo() {
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  return !!page && page.dataset.cp === "video";
-}
+
 
 function sbBindBackHold() {
   const btn = $("#sb-back");
@@ -1807,7 +1158,6 @@ function sbBindBackHold() {
       done = true;
       btn.classList.remove("press");
       try { navigator.vibrate && navigator.vibrate(28); } catch (e) {}
-      // 所有页面同一套：长按走满一圈退出待机；车机页正在出画面时 sbClose 会顺手收掉会话。
       sbClose();
       return;
     }
@@ -1817,7 +1167,6 @@ function sbBindBackHold() {
   btn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    // CarPlay 自动固定，不能因为 pinned 就拒绝这颗叉的长按；别的情况下固定仍锁住返回键
     if (!cpVideo() && sbState().pinned) return;
     const pk = $("#sb-peek"), due = $("#sb-due");
     if ((pk && !pk.classList.contains("hidden")) || (due && !due.classList.contains("hidden"))) {
@@ -1855,10 +1204,9 @@ function sbBindBackHold() {
 
 function sbFlip() {
   const s = sbState();
-  // 固定锁的是“页”，不是屏幕方向：CarPlay 里自动固定后仍然要能翻转。
   s.flip = !s.flip;
   sbLayout();
-  if (SB_CP_LAST === 6) sbCarPlayMsg({ cmd: "geometry", flip: s.flip ? 1 : 0 });
+  if (void 0 === 6) void 0;
   sbIdleReset();
 }
 
@@ -1970,9 +1318,8 @@ function sbRestorePrefs() {
     if (isFinite(p) && p >= 0 && p < SB_PAGES) s.page = p;
     s.pinned = localStorage.getItem("sbPin") === "1";
   } catch (e) {}
-  if (sbCpWant()) {
+  if (void 0) {
     s.page = 6;
-    // 恢复时只落回车机页，不再自动固定：连着也能左右轮播。
   }
 }
 
@@ -1981,8 +1328,7 @@ function sbOpen() {
   sbBuild();
   sbExitAbort();
   if (s.on) return;
-  // 进待机前先把可能残留的 CarPlay 原生层收掉；如果是回来恢复 CarPlay，就不要先掐断。
-  if (!sbCpWant()) { try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {} }
+  if (!void 0) { try { void 0; } catch (e) {} }
   sbRestorePrefs();
   const n = sbNow();
   s.day = n.day;
@@ -2014,7 +1360,7 @@ function sbOpen() {
     if (!s.on) return;
     sbGo(s.page, true);   // 等舞台真正有宽度后再落位，避免开在第二页时停在中间
   });
-  if (sbCpWant()) setTimeout(() => { if (s.on) sbCpResume(); }, 900);
+  if (void 0) setTimeout(() => { if (s.on) void 0; }, 900);
   // 壳转屏是异步的，转完尺寸才会变：这里再补一次落位，免得停在转屏前算出来的竖屏尺寸
   setTimeout(() => { if (s.on) { sbLayout(); sbPaintAll(); } }, 420);
   // 还竖着说明那一拍没转成功，再补一次（壳里第二拍一定会走 geometry 请求）
@@ -2042,24 +1388,21 @@ function sbClose(instant) {
   s.pinned = false;
   s.pinAuto = false;
   clearInterval(s.pinTimer); s.pinTimer = null;
-  // 人可能正停在别的轮播页上，会话照样要收干净，不能留下没人管的 CarPlay 连接。
-  const cpLive = sbCpVideo() || sbCpWant();
+  const cpLive = void 0 || void 0;
   // 本机显示（local）没有对端可留：退出待机后没有任何页面承载它，原生画面会直接
   // 盖在主界面上（2026-11-29 实测）。所以先收画面，再按下面那条 stop 收掉会话。
-  const cpLocalNow = !sbCpHd() && sbCpLocalOn();
-  if (cpLocalNow && cpLive) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
+  const cpLocalNow = !void 0 && void 0;
+  if (cpLocalNow && cpLive) void 0;
   // iPhone 远程主机退出待机不该拆会话：它不负责画面，拆了以后对端会静默挂死，
   // 而且重连入口都挂在待机页上。保留意图、留着重试，回到待机页再自动续上。
-  const cpKeep = cpLive && !sbCpHd() && !cpLocalNow;
+  const cpKeep = cpLive && !void 0 && !cpLocalNow;
   if (cpKeep) {
-    sbCpRetryArm();
   } else {
-    sbCpWantSet(false);
-    sbCpRetryClear();
+    void 0;
   }
   sbPinSave();
   sbPaintPin();
-  if (!cpKeep && (SB_CP_LAST === 6 || cpLive)) sbCarPlayMsg({ cmd: "stop" });
+  if (!cpKeep && (void 0 === 6 || cpLive)) void 0;
   s.on = false;
   try { sbSoloSync(); } catch (e) {}   // 退出待机=专用档条件不再成立，立刻解除，否则行情会停一小时
   sbBootAbort();
@@ -2067,7 +1410,6 @@ function sbClose(instant) {
   if (typeof muSend === "function") muSend("stop");
   s.muOn = false;          // 原生定时器已经被我们自己关掉，本地状态跟着归零，重开待机会重新 start
   sbDueHide();
-  sbSetClose(true);
   sbLyrClose(true);
   if (typeof sbMuPaneClose === "function") sbMuPaneClose(true);
   sbAwakeStop();
@@ -2093,7 +1435,6 @@ function sbClose(instant) {
     localStorage.setItem("sbPage", String(s.page));
     localStorage.setItem("sbStay", "0");
     localStorage.setItem("sbPin", "0");
-    if (!cpKeep) localStorage.setItem("sbCpWant", "0");
   } catch (e) {}
   if (!box) return;
   if (instant) {
@@ -2120,11 +1461,10 @@ function sbClose(instant) {
   }, 240);
 }
 
-/* 自动轮播下一次该翻的时间（毫秒）。被弹层/歌词/车机页挡住时返回大值，避免 1 秒空转。 */
 function sbAutoWait() {
   const s = sbState();
   if (!s.on || (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open)) return 3600e3;
-  if (sbLocked() || !sbAutoOn() || sbSetIsOpen()) return 3600e3;
+  if (sbLocked() || !sbAutoOn() || void 0) return 3600e3;
   if (s.page === 6) return 3600e3;                   // 车机页本来就不轮播
   const pk = $("#sb-peek"), due = $("#sb-due"), set = $("#sb-set");
   if (pk && !pk.classList.contains("hidden")) return 3600e3;
@@ -2170,9 +1510,8 @@ function sbBuildCheck(force) {
       SB_BUILD_ETAG = { value: fp, at: Date.now() };
       SB_BUILD_BUSY = false;
       if (!allOk) return;
-      // 车机画面在放 / 歌词正看着 / 车机会话还在：不 reload（会打断会话与歌词），只更新基线
       const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
-      const cpBusy = (typeof sbCpWant === "function" && sbCpWant()) || sbCarPlayVideoOn();
+      const cpBusy = (typeof void 0 === "function" && void 0) || void 0;
       if (prev && prev !== fp && !cpBusy && !lyrOn) location.reload();
     }).catch(function () {
       SB_BUILD_BUSY = false;
@@ -2235,12 +1574,8 @@ function sbMuSync() {
   // 正在放歌时不能发 stop：原生那侧 stop 会连带 restoreAudioAfterRing -> idleAudioSession，
   // 把本机 MusicNow 正在用的音频会话降级，歌会被掐掉。只有「没在放」才允许停这路 1Hz。
   const playing = !!(typeof state !== "undefined" && state.music && state.music.state === "playing");
-  // 车机页 / 想连车机时不收这一路：stop 会让原生把音频会话降级（idleAudioSession），
-  // 而壳的 CarPlay 后台存活正是靠「在放音频」这条声明，收了会话回连更容易被挂起。
-  // 只有「真想连车机」或「画面真在放」才保这路 1Hz；只是停在车机页（没连、已断开）不该空跑音频会话
-  const cp = (typeof sbCpWant === "function" && sbCpWant())
-    || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn());
-  // 放歌 / 车机两条与「静帧」无关：静帧只冻画面动画，这两路推送要留着，否则会话降级会掐歌、影响 CarPlay 后台
+  const cp = (typeof void 0 === "function" && void 0)
+    || (typeof void 0 === "function" && void 0);
   const want = !!(s.on && (playing || cp || (!s.still && (s.page === 4 || lyr))));
   if (s.muOn === want) return;
   s.muOn = want;
@@ -2257,7 +1592,7 @@ function sbStillOn(force) {
   // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧。
   // force=true 只给「降亮到点」用——那一刻已经明确闲置满档，不受这条兜底干扰。
   if (!force && Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
-  if (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn()) return;  // 只有画面真的在放才不冻
+  if (typeof void 0 === "function" && void 0) return;  // 只有画面真的在放才不冻
   s.still = true;
   document.documentElement.setAttribute("data-sb", "still");
   // 立刻把秒/剩余换成横杠，不等 60 秒后的下一拍
@@ -2282,10 +1617,10 @@ function sbStillOff() {
 function sbStillArm() {
   const s = sbState();
   if (s.stillTimer) { clearTimeout(s.stillTimer); s.stillTimer = null; }
-  if (!s.on || document.hidden || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) { sbStillOff(); return; }
+  if (!s.on || document.hidden || (typeof void 0 === "function" && void 0)) { sbStillOff(); return; }
   s.stillTimer = setTimeout(() => {
     s.stillTimer = null;
-    if (!s.on || document.hidden || (typeof sbCarPlayVideoOn === "function" && sbCarPlayVideoOn())) return;
+    if (!s.on || document.hidden || (typeof void 0 === "function" && void 0)) return;
     sbStillOn();
     sbLockArm();
   }, SB_STILL_AFTER);
@@ -2334,7 +1669,7 @@ function sbVis() {
     // 切屏回来视口可能被系统改窄过，重算一次并强制落回当前页，否则右栏会停在卡片外
     setTimeout(() => { if (s.on) sbLayout(); }, 80);
     setTimeout(() => { if (s.on) sbLayout(); }, 260);
-    if (sbCpWant()) setTimeout(() => { if (sbState().on) sbCpResume(); }, 520);
+    if (void 0) setTimeout(() => { if (sbState().on) void 0; }, 520);
   }
 }
 
@@ -2423,8 +1758,7 @@ window.sbForeground = function () {
   // 这条自排队要立刻接回来，否则看门狗 60 秒才补，秒针会晚 1 分钟才动。
   try { if (sbState().on) sbStartTimers(); } catch (e) {}
   if (sbBoot && !sbBoot.finished && sbBoot.minOk && window.innerWidth > window.innerHeight + 1) sbBootFinish();
-  // 车机页守着重连时，壳一叫醒就先试一次：人打开 App 就该自己连上，不用再点长按。
-  if (sbCpWant()) setTimeout(() => { if (!document.hidden) sbCpResume(); }, 600);
+  if (void 0) setTimeout(() => { if (!document.hidden) void 0; }, 600);
 };
 
 function sbKey(e) {
@@ -2432,7 +1766,7 @@ function sbKey(e) {
   if (!s.on) return;
   if (e.key === "Escape") {
     const set = $("#sb-set");
-    if (set && !set.classList.contains("hidden")) { sbSetClose(); return; }
+    if (set && !set.classList.contains("hidden")) { void 0; return; }
     const pk = $("#sb-peek");
     if (pk && !pk.classList.contains("hidden")) { sbPeekClose(); return; }
     sbClose(); return;
@@ -2455,37 +1789,22 @@ function sbAutoSec() {
   const n = Number(sbPref("sbAutoSec"));
   return [8, 12, 20].includes(n) ? n : 12;
 }
-function sbCpAutoOn() { return sbPref("sbCpAuto") !== "0"; }
-/* CarPlay 的画面参数：改完先落本地，下次 start 时随配置交给壳。
-   分辨率必须偶数且在 320–3840，帧率只给 30/60（CarPlay 能力表里的合法档）。 */
-const SB_CP_RES = [["1280x720", "720p"], ["1920x1080", "1080p"], ["1024x768", "4:3"]];
-const SB_CP_INFO = { "1280x720": "1280 × 720", "1920x1080": "1920 × 1080", "1024x768": "1024 × 768" };
-function sbCpRes() {
-  const v = sbPref("cpRes");
-  return SB_CP_RES.some(([k]) => k === v) ? v : "1280x720";
-}
-function sbCpFps() { return Number(sbPref("cpFPS")) === 60 ? 60 : 30; }
-function sbCpCodec() { return sbPref("cpCodec") === "h265" ? "h265" : "h264"; }
-function sbCpAudio() { return sbPref("cpAudio") !== "0"; }
-function sbCpDims() {
-  const [w, h] = sbCpRes().split("x").map(Number);
-  return { width: w, height: h };
-}
-function sbCpConfig() {
-  const d = sbCpDims();
-  return { width: d.width, height: d.height, maxFPS: sbCpFps(), codec: sbCpCodec(), audio: sbCpAudio() ? 1 : 0 };
-}
 
-/* HD（iPad）车机专用档：CarPlay 已连 + 停在第 7 页（车机页定住不轮播）
-   两条同时满足 → 行情/资讯轮询全停，射频与主线程让给车机画面。
-   任一条不成立（离页、断开、退出待机）立刻恢复轮询。 */
+
+
+
+
+
+
+
+
+
 var sbSoloOn = false;
 function sbSoloWant() {
   try {
     const s = sbState();
     if (!window.wkHD || !s.on || s.page !== 6) return false;
-    // 以 sbCarPlayVideoOn 为准：页 6 + data-cp=video + 本轮真的想连车机
-    return !!sbCarPlayVideoOn();
+    return !!void 0;
   } catch (e) { return false; }
 }
 function sbSoloSync() {
@@ -2501,83 +1820,22 @@ function sbSoloSync() {
 }
 
 /* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
-function sbCpHd() { return !!window.wkHD; }
-function sbCpLocalOn() { return sbPref("cpLocal") !== "0"; }
+
+
 /* iPhone 投 iPad（远程主机）：会话的存活、重连与超时全部交给原生壳——
    壳有 0.8 秒心跳、7001 应答即连、recover 指令，握手最长 3 秒就自己重发。
    网页这边若同时按 5 秒超时 + 退避重试，两套定时器会互拆会话（真机就是每 5～6 秒一轮）。
    所以 remote 意愿下网页只兜「壳明确放弃（failed）」这一种，别抢壳的动作。 */
-function sbCpNativeOwns() {
-  try {
-    return !sbCpHd() && !sbCpLocalOn() && sbCpWant();
-  } catch (e) { return false; }   // 早期调用（pref 还没就绪）时按「网页自己守」处理，不抛错
-}  /* 默认本机显示；要投 iPad 才去设置里切 */
-function sbCpPeer() {
-  let host = "";
-  try { host = String(localStorage.getItem("cpHost") || "").trim(); } catch (e) {}
-  let port = 7000;
-  try {
-    const n = Number(localStorage.getItem("cpPort"));
-    if (n >= 1 && n <= 65535) port = n;
-  } catch (e) {}
-  return { host: host, port: port };
-}
-function sbCpPeerSave(host, port) {
-  const h = String(host || "").trim();
-  let p = Number(port);
-  if (!(p >= 1 && p <= 65535)) p = 7000;
-  try {
-    localStorage.setItem("cpHost", h);
-    localStorage.setItem("cpPort", String(p));
-  } catch (e) {}
-}
+  /* 默认本机显示；要投 iPad 才去设置里切 */
+
+
 /* 壳在局域网里问「谁在等连」，iPad 把自己的真实地址回过来，这里自动填上。
    只在「本来就没连上」时接管并重启一次：已经出画面的会话绝不打断。
    地址来源是壳的实时应答，所以热点重开、DHCP 换号也能自己纠正。 */
-var sbCpPeerAutoAt = 0;
-function sbCpPeerAuto(host, port) {
-  const h = String(host || "").trim();
-  if (!h) return;
-  let p = Number(port);
-  if (!(p >= 1 && p <= 65535)) p = 7000;
-  const old = sbCpPeer();
-  const changed = old.host !== h || old.port !== p;
-  sbCpPeerSave(h, p);
-  const hi = $("#sb-set-link-host"), pi = $("#sb-set-link-port");
-  if (hi) hi.value = h;
-  if (pi) pi.value = String(p);
-  sbCpTrace("peer");
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const st = (page && page.dataset.cp) || "idle";
-  const hint = $("#sb-cp-hint");
-  if (hint && !sbCpHd() && (changed || st === "waiting")) {
-    hint.textContent = `已自动找到 iPad · ${h}:${p}`;
-    hint.onclick = () => sbSetOpen();
-    sbCpRetryClear();
-  }
-  // 地址变了就重开一次——但只在「网页自己守」的时候（本机/无壳场景）。
-  // iPhone 投 iPad 时壳自己会在发现到新地址 0.3 秒内用新地址重建（handleDiscoveredPeer），
-  // 网页再插一脚就会把壳那个刚要起来的会话又拆掉。
-  if (changed && st === "waiting" && !sbCpHd() && !sbCpNativeOwns() && Date.now() - sbCpPeerAutoAt > 3000) {
-    sbCpPeerAutoAt = Date.now();
-    try { sbCarPlayMsg({ cmd: "stop" }); } catch (e) {}
-    sbCarPlaySet("idle", "");
-    setTimeout(() => { if (sbState().on) sbCarPlayStartNow(); }, 360);
-  }
-}
-function sbCpPeerHint() {
-  if (sbCpLocalOn()) return "长按 Hello 在本机显示 CarPlay";
-  const p = sbCpPeer();
-  return p.host ? `长按 Hello 投到 ${p.host}:${p.port}` : "长按 Hello 连接 iPad";
-}
-/* ---------- 本机 CarPlay 期间让出「待机保活」----------
-   本机画面（cpLocal）时音频由本机 CarPlay 会话输出，壳里那条 0.01 音量的静音循环
-   会一直占着 AVAudioSession，把它压掉。这里在本机会话期间把待机保活临时关掉，
-   会话结束再按原状态还回去。只发壳已有的 standby 命令，不改壳。 */
-var sbCpAudioYieldPrev = null;
-/* iOS 的「撤销键入」提示：只要 WebView 里还留着一个 first responder 输入框，车机画面
-   在车上被一直震，就会触发 shake-to-undo，弹「取消 / 撤销」盖住整块导航（iPad 端截图实锤）。
-   进车机、关设置面板时统一失焦；壳侧同时把 applicationSupportsShakeToEdit 关掉。 */
+
+
+
+
 function sbBlurActive() {
   try {
     var el = document.activeElement;
@@ -2586,178 +1844,33 @@ function sbBlurActive() {
   } catch (e) {}
 }
 
-function sbCpAudioYield(on) {
-  try {
-    const st = (typeof state !== "undefined" && state) || {};
-    const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkNative;
-    if (on) {
-      if (sbCpAudioYieldPrev !== null) return;
-      sbCpAudioYieldPrev = st.wkStandby === true;
-      if (sbCpAudioYieldPrev) {
-        st.wkStandby = false;
-        if (h) h.postMessage({ cmd: "standby", on: false });
-      }
-    } else if (sbCpAudioYieldPrev !== null) {
-      const prev = sbCpAudioYieldPrev;
-      sbCpAudioYieldPrev = null;
-      if (prev && st.wkStandby === false) {
-        st.wkStandby = true;
-        if (h) h.postMessage({ cmd: "standby", on: true });
-      }
-    }
-  } catch (e) {}
-}
+
 
 /* ---------- 连接信息（SSID / 密码 / iPad 地址·端口）----------
    以前只有长按 Hello 弹出的连接 sheet 能填，连过一次就改不了。
    这里在设置页给一块常驻编辑区，存 localStorage 做显示缓存，真值交原生：
    SSID 与密码进钥匙串，地址端口同时写进本轮 remoteTarget。 */
-function sbCpLinkNow() {
-  const peer = sbCpPeer();
-  let ssid = "";
-  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
-  const where = sbCpHd() ? "本机接收" : (peer.host ? `iPad ${peer.host}:${peer.port}` : "未填 iPad 地址");
-  return ssid ? `${where} · Wi-Fi ${ssid}` : `${where} · Wi-Fi 未保存`;
-}
-function sbSetLinkStyle() {
-  if (document.getElementById("sb-set-link-css")) return;
-  const st = document.createElement("style");
-  st.id = "sb-set-link-css";
-  st.textContent = ".sb-set-link-in{flex:1;min-width:0;background:transparent;border:0;color:inherit;font-size:15px;text-align:right;padding:0;-webkit-appearance:none;font:inherit}"
-    + ".sb-set-link-in::placeholder{color:rgba(235,235,245,.3)}"
-    + ".sb-set-link-in:focus{outline:none}"
-    + ".sb-set-apply[disabled]{opacity:.32;pointer-events:none}";
-  document.head.appendChild(st);
-}
-function sbSetLinkDraft() {
-  const g = (id) => { const el = $("#" + id); return el ? el.value : null; };
-  return { ssid: g("sb-set-link-ssid"), pwd: g("sb-set-link-pwd"), host: g("sb-set-link-host"), port: g("sb-set-link-port") };
-}
-function sbSetLinkRestore(d) {
-  if (!d) return;
-  const set = (id, v) => { const el = $("#" + id); if (el && v != null) el.value = v; };
-  set("sb-set-link-ssid", d.ssid);
-  set("sb-set-link-pwd", d.pwd);
-  set("sb-set-link-host", d.host);
-  set("sb-set-link-port", d.port);
-}
-function sbSetLinkFill() {
-  const peer = sbCpPeer();
-  let ssid = "";
-  try { ssid = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
-  const v = (id, val) => { const el = $("#" + id); if (el && !el.value) el.value = val; };
-  v("sb-set-link-ssid", ssid);
-  v("sb-set-link-host", peer.host);
-  v("sb-set-link-port", String(peer.port || 7000));
-  const now = $("#sb-set-link-now");
-  if (now) now.textContent = sbCpLinkNow();
-}
-/* 只在真改了东西时点亮「保存」：空值不算改动，密码只看有没有新输入（不回显）。 */
-function sbSetLinkVal() {
-  const g = (id) => String((($("#" + id) || {}).value) || "");
-  return {
-    ssid: g("sb-set-link-ssid").trim(),
-    pwd: g("sb-set-link-pwd"),
-    host: g("sb-set-link-host").trim(),
-    port: g("sb-set-link-port").trim(),
-  };
-}
-function sbSetLinkDirty() {
-  const v = sbSetLinkVal();
-  const peer = sbCpPeer() || {};
-  let savedSSID = "";
-  try { savedSSID = String(localStorage.getItem("cpSSID") || "").trim(); } catch (e) {}
-  if (v.pwd) return true;
-  if (v.ssid && v.ssid !== savedSSID) return true;
-  if (v.host && v.host !== String(peer.host || "")) return true;
-  if (v.port && Number(v.port) !== Number(peer.port || 7000)) return true;
-  return false;
-}
-function sbSetLinkSaveState() {
-  const b = $("#sb-set-link-save");
-  if (b) b.disabled = !sbSetLinkDirty();
-}
-function sbCpLinkSave() {
-  // 系统不给读当前 SSID 时，本机路径只需要一个合法的网络标识（壳只校验非空且 ≤32 字节）。
-  // 空着就不让人干等：先按占位名 CarPlay 存一次，点一下保存即可开跑；连不上再换成手机顶部的真实 Wi‑Fi 名。
-  let ssid = ((($("#sb-set-link-ssid") || {}).value) || "").trim();
-  if (!ssid && sbCpLocalOn()) {
-    ssid = "CarPlay";
-    const el = $("#sb-set-link-ssid");
-    if (el) el.value = ssid;
-  }
-  const password = (($("#sb-set-link-pwd") || {}).value) || "";
-  const host = ((($("#sb-set-link-host") || {}).value) || "").trim();
-  let port = Number((($("#sb-set-link-port") || {}).value) || 7000);
-  if (!(port >= 1 && port <= 65535)) port = 7000;
-  if (!sbCpHd() && !sbCpLocalOn() && !host) {
-    toast("先填 iPad 地址：iPad 屏幕底部能看到");
-    return;
-  }
-  if (ssid) { try { localStorage.setItem("cpSSID", ssid); } catch (e) {} }
-  if (host) {
-    sbCpPeerSave(host, port);
-    sbCarPlayMsg({ cmd: "cpLink", ssid: ssid, password: password, host: host, port: port, targetName: "iPad" });
-  } else {
-    sbCarPlayMsg({ cmd: "cpLink", ssid: ssid, password: password });
-  }
-  const pw = $("#sb-set-link-pwd");
-  if (pw) pw.value = "";
-  sbSetPaint();
-  window.__sbCpNeedWifi = false;
-  sbCarPlayHintPaint();
-  if (sbCpWant() && sbCpAutoOn()) {
-    sbSetClose(true);
-    sbCarPlayStartNow();
-    toast("连接信息已保存，正在用新地址重连");
-  } else {
-    toast("连接信息已保存，下次连接直接用");
-  }
-}
-function sbCpLinkClear() {
-  sbCarPlayMsg({ cmd: "cpLinkClear" });
-  try {
-    localStorage.removeItem("cpSSID");
-    localStorage.removeItem("cpHost");
-    localStorage.removeItem("cpPort");
-  } catch (e) {}
-  const now = $("#sb-set-link-now");
-  if (now) now.textContent = "未填 iPad 地址 · Wi-Fi 未保存";
-  toast("已清除连接信息");
-  sbSetPaint();
-}
-function sbCpLinkShow(p) {
-  const ssid = String(p.ssid || "").trim();
-  const host = String(p.host || "").trim();
-  const port = Number(p.port) || 0;
-  const cleared = /清除/.test(String(p.msg || ""));
-  if (!cleared) {
-    if (ssid) { try { localStorage.setItem("cpSSID", ssid); } catch (e) {} }
-    if (host) sbCpPeerSave(host, port || 7000);
-  }
-  const si = $("#sb-set-link-ssid"), hi = $("#sb-set-link-host"), pi = $("#sb-set-link-port");
-  const active = document.activeElement;
-  if (si && active !== si) si.value = cleared ? "" : ssid;
-  if (hi && active !== hi) hi.value = cleared ? "" : host;
-  if (pi && active !== pi) pi.value = cleared ? "7000" : String(port >= 1 ? port : 7000);
-  const now = $("#sb-set-link-now");
-  if (now) now.textContent = sbCpLinkNow();
-}
 
-function sbCpConfigSend() {
-  const c = sbCpConfig();
-  sbCarPlayMsg({ cmd: "config", width: c.width, height: c.height, maxFPS: c.maxFPS, codec: c.codec, audio: c.audio });
-}
+
+
+
+
+/* 只在真改了东西时点亮「保存」：空值不算改动，密码只看有没有新输入（不回显）。 */
+
+
+
+
+
+
+
+
 
 function sbAutoTurn() {
   const s = sbState();
-  if (!s.on || sbLocked() || !sbAutoOn()) return;
-  if (sbSetIsOpen()) return;                      // 设置页开着不要自动翻页
-  // CarPlay 一旦开始连接 / 出画面 / 远端回执已连接，这一页就定住：
-  // 不再自动翻走，避免把车机画面切掉，也让 iPhone 的“已连接”状态留得住。
+  if (!s.on || sbLocked() || !sbAutoOn()) return;                      // 设置页开着不要自动翻页
   if (s.page === 6) {
     const cp = document.querySelector('#sb .sb-p[data-p="6"]');
-    if (cp && ((cp.dataset.cp || "idle") !== "idle" || sbCpWant())) return;
+    if (cp && ((cp.dataset.cp || "idle") !== "idle" || void 0)) return;
   }
   const now = Date.now();
   if (now - (s.lastTouch || 0) < SB_AUTO_IDLE) return;
@@ -2782,12 +1895,11 @@ function sbGo(i, silent, auto) {
   if (!track) return;
   const idx = Math.max(0, Math.min(SB_PAGES - 1, i));
   // 点圆点 / 自动轮播跨相邻页：原生画面也走同一段曲线滑出去或滑回来，别在落页那一刻闪掉。
-  if (!silent && sbCpCaps.stage && sbCpVideo() && Math.abs(idx - s.page) === 1) {
+  if (!silent && void 0 && void 0 && Math.abs(idx - s.page) === 1) {
     const pw = track.clientWidth || 1;
     const dur = Math.min(360, 150 + pw / 3);
     s.cpSettling = true;
-    sbCarPlayMsg({ cmd: "stageGrab", x: 6 * pw - track.scrollLeft });
-    sbCarPlayMsg({ cmd: "stageSettle", x: (6 - idx) * pw, out: idx === 6 ? 0 : 1, dur });
+    void 0;
     setTimeout(() => { s.cpSettling = false; }, dur + 80);
   }
   sbPageSet(idx);
@@ -2811,18 +1923,12 @@ function sbPageSet(idx) {
   if (idx === 1) sbLoadPack();
   if (idx === 5) sbLoadWork();
   // 落页是唯一真相：手指拖动（sbDragEnd）和点圆点（sbGo）都经过这里，
-  // 车机原生层要跟着收/放，返回键也要跟着换形态，绝不能只挂在 sbGo 上。
-  sbCarPlayPage(idx);
   try { sbHrSync(); } catch (e) {}
   sbPaintPin();
   try { sbSoloSync(); } catch (e) {}
-  // 车机页是唯一「不降亮、不进静帧」的页（画面归原生）。进出这一页要把闲置定时补挂回来，
-  // 否则从车机页轮播/断开回到别的页后，屏幕会一直亮着、也不再有横杠，直到下一次触摸。
   try {
     if (idx === 6) {
       sbStillOff();
-      // 有画面才免降亮；只是停在车机页（没连/断开）要把降亮重新挂上，否则自动轮播过来后屏幕不再暗
-      if (sbCarPlayVideoOn()) sbDimOff(); else sbDimArm();
     } else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
   } catch (e) {}
 }
@@ -2861,7 +1967,6 @@ function sbDragStart(e) {
   clearTimeout(s.swipeTimer);
   $("#sb").classList.add("sb-swipe");
   // 手指一落下，右下那两颗心率胶囊跟返回/设置/固定/翻转一起让位；落页后再回来。
-  sbCarPlayMsg({ cmd: "rail", show: 0 });
   const t = e.touches[0];
   s.drag = true;
   s.dragMoved = false;
@@ -2870,13 +1975,9 @@ function sbDragStart(e) {
   s.dragLeft = track.scrollLeft;
   s.dragT = Date.now();
   s.dragV = 0;
-  // 车机画面是原生 UIView，不跟着网页卡片走就会「松手后才猛地消失」。
-  // 这里让它从第一帧起就按网页的横向位移跟手；车机页左右相邻页也一并挂上，
-  // 这样往回滑进车机页时是整张卡滑进来，而不是落页那一刻才出现。
-  s.cpStage = !!sbCpCaps.stage && sbCpVideo() && Math.abs(s.page - 6) <= 1;
+  s.cpStage = !!void 0 && void 0 && Math.abs(s.page - 6) <= 1;
   if (s.cpStage) {
     const w = track.clientWidth || 1;
-    sbCarPlayMsg({ cmd: "stageGrab", x: 6 * w - track.scrollLeft });
   }
 }
 
@@ -2892,7 +1993,7 @@ function sbDragMove(e) {
   // 屏幕位移换回舞台的横轴位移（竖屏时舞台转了 90°，手指上滑就是下一张）
   const along = Math.cos(th) * dx + Math.sin(th) * dy;
   track.scrollLeft = s.dragLeft - along;
-  if (s.cpStage) sbCarPlayMsg({ cmd: "stageMove", x: 6 * (track.clientWidth || 1) - track.scrollLeft });
+  if (s.cpStage) void 0;
   const now = Date.now();
   const dt = Math.max(1, now - s.dragT);
   s.dragV = (-along) / dt;         // 舞台横轴上的速度（px/ms）
@@ -2912,7 +2013,6 @@ function sbDragEnd() {
     if (s.cpStage) {
       s.cpStage = false;
       const pw = (track && track.clientWidth) || 1;
-      sbCarPlayMsg({ cmd: "stageSettle", x: 6 * pw - ((track && track.scrollLeft) || 0), out: s.page === 6 ? 0 : 1, dur: 160 });
     }
     $("#sb").classList.remove("sb-swipe");
     sbHealPage();
@@ -2936,7 +2036,6 @@ function sbDragEnd() {
     s.cpSettling = true;
     const dist = Math.abs((6 - page) * w - (6 * w - track.scrollLeft));
     const dur = Math.min(360, 150 + dist / 3);
-    sbCarPlayMsg({ cmd: "stageSettle", x: (6 - page) * w, out: page === 6 ? 0 : 1, dur });
     setTimeout(() => { s.cpSettling = false; }, dur + 80);
   }
   sbPageSet(page);
@@ -3052,7 +2151,6 @@ function sbTap(e) {
   sbIdleReset();
 }
 
-/* 闲置降亮：CarPlay 页除外；任何操作都先还原，再重新计时。 */
 function sbDimOff() {
   const s = sbState();
   clearTimeout(s.dimTimer); s.dimTimer = null;
@@ -3064,10 +2162,10 @@ function sbDimOff() {
 function sbDimArm() {
   const s = sbState();
   clearTimeout(s.dimTimer); s.dimTimer = null;
-  if (!s.on || sbCarPlayVideoOn()) { sbDimOff(); return; }
+  if (!s.on || void 0) { sbDimOff(); return; }
   s.dimTimer = setTimeout(() => {
     s.dimTimer = null;
-    if (!s.on || document.hidden || sbCarPlayVideoOn()) return;
+    if (!s.on || document.hidden || void 0) return;
     // 兜底：定时器排队/节流期间只要还有操作，就不算闲置，顺延而不是降亮。
     if (Date.now() - (s.lastAct || 0) < SB_DIM_AFTER) { sbDimArm(); return; }
     if (typeof window.wkBrightness !== "function") return;
@@ -3168,225 +2266,21 @@ function sbPeekClose(after) {
   setTimeout(() => { box.classList.add("hidden"); if (after) after(); }, 150);
 }
 
-/* ---------- CarPlay 设置：左侧 X 下方那颗 ----------
-   整屏复用 .sheet-body / .sheet-head；只调这个 CarPlay 宿主真正吃得到的参数：
-   分辨率 / 帧率 / 编码 / 音频 / 自动续连。不再塞常亮、外观、轮播这些和车机无关的项。 */
-function sbSetSwitch(key, label, on) {
-  return `<div class="sb-set-row"><span>${label}</span>`
-    + `<button type="button" class="sb-set-sw${on ? " on" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" data-sb-sw="${key}" aria-label="${label}"><i></i></button></div>`;
-}
-function sbSetSeg(items, cur, attr) {
-  return `<div class="sb-set-seg">${items.map(([v, t]) =>
-    `<button type="button" data-${attr}="${v}" class="${String(cur) === String(v) ? "on" : ""}">${t}</button>`).join("")}</div>`;
-}
-/* 连接信息卡只给手机端（投 iPad 的主机）。iPad 接收端不填地址端口，SSID/密码也不归它管，整张卡不出。 */
-function sbSetLinkCard() {
-  if (sbCpHd()) return "";
-  return `<section class="sb-set-card">
-      <div class="sb-set-eyebrow">连接信息</div>
-      <div class="sb-set-hint" id="sb-set-link-now"></div>
-      <div class="sb-set-row"><span>Wi-Fi</span><input class="sb-set-link-in" id="sb-set-link-ssid" type="text" placeholder="网络名称" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
-      <div class="sb-set-row"><span>密码</span><input class="sb-set-link-in" id="sb-set-link-pwd" type="password" placeholder="不改就留空" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done"></div>
-      <div class="sb-set-row"><span>iPad</span><input class="sb-set-link-in" id="sb-set-link-host" type="text" placeholder="192.168.1.10" inputmode="decimal" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
-      <div class="sb-set-row"><span>端口</span><input class="sb-set-link-in" id="sb-set-link-port" type="text" placeholder="7000" inputmode="numeric" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
-      <button type="button" class="sb-set-apply" id="sb-set-link-save" disabled>保存</button>
-    </section>`;
-}
-function sbSetHtml() {
-  const res = sbCpRes(), fps = sbCpFps(), codec = sbCpCodec();
-  const perfHint = res === "1920x1080" && fps === 60
-    ? "1080p + 60 帧负载最高；卡顿时先切回 720p / 30 帧"
-    : res === "1920x1080"
-      ? "1080p 更清晰；卡顿时优先切回 720p"
-      : "30 帧更稳，60 帧更顺";
-  return `<div class="sb-set-grid">
-    <section class="sb-set-card">
-      <div class="sb-set-eyebrow">画面与连接</div>
-      <div class="sb-set-row"><span>分辨率</span>${sbSetSeg(SB_CP_RES, res, "sb-cpres")}</div>
-      <div class="sb-set-hint" id="sb-set-res-hint">${SB_CP_INFO[res]} · ${res === "1024x768" ? "4:3" : "16:9"}</div>
-      <div class="sb-set-row"><span>帧率</span>${sbSetSeg([[30, "30"], [60, "60"]], fps, "sb-cpfps")}</div>
-      <div class="sb-set-hint">${perfHint}</div>
-      ${sbCpHd() ? "" : `<div class="sb-set-row"><span>CarPlay 画面</span>${sbSetSeg([["remote", "iPad"], ["local", "本机"]], sbCpLocalOn() ? "local" : "remote", "sb-cplocal")}</div>
-      <div class="sb-set-hint">iPad：投到同一 Wi-Fi 的 iPad；本机：直接用 iPhone 显示，不依赖 iPad</div>`}
-      ${sbSetSwitch("cp", "自动续连", sbCpAutoOn())}
-      <div class="sb-set-hint">切后台、断连或重开 App 后自动续上，不用再长按 Hello</div>
-    </section>
-    ${sbSetLinkCard()}
-    <section class="sb-set-card">
-      <div class="sb-set-eyebrow">常亮与省电</div>
-      <div class="sb-set-row"><span>自动锁屏</span>${sbSetSeg([[0, "不锁"], [10, "10 分钟"], [30, "30 分钟"]], sbState().lockAfter, "sb-lockafter")}</div>
-      <div class="sb-set-hint">闲置两分钟后进静态帧（动画全停、只走分钟）；选了自动锁屏会再等这段时间把常亮还给系统</div>
-    </section>
-    <section class="sb-set-card">
-      <div class="sb-set-eyebrow">编码与输出</div>
-      <div class="sb-set-row"><span>编码</span>${sbSetSeg([["h264", "H.264"], ["h265", "H.265"]], codec, "sb-cpcodec")}</div>
-      <div class="sb-set-hint">H.265 更省带宽；车机不兼容时切回 H.264</div>
-      ${sbSetSwitch("cpAudio", "外放音响", sbCpAudio())}
-      <div class="sb-set-hint">优先使用已连接的蓝牙耳机 / 车机 / 音响；没有蓝牙时用本机扬声器</div>
-      <button type="button" class="sb-set-apply" id="sb-set-apply">重连并应用</button>
-      <div class="sb-set-foot">重连后生效，不影响已保存的 Wi-Fi</div>
-    </section>
-  </div>`;
-}
-function sbSetPaint() {
-  const s = sbState();
-  if (!s.on) return;
-  const scroll = $("#sb-set-scroll");
-  if (!scroll) return;
-  sbSetLinkStyle();
-  const top = scroll.scrollTop;
-  const draft = sbSetLinkDraft();
-  scroll.innerHTML = sbSetHtml();
-  scroll.scrollTop = top;
-  sbSetLinkFill();
-  sbSetLinkRestore(draft);
 
-  scroll.querySelectorAll("[data-sb-sw]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      const k = b.dataset.sbSw;
-      if (k === "cpAudio") {
-        sbPrefSet("cpAudio", sbCpAudio() ? "0" : "1");
-        sbCpConfigSend();
-      } else if (k === "cp") {
-        sbPrefSet("sbCpAuto", sbCpAutoOn() ? "0" : "1");
-      }
-      sbSetPaint();
-    };
-  });
-  scroll.querySelectorAll("[data-sb-cpres]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      sbPrefSet("cpRes", b.dataset.sbCpres);
-      sbCpConfigSend();
-      sbSetPaint();
-    };
-  });
-  scroll.querySelectorAll("[data-sb-cplocal]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      sbPrefSet("cpLocal", b.dataset.sbCplocal === "local" ? "1" : "0");
-      sbSetPaint();
-    };
-  });
-  scroll.querySelectorAll("[data-sb-cpfps]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      sbPrefSet("cpFPS", b.dataset.sbCpfps);
-      sbCpConfigSend();
-      sbSetPaint();
-    };
-  });
-  scroll.querySelectorAll("[data-sb-cpcodec]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      sbPrefSet("cpCodec", b.dataset.sbCpcodec);
-      sbCpConfigSend();
-      sbSetPaint();
-    };
-  });
-  scroll.querySelectorAll("[data-sb-lockafter]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      const s = sbState();
-      s.lockAfter = Number(b.dataset.sbLockafter) || 0;
-      try { localStorage.setItem("sbLockAfter", String(s.lockAfter)); } catch (err) {}
-      sbLockArm();
-      sbSetPaint();
-    };
-  });
-  const linkSave = $("#sb-set-link-save");
-  if (linkSave) linkSave.onclick = (e) => { e.stopPropagation(); sbCpLinkSave(); };
-  ["sb-set-link-ssid", "sb-set-link-pwd", "sb-set-link-host", "sb-set-link-port"].forEach((id) => {
-    const el = $("#" + id);
-    if (el) el.oninput = () => sbSetLinkSaveState();
-  });
-  sbSetLinkSaveState();
-  const apply = $("#sb-set-apply");
-  if (apply) apply.onclick = (e) => {
-    e.stopPropagation();
-    sbCpConfigSend();
-    // 2026-11-29：这里以前会「顺手重连」——先关设置，再立刻按新角色起一次会话。
-    // 一旦角色改成「iPad」而地址还是空的，startRemote 分支会把设置页再打开一次，
-    // 人看到的就是「点一下闪一下」，而且永远回不到 Hello 页自己长按。
-    // 设置页只负责保存：配置下发 + 角色落本地，再收掉旧会话回待机，连不连由长按决定。
-    const had = sbCpWant() || sbCpVideo();
-    if (had) {
-      try { sbCarPlayMsg({ cmd: "stop" }); } catch (err) {}
-      sbCpWantSet(false);
-      sbCarPlaySet("idle", "");
-      // 旧会话的原生画面盖在 WKWebView 之上，先请壳收掉，否则回 Hello 页看到的还是上一轮画面。
-      if (sbState().page === 6) sbCarPlayMsg({ cmd: "overlay", covered: 0 });
-    } else {
-      sbCarPlaySet("idle", "");
-    }
-    sbSetClose(true);
-    const peerNow = sbCpPeer();
-    const to = sbCpHd() ? "已保存 · 长按 Hello 接收 iPhone"
-             : sbCpLocalOn() ? "已保存 · 长按 Hello 连接"
-             : peerNow.host ? "已保存 · 长按 Hello 连接 iPad"
-             : "已保存 · 长按 Hello 后填 iPad 地址";
-    toast(to);
-    if (sbState().on && sbState().page === 6) sbCarPlayHintPaint();
-  };
-}
-function sbSetIsOpen() {
-  const box = $("#sb-set");
-  return !!box && !box.classList.contains("hidden") && box.classList.contains("on");
-}
-function sbSetOpen() {
-  const s = sbState();
-  if (!s.on) return;
-  const box = $("#sb-set");
-  if (!box) return;
-  sbSetPaint();
-  sbCpConfigSend();
-  sbCpRetryClear();          // 进来就先停掉挂着的自动重连，别在改信息时又去连
-  sbCarPlayMsg({ cmd: "cpLinkInfo" });
-  box.classList.remove("hidden");
-  box.setAttribute("aria-hidden", "false");
-  const root = $("#sb");
-  if (root) root.classList.add("sb-set-open");
-  requestAnimationFrame(() => { if (box && !box.classList.contains("hidden")) box.classList.add("on"); });
-  // 原生 CarPlay 画面是 UIView，盖在 WKWebView 之上；设置要看得见，必须先请壳把画面收起来。
-  if (sbCpVideo()) sbCarPlayMsg({ cmd: "overlay", covered: 1 });
-  // 本机缺凭据时，焦点直接落在 Wi‑Fi 名那一行：四行并排，人找不着要填哪一个。
-  setTimeout(() => {
-    const ssidEl = $("#sb-set-link-ssid");
-    if (ssidEl && !ssidEl.value) { try { ssidEl.focus(); } catch (e) {} }
-  }, 260);
-  sbIdleReset();
-}
-function sbSetClose(instant) {
-  sbBlurActive();
-  const box = $("#sb-set");
-  if (!box || box.classList.contains("hidden")) return;
-  box.classList.remove("on");
-  box.setAttribute("aria-hidden", "true");
-  const root = $("#sb");
-  if (root) root.classList.remove("sb-set-open");
-  // 关掉设置再把车机画面放回来，连接本身不中断；人不在车机页时先不放，等翻回去再放。
-  if (sbCpVideo() && sbState().page === 6) sbCarPlayMsg({ cmd: "overlay", covered: 0 });
-  if (instant) { box.classList.add("hidden"); return; }
-  setTimeout(() => { if (box && !box.classList.contains("on")) box.classList.add("hidden"); }, 160);
-  sbIdleReset();
-}
+
+/* 连接信息卡只给手机端（投 iPad 的主机）。iPad 接收端不填地址端口，SSID/密码也不归它管，整张卡不出。 */
+
+
+
+
+
+
 
 /* ---------- 待处理：到点时待机自己上滑，不退出待机 ----------
    以前一到点就 sbClose 掉待机、整屏切到工作页，用户手上正看着待机就被弹走；
    现在改成底部上滑一张面板，当前这条能直接「稍后 / 知道了」，下面顺带列出今天还没做的事。 */
-/* 提醒卡（待机底部 sb-due 或整屏 #wk-alarm）一出来，原生 CarPlay 画面就该让开：
-   stage 挂在 WebView 之上，会把「知道了 / 10 分钟后再提醒」整块压住，点不到。
-   幂等：按当前是否真有卡在屏上算，状态没变不重复发命令。 */
-var sbCpAlarmSent = null;
-function sbCpAlarmCover() {
-  if (!sbCpVideo() || !sbCpWant()) return;
-  var due = $("#sb-due");
-  var on = document.body.classList.contains("wk-ringing") || !!(due && !due.classList.contains("hidden"));
-  if (on === sbCpAlarmSent) return;
-  sbCpAlarmSent = on;
-  try { sbCarPlayMsg({ cmd: "alarm", hide: on ? 1 : 0 }); } catch (e) {}
-}
+
+
 (function () {
   if (!window.MutationObserver) return;
   var timer = 0;
@@ -3394,7 +2288,7 @@ function sbCpAlarmCover() {
     if (timer) return;
     timer = setTimeout(function () {
       timer = 0;
-      try { sbCpCoverSync(); } catch (e) {}
+      try { void 0; } catch (e) {}
     }, 300);
   }).observe(document.body, {
     subtree: true, attributes: true, childList: true,
@@ -3404,58 +2298,25 @@ function sbCpAlarmCover() {
   // 否则画面会一直不显，而网页这边根本不知道。只在没有弹层时归零。
   setTimeout(function () {
     try {
-      if (!sbCpSessionLive() || sbCpBlockingOpen()) return;
-      sbCpCoverSent = null;
-      sbCarPlayMsg({ cmd: "sheet", open: 0 });
+      if (!void 0 || void 0) return;
+      __sbGoneVar = null;
     } catch (e) {}
   }, 1200);
 })();
 
 
-/* ---------- 统一让位：任何“要人点”的弹层都压不过车机画面 ----------
-   stage 是原生视图，挂在 WebView 之上，网页里的 sheet / 提醒卡 / 到点面板都会被它挡住、点不到。
-   原来的握手协议只覆盖了两处（设置页的 overlay、铃声的 alarm），其余弹层全裸奔：
-   专注到点弹「10 分钟后再提醒 / 知道了」、任务到期卡、编辑/预览 sheet、持仓与音乐面板……
-   这里补一层统一兜底：屏上只要存在阻塞弹层，就发 sheet open:1 让壳收画面与心率条（壳记 sheetCover），
-   全部收起后发 sheet open:0；壳只按 covered / alarm / 有没有画面三件事还原，不猜网页在哪个页面。幂等，只在状态变化时发。 */
-var sbCpCoverSent = null;
-function sbCpSessionLive() {
-  // 会话在不在：HD 退出待机也不拆会话，原生画面会留在主界面上，所以不能拿「在车机页」当条件。
-  var s = sbState();
-  var page = $("#sb");
-  return sbCpWant() || sbCpVideo() || !!(page && page.dataset.cp && page.dataset.cp !== "idle" && page.dataset.cp !== "failed");
-}
-function sbCpBlockingOpen() {
-  if (document.body.classList.contains("wk-ringing")) return true;
-  var ids = ["#wk-alarm", "#sb-due", "#sb-set", "#sb-peek", "#sb-mup", "#sb-mlyr"];
-  for (var i = 0; i < ids.length; i++) {
-    var el = document.querySelector(ids[i]);
-    if (el && el.getClientRects().length) return true;
-  }
-  var sheets = document.querySelectorAll(".sheet");
-  for (var j = 0; j < sheets.length; j++) {
-    if (sheets[j].getClientRects().length) return true;
-  }
-  return false;
-}
-function sbCpCoverSync() {
-  // 没有会话时原生没有画面，不必参与，也省掉每秒时钟变更带来的布局量取。
-  if (!sbCpSessionLive()) { sbCpCoverSent = null; return; }
-  var open = sbCpBlockingOpen();
-  if (open === sbCpCoverSent) return;
-  sbCpCoverSent = open;
-  try { sbCarPlayMsg({ cmd: "sheet", open: open ? 1 : 0 }); } catch (e) {}
-}
+
+
+
+
 (function () {
   if (!window.MutationObserver) return;
-  new MutationObserver(sbCpAlarmCover).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 })();
 
 
 function sbDueShow(a) {
   const s = sbState();
   if (!s.on || !a) return;
-  sbCpAlarmCover();
   s.due = a;
   const box = $("#sb-due");
   if (!box) return;
@@ -3470,7 +2331,6 @@ function sbDueHide() {
   const box = $("#sb-due");
   if (!box || box.classList.contains("hidden")) return;
   box.classList.remove("on");
-  sbCpAlarmCover();
   sbIdleReset();                   // 收起后这一小段先别重排心率/曲线
   setTimeout(() => { if (box && !box.classList.contains("on")) box.classList.add("hidden"); }, 170);
 }
@@ -3698,8 +2558,7 @@ function sbTick() {
   sbPaintTime(n);
   // 原生视频层已经盖住整页：只保留时钟、心率卡和低频心率数据，
   // 不再每帧重排被遮住的音乐 / 歌词 / 健康 / 专注 DOM。
-  if (sbCarPlayVideoOn()) {
-    sbCpHeartPaint();
+  if (void 0) {
     if (Date.now() - (s.hrAt || 0) > 25e3) sbLoadHr();
     return;
   }
@@ -4195,8 +3054,7 @@ function sbPaintMarket() {
 function sbHrPushNative(bpm, at) {
   const v = Number(bpm);
   if (!v || v < 25 || v > 240) return;
-  // 网页里的心率（服务端/蓝牙/快捷指令）同步给原生，CarPlay 底部胶囊才有同一份数据。
-  try { sbCarPlayMsg({ cmd: "hr", bpm: v, at: Number(at) || Date.now() }); } catch (e) {}
+  try { void 0; } catch (e) {}
 }
 function sbHrSample(bpm, at) {
   const s = sbState();
@@ -4246,8 +3104,6 @@ function sbHrPath(arr, w, h, px) {
   return `M${pts.join(" L")}`;
 }
 
-/* CarPlay 右侧心率卡（旧壳兜底）：只在页面 6 视频态、右侧黑边够宽、
-   且壳没声明 cpHeart 能力时出现；新壳原生卡一出现，这一张自动隐藏。 */
 function sbHrPathV(arr, w, h, px, py) {
   const vs = arr.map((x) => x.v);
   let lo = Math.min(...vs), hi = Math.max(...vs);
@@ -4272,161 +3128,20 @@ function sbHrPathV(arr, w, h, px, py) {
   return { d, x: last.x, y: last.y };
 }
 
-let sbCplIx = 0;
-let sbCplGuideUntil = 0;
-let sbCplGuideArmed = false;
-let sbCplGuideTimer = 0;
-function sbCpCarouselPaint() {
-  const card = $("#sb-cp-hr");
-  if (!card) return;
-  const pages = card.querySelectorAll(".sb-cpl-page");
-  const dots = card.querySelectorAll(".sb-cpl-dots i");
-  const guiding = Date.now() < sbCplGuideUntil;
-  card.classList.toggle("guiding", guiding);
-  if (guiding) {
-    pages.forEach((p) => p.classList.remove("on"));
-    dots.forEach((d) => d.classList.remove("on"));
-    return;
-  }
-  pages.forEach((p, i) => p.classList.toggle("on", i === sbCplIx));
-  dots.forEach((d, i) => d.classList.toggle("on", i === sbCplIx));
-}
-function sbCpCarouselTick() {
-  const card = $("#sb-cp-hr");
-  if (!card || card.hidden) return;
-  if (Date.now() < sbCplGuideUntil) return;
-  if (card.classList.contains("guiding")) {
-    sbCplGuideUntil = 0;
-    sbCplIx = 0;
-    sbCpCarouselPaint();
-    return;
-  }
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  if (!page || page.dataset.cp !== "video") return;
-  sbCplIx = (sbCplIx + 1) % 4;
-  sbCpCarouselPaint();
-}
-setInterval(sbCpCarouselTick, 5200);
 
-function sbCpFitRange() {
-  const b = $("#sb-cpl-v-range");
-  if (!b) return;
-  const max = 12.5, min = 9.5;
-  let size = max;
-  b.style.fontSize = size + "px";
-  for (let i = 0; i < 8 && b.scrollWidth > b.clientWidth && size > min; i++) {
-    size -= 0.5;
-    b.style.fontSize = size + "px";
-  }
-}
 
-/* iPad 横屏底栏的心率胶囊：与设置 / 翻转共用同一套材质变量，
-   只在车机画面真的出来、且 2 分钟内有真实样本时才出现。
-   排版从左到右一口气读完：心率 · BPM · 区间 · 走势 · 本次范围。 */
-function sbCpHeartBandPaint() {
-  const band = $("#sb-cp-hband");
-  if (!band) return;
-  if (!sbCpHd()) { band.hidden = true; return; }
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const s = sbState();
-  // 人在别的轮播页时这条胶囊一律收掉，别把视频态残留的 hidden=false 留在屏幕上。
-  if (s.page !== 6) { band.hidden = true; return; }
-  const now = Date.now();
-  const live = !!page && page.dataset.cp === "video";
-  const list = (s.hr || []).filter((x) => now - x.t >= 0 && now - x.t < 60 * 1000);
-  const last = list.length ? list[list.length - 1] : null;
-  const fresh = !!last && now - last.t < 120 * 1000;
-  if (!live || !fresh) { band.hidden = true; return; }
-  const bpm = Math.round(last.v);
-  const idx = sbHrZoneIdx(bpm);
-  const z = SB_HR_ZONES[idx];
-  band.style.setProperty("--sb-zone", z ? z.color : "#8e8e93");
-  const b = $("#sb-hb-bpm"), zone = $("#sb-hb-zone"), path = $("#sb-hb-path"), range = $("#sb-hb-range");
-  if (b) b.textContent = String(bpm);
-  if (zone) zone.textContent = z ? z.name : "—";
-  if (path) path.setAttribute("d", list.length > 1 ? sbHrPath(list.slice(-45), 240, 18, 2) : "");
-  if (range) {
-    const lo = Math.min.apply(null, list.map((x) => x.v));
-    const hi = Math.max.apply(null, list.map((x) => x.v));
-    range.textContent = `${Math.round(lo)}–${Math.round(hi)}`;
-  }
-  band.hidden = false;
-}
 
-function sbCpHeartPaint() {
-  const card = $("#sb-cp-hr");
-  if (!card) return;
-  const nativeHasCard = !!(window.wkNativeCap && window.wkNativeCap.cpHeart);
-  const page = document.querySelector('#sb .sb-p[data-p="6"]');
-  const live = !!page && page.dataset.cp === "video" && !nativeHasCard;
-  const s = sbState();
-  const now = Date.now();
-  const list = (s.hr || []).filter((x) => now - x.t >= 0 && now - x.t < 60 * 1000);
-  const last = list.length ? list[list.length - 1] : null;
-  const fresh = last && now - last.t < 90 * 1000;
-  if (!live || !fresh) { card.hidden = true; return; }
 
-  const vw = innerWidth, vh = innerHeight;
-  const short = Math.min(vw, vh);
-  let sw = short * 16 / 9;
-  if (sw > Math.max(vw, vh)) sw = Math.max(vw, vh);
-  const stageRight = (vw + sw) / 2;
-  const band = vw - stageRight;
-  if (band < 60) { card.hidden = true; return; }
-  if (card.hidden) sbCplIx = 0;
-  card.style.width = Math.round(band) + "px";
-  card.hidden = false;
-  if (sbCplGuideArmed) {
-    sbCplGuideArmed = false;
-    sbCplGuideUntil = now + 5000;
-    clearTimeout(sbCplGuideTimer);
-    sbCplGuideTimer = setTimeout(() => {
-      sbCplGuideUntil = 0;
-      const hr = $("#sb-cp-hr");
-      if (hr) hr.classList.remove("guiding");
-      sbCplIx = 0;
-      sbCpCarouselPaint();
-    }, 5000);
-  }
-  if (now >= sbCplGuideUntil) card.classList.remove("guiding");
 
-  const bpm = Math.round(last.v);
-  const idx = sbHrZoneIdx(bpm);
-  const z = SB_HR_ZONES[idx];
-  const inner = Math.round(band) - 16;
-  const b = $("#sb-cph-bpm");
-  if (b) {
-    b.textContent = String(bpm);
-    const size = inner < 54 ? 22 : (bpm >= 100 ? 22 : 26);
-    b.style.fontSize = size + "px";
-    b.style.lineHeight = (size + 1) + "px";
-  }
-  card.style.setProperty("--beat", Math.max(0.55, Math.min(1.3, 60 / Math.max(45, bpm))) + "s");
 
-  const zv = $("#sb-cpl-v-zone"); if (zv) zv.textContent = z.name;
-  const zu = $("#sb-cpl-u-zone"); if (zu) zu.textContent = "Z" + (idx + 1);
+setInterval(void 0, 5200);
 
-  const arr = list.slice(-22);
-  const g = sbHrPathV(arr, 100, 100, 8, 4);
-  const sc = $("#sb-cph-path"), area = $("#sb-cph-area"), endDot = $("#sb-cph-dot");
-  if (sc) sc.setAttribute("d", g.d);
-  if (area) area.setAttribute("d", g.d ? g.d + " L50,96 L50,4 Z" : "");
-  if (endDot) { endDot.setAttribute("cx", g.x.toFixed(1)); endDot.setAttribute("cy", g.y.toFixed(1)); }
 
-  const all = (s.hr || []).filter((x) => now - x.t >= 0 && now - x.t < 15 * 60 * 1000);
-  const rng = $("#sb-cpl-v-range");
-  if (rng) {
-    rng.textContent = all.length >= 2
-      ? Math.round(Math.min(...all.map((x) => x.v))) + "–" + Math.round(Math.max(...all.map((x) => x.v)))
-      : "—";
-  }
-  const peak = $("#sb-cpl-v-peak"), avg = $("#sb-cpl-v-avg");
-  if (peak) peak.textContent = all.length ? String(Math.round(Math.max(...all.map((x) => x.v)))) : "—";
-  if (avg) avg.textContent = all.length ? String(Math.round(all.reduce((a, x) => a + x.v, 0) / all.length)) : "—";
-  requestAnimationFrame(sbCpFitRange);
-  sbCpCarouselPaint();
-}
-window.addEventListener("resize", () => { if (typeof sbCpHeartPaint === "function") sbCpHeartPaint(); });
+
+
+
+
+window.addEventListener("resize", () => { if (typeof void 0 === "function") void 0; });
 
 /* 近 30 分钟的强度账：按分钟分桶取均值，再用最大心率的百分比判强度。
    WHO / Apple 的口径——中强度 1 分钟记 1 分钟，高强度 1 分钟记 2 分钟。
@@ -4533,8 +3248,7 @@ function sbPaintHr() {
   }
   s.hrZone = idx >= 0 && recent ? idx : -1;
   sbPaintHrStats();
-  sbCpHeartPaint();
-  sbCpHeartBandPaint();
+  void 0;
 }
 
 function sbPaintWorkout() {
