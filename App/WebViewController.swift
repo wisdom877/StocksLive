@@ -209,6 +209,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     /// 切后台时预置的启动层：回前台用来接住系统快照，避免"先看到网页内容、再出加载动画"。
     private var bootHeldForResume = false
+    /// 回前台探活的轮次：异步回调/兜底定时器只认最后一轮，避免旧回调把新一轮的启动层误撤。
+    private var resumeProbeGeneration = 0
     /// 这一轮失活有没有真的进到后台：只被控制中心/通知栏打断时，回前台要立刻撤盖，不留闪
     private var wentBackground = false
 
@@ -347,6 +349,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         pushSafeArea()
         pushPendingAlarm()
         autoRetry = 0
+        // 导航已经收口：把回前台探活的兜底定时器作废，免得它 0.5s 后再碰一次启动层。
+        resumeProbeGeneration += 1
+        bootHeldForResume = false
         webView.isHidden = false       // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
         boot?.finish()
         boot = nil
@@ -907,19 +912,42 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         bootHeldForResume = true
     }
 
-    /// 回前台：先确认网页还活着，活着就 0.2 秒内让开；真需要重载（进程被回收）就留着盖到加载完。
+    /// 回前台：只认网页进程是否还活着，不再拿 `isLoading` 当门槛。
+    /// `isLoading` 在后台冻结后会长期挂 true，但没有新导航就不会再有 didFinish，
+    /// 以前这里直接 return，启动层就一直盖着——18:58 那张卡住的截图就是这条路径。
     private func releaseBootAfterResumeIfAlive() {
         guard bootHeldForResume else { return }
         bootHeldForResume = false
-        guard let wv = webView, wv.url != nil, !wv.isLoading, !errorShown else { return }
+        guard let wv = webView, wv.url != nil, !errorShown else { return }
+        resumeProbeGeneration += 1
+        let gen = resumeProbeGeneration
         // 用一次极短的 JS 探活再决定：进程被回收时这条会失败，那就把启动层留给重载用
         wv.evaluateJavaScript("1", completionHandler: { [weak self] _, err in
-            guard let self else { return }
-            guard err == nil, !self.errorShown else { return }
-            self.webView?.isHidden = false
-            self.boot?.finishFast()
-            self.boot = nil
+            guard let self, gen == self.resumeProbeGeneration, !self.errorShown else { return }
+            if err == nil {
+                self.revealBootAfterResume(gen: gen)
+            } else {
+                // 进程没了：作废这一轮兜底，留住启动层，重新载入，等 didFinish 再撤
+                self.resumeProbeGeneration += 1
+                self.addBoot()
+                self.load()
+            }
         })
+        // 极端情况 WebKit 不回调（进程半挂起）：0.5s 还没结论就按“页面还在”让开，
+        // 绝不把启动层无限期留在屏幕上；真需要重载的路径已在上面的失败分支里。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.revealBootAfterResume(gen: gen)
+        }
+    }
+
+    /// 探活通过后撤盖；gen 必须还是当前轮，旧回调不能碰新一轮的启动层。
+    /// 回前台是“快照交棒”，不做淡出动画：网页本来就在，直接切回去，别再加 0.2s 的 Wisdom 闪一下。
+    private func revealBootAfterResume(gen: Int) {
+        guard gen == resumeProbeGeneration, !errorShown else { return }
+        resumeProbeGeneration += 1
+        webView?.isHidden = false
+        boot?.dropInstant()
+        boot = nil
     }
     @objc private func enterForeground() {
         syncStandbyPlayer()
