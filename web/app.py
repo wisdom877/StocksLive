@@ -327,6 +327,8 @@ async def _uid_middleware(request: Request, call_next):
             k = (request.headers.get("x-app-key") or request.query_params.get("k") or "").strip()
             if k and hmac.compare_digest(k, APP_KEY):
                 request.state.uid = authmu.OWNER_UID
+    # 把身份写进 store 的 contextvar，SQL 层统一按它过滤
+    store.set_uid(request.state.uid or authmu.OWNER_UID)
     return await call_next(request)
 
 

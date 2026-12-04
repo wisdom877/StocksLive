@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import contextvars
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -21,6 +22,19 @@ BJ = timezone(timedelta(hours=8))
 log = logging.getLogger("store")
 
 _lock = threading.Lock()
+
+# 当前请求的账号：中间件写入，SQL 层统一读取。
+# 默认 u0001 保证后台任务/定时脚本不传 uid 时仍按 owner 语义工作。
+_CURRENT_UID: contextvars.ContextVar[str] = contextvars.ContextVar("uid", default="u0001")
+
+
+def set_uid(uid: str | None) -> None:
+    _CURRENT_UID.set((uid or "u0001").strip() or "u0001")
+
+
+def uid() -> str:
+    return _CURRENT_UID.get()
+
 # 已扫描过的报告文件签名（mtime_ns, size）：每 5 分钟只重读有变化的文件
 _report_sig: dict[str, tuple[int, int]] = {}
 
@@ -551,12 +565,36 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("ALTER TABLE news_digest_migrate RENAME TO news_digest")
 
 
+USER_TABLES = (
+    "groups", "stocks", "notes", "reports", "report_reads", "report_sections",
+    "stock_flags", "alerts", "alert_events", "stock_flag_tomb", "news_tomb", "trash",
+    "tag_marks", "digest_marks", "work_types", "work_tasks", "focus_modes", "focus_steps",
+    "focus_step_done", "focus_runs", "shift_types", "shift_rosters", "shift_overrides",
+)
+
+
+def _ensure_user_columns(c: sqlite3.Connection) -> None:
+    """新库/老库兜底：缺 user_id 的表补一列，默认归 owner。
+
+    已有的老库仍应跑 scripts/migrate_multiuser.py 重建复合约束；
+    这里只保证「列一定在」，避免代码先上、迁移没跑时直接 500。
+    """
+    for t in USER_TABLES:
+        try:
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({t})")}
+        except sqlite3.OperationalError:
+            continue
+        if cols and "user_id" not in cols:
+            c.execute(f"ALTER TABLE {t} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'u0001'")
+
+
 def init() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _lock, conn() as c:
         c.executescript(SCHEMA)
         _migrate(c)
         _migrate_work_v2(c)
+        _ensure_user_columns(c)
         ts = now_bj()
         # 只在第一次初始化时灌入种子数据：用户删除/移动后，重启不能把它们加回来
         seeded = c.execute("SELECT v FROM meta WHERE k='seeded'").fetchone()
@@ -620,10 +658,11 @@ def _row(r: sqlite3.Row) -> dict:
 
 def list_stocks(bucket: str | None = None) -> list[dict]:
     sql = "SELECT s.*, g.name AS group_name, g.color AS group_color FROM stocks s" \
-          " LEFT JOIN groups g ON g.id=s.group_id"
-    args: list = []
+          " LEFT JOIN groups g ON g.id=s.group_id AND g.user_id=s.user_id"
+    args: list = [uid()]
+    sql += " WHERE s.user_id=?"
     if bucket:
-        sql += " WHERE s.bucket=?"
+        sql += " AND s.bucket=?"
         args.append(bucket)
     sql += " ORDER BY s.sort, s.id"
     with conn() as c:
@@ -633,7 +672,7 @@ def list_stocks(bucket: str | None = None) -> list[dict]:
 
 def get_stock(code: str) -> dict | None:
     with conn() as c:
-        r = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+        r = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
     return _row(r) if r else None
 
 
@@ -641,7 +680,7 @@ def get_stock(code: str) -> dict | None:
 def tag_marks(tag: str) -> dict[str, str]:
     """{code: 'pin'|'hide'}；tag 用解析后的标准板块名。"""
     with conn() as c:
-        rows = c.execute("SELECT code, mark FROM tag_marks WHERE tag=?", (tag,)).fetchall()
+        rows = c.execute("SELECT code, mark FROM tag_marks WHERE tag=? AND user_id=?", (tag, uid())).fetchall()
     return {r["code"]: r["mark"] for r in rows}
 
 
@@ -649,26 +688,27 @@ def set_tag_mark(tag: str, code: str, mark: str | None) -> None:
     with _lock, conn() as c:
         if mark in ("pin", "hide"):
             c.execute(
-                "INSERT INTO tag_marks(tag,code,mark,created_at) VALUES(?,?,?,?)"
-                " ON CONFLICT(tag,code) DO UPDATE SET mark=excluded.mark,"
+                "INSERT INTO tag_marks(tag,code,mark,created_at,user_id) VALUES(?,?,?,?,?)"
+                " ON CONFLICT(user_id,tag,code) DO UPDATE SET mark=excluded.mark,"
                 " created_at=excluded.created_at",
-                (tag, code, mark, now_bj()),
+                (tag, code, mark, now_bj(), uid()),
             )
         else:
-            c.execute("DELETE FROM tag_marks WHERE tag=? AND code=?", (tag, code))
+            c.execute("DELETE FROM tag_marks WHERE tag=? AND code=? AND user_id=?",
+                      (tag, code, uid()))
 
 
 def upsert_stock(payload: dict, code: str | None = None) -> dict:
     code = code or payload["code"]
     with _lock, conn() as c:
-        row = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+        row = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         if row is None:
             # 新加的股票默认给最高优先级 A（持仓不走这套，靠 bucket=hold 单独展示）
             _bucket = payload.get("bucket", "watch")
             _prio = _priority(payload.get("priority")) or ("A" if _bucket != "hold" else "")
             cur = c.execute(
-                "INSERT INTO stocks(code,name,group_id,shares,cost,tags,custom_tags,note,focus,priority,sort,created_at,bucket,dca)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO stocks(code,name,group_id,shares,cost,tags,custom_tags,note,focus,priority,sort,created_at,bucket,dca,user_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, payload.get("name", code), payload.get("group_id"),
                  payload.get("shares", 0), payload.get("cost"),
                  json.dumps(_tag_list(payload.get("tags", [])), ensure_ascii=False),
@@ -676,14 +716,15 @@ def upsert_stock(payload: dict, code: str | None = None) -> dict:
                  payload.get("note", ""),
                  str(payload.get("focus") or "")[:500],
                  _prio,
-                 c.execute("SELECT COALESCE(MAX(sort),0)+1 FROM stocks").fetchone()[0],
-                 now_bj(), _bucket, float(payload.get("dca") or 0)),
+                 c.execute("SELECT COALESCE(MAX(sort),0)+1 FROM stocks WHERE user_id=?",
+                           (uid(),)).fetchone()[0],
+                 now_bj(), _bucket, float(payload.get("dca") or 0), uid()),
             )
             new = c.execute("SELECT * FROM stocks WHERE id=?", (cur.lastrowid,)).fetchone()
         else:
             c.execute(
                 "UPDATE stocks SET name=?, group_id=?, shares=?, cost=?, tags=?, custom_tags=?,"
-                " note=?, focus=?, priority=?, bucket=?, dca=? WHERE code=?",
+                " note=?, focus=?, priority=?, bucket=?, dca=? WHERE code=? AND user_id=?",
                 (payload.get("name", row["name"]),
                  payload.get("group_id", row["group_id"]),
                  payload.get("shares", row["shares"]),
@@ -696,9 +737,9 @@ def upsert_stock(payload: dict, code: str | None = None) -> dict:
                  _priority(payload.get("priority", row["priority"])),
                  payload.get("bucket", row["bucket"] or "watch"),
                  float(payload.get("dca", row["dca"] if "dca" in row.keys() else 0) or 0),
-                 code),
+                 code, uid()),
             )
-            new = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+            new = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
     return _row(new)
 
 
@@ -712,33 +753,33 @@ def set_external_tags(code: str, tags: list[str]) -> dict | None:
     if not new_tags:
         return get_stock(code)
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+        r = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         if not r:
             return None
-        c.execute("UPDATE stocks SET tags=? WHERE code=?",
-                  (json.dumps(new_tags, ensure_ascii=False), code))
-        return _row(c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone())
+        c.execute("UPDATE stocks SET tags=? WHERE code=? AND user_id=?",
+                  (json.dumps(new_tags, ensure_ascii=False), code, uid()))
+        return _row(c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone())
 
 
 def set_bucket(code: str, bucket: str) -> dict | None:
     if bucket not in ("hold", "watch"):
         return None
     with _lock, conn() as c:
-        c.execute("UPDATE stocks SET bucket=? WHERE code=?", (bucket, code))
-        r = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+        c.execute("UPDATE stocks SET bucket=? WHERE code=? AND user_id=?", (bucket, code, uid()))
+        r = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
     return _row(r) if r else None
 
 
 def related_notes(code: str) -> dict:
     """这只股相关的笔记：显式关联的（linked=True）+ 正文提到名字的；删除个股时只删前者。"""
     with conn() as c:
-        r = c.execute("SELECT name FROM stocks WHERE code=?", (code,)).fetchone()
+        r = c.execute("SELECT name FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         name = (r["name"] or "") if r else ""
         rows = c.execute(
             "SELECT id, content, created_at, kind, COALESCE(stock_code,'') AS sc FROM notes"
-            " WHERE deleted=0 AND (stock_code=? OR (? != '' AND content LIKE ?))"
+            " WHERE deleted=0 AND user_id=? AND (stock_code=? OR (? != '' AND content LIKE ?))"
             " ORDER BY created_at DESC LIMIT 100",
-            (code, name, f"%{name}%"),
+            (uid(), code, name, f"%{name}%"),
         ).fetchall()
     items = [{"id": x["id"], "kind": x["kind"], "linked": x["sc"] == str(code),
               "title": re.sub(r"\s+", " ", x["content"] or "").strip()[:80],
@@ -754,11 +795,11 @@ def delete_stock(code: str, with_notes: bool = False) -> int:
     removed = 0
     linked = [x for x in related_notes(code)["items"] if x["linked"]]
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM stocks WHERE code=?", (code,)).fetchone()
+        r = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         if r:
             _trash_add(c, "stock", r)
-        c.execute("DELETE FROM stocks WHERE code=?", (code,))
-        c.execute("DELETE FROM stock_flags WHERE code=?", (code,))
+        c.execute("DELETE FROM stocks WHERE code=? AND user_id=?", (code, uid()))
+        c.execute("DELETE FROM stock_flags WHERE code=? AND user_id=?", (code, uid()))
     if with_notes:
         for it in linked:
             try:
@@ -780,8 +821,8 @@ def delete_stock(code: str, with_notes: bool = False) -> int:
 def list_groups() -> list[dict]:
     with conn() as c:
         rows = c.execute(
-            "SELECT g.*, (SELECT COUNT(*) FROM stocks s WHERE s.group_id=g.id) AS count"
-            " FROM groups g ORDER BY g.sort, g.id"
+            "SELECT g.*, (SELECT COUNT(*) FROM stocks s WHERE s.group_id=g.id AND s.user_id=g.user_id) AS count"
+            " FROM groups g WHERE g.user_id=? ORDER BY g.sort, g.id", (uid(),)
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -789,32 +830,35 @@ def list_groups() -> list[dict]:
 def create_group(name: str, color: str = "#0a84ff") -> dict:
     with _lock, conn() as c:
         cur = c.execute(
-            "INSERT INTO groups(name,color,sort,created_at) VALUES(?,?,?,?)",
-            (name, color, c.execute("SELECT COALESCE(MAX(sort),0)+1 FROM groups").fetchone()[0], now_bj()),
+            "INSERT INTO groups(name,color,sort,created_at,user_id) VALUES(?,?,?,?,?)",
+            (name, color, c.execute("SELECT COALESCE(MAX(sort),0)+1 FROM groups WHERE user_id=?",
+                                    (uid(),)).fetchone()[0], now_bj(), uid()),
         )
-        return dict(c.execute("SELECT * FROM groups WHERE id=?", (cur.lastrowid,)).fetchone())
+        return dict(c.execute("SELECT * FROM groups WHERE id=? AND user_id=?",
+                              (cur.lastrowid, uid())).fetchone())
 
 
 def update_group(gid: int, name=None, color=None, sort=None) -> dict | None:
     with _lock, conn() as c:
-        row = c.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
+        row = c.execute("SELECT * FROM groups WHERE id=? AND user_id=?", (gid, uid())).fetchone()
         if not row:
             return None
         c.execute(
-            "UPDATE groups SET name=?, color=?, sort=? WHERE id=?",
+            "UPDATE groups SET name=?, color=?, sort=? WHERE id=? AND user_id=?",
             (name if name is not None else row["name"],
              color if color is not None else row["color"],
-             sort if sort is not None else row["sort"], gid),
+             sort if sort is not None else row["sort"], gid, uid()),
         )
-        return dict(c.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone())
+        return dict(c.execute("SELECT * FROM groups WHERE id=? AND user_id=?",
+                              (gid, uid())).fetchone())
 
 
 def delete_group(gid: int) -> None:
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
+        r = c.execute("SELECT * FROM groups WHERE id=? AND user_id=?", (gid, uid())).fetchone()
         if r:
             _trash_add(c, "group", r)
-        c.execute("DELETE FROM groups WHERE id=?", (gid,))
+        c.execute("DELETE FROM groups WHERE id=? AND user_id=?", (gid, uid()))
 
 
 # ---------- alerts ----------
@@ -822,14 +866,16 @@ ALERT_KINDS = ("up", "down", "pct")
 
 
 def list_price_alerts(active_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM alerts" + (" WHERE active=1" if active_only else "") + " ORDER BY created_at DESC"
+    sql = "SELECT * FROM alerts WHERE user_id=?" + (" AND active=1" if active_only else "") \
+        + " ORDER BY created_at DESC"
     with conn() as c:
-        return [dict(r) for r in c.execute(sql)]
+        return [dict(r) for r in c.execute(sql, (uid(),))]
 
 
 def get_price_alert(code: str, kind: str) -> dict | None:
     with conn() as c:
-        r = c.execute("SELECT * FROM alerts WHERE code=? AND kind=?", (code, kind)).fetchone()
+        r = c.execute("SELECT * FROM alerts WHERE code=? AND kind=? AND user_id=?",
+                      (code, kind, uid())).fetchone()
     return dict(r) if r else None
 
 
@@ -838,18 +884,19 @@ def upsert_price_alert(code: str, name: str, kind: str, value: float) -> dict:
         raise ValueError("kind 只支持 up / down / pct")
     with _lock, conn() as c:
         c.execute(
-            "INSERT INTO alerts(code,name,kind,value,active,created_at) VALUES(?,?,?,?,1,?)"
+            "INSERT INTO alerts(code,name,kind,value,active,created_at,user_id) VALUES(?,?,?,?,1,?,?)"
             # 改阈值就重新武装一次，否则把「涨到 5」改到 6 时，价格已经在 6 以上却永远不会响
-            " ON CONFLICT(code,kind) DO UPDATE SET value=excluded.value, active=1, name=excluded.name,"
+            " ON CONFLICT(user_id,code,kind) DO UPDATE SET value=excluded.value, active=1, name=excluded.name,"
             " armed=CASE WHEN alerts.value<>excluded.value THEN 1 ELSE alerts.armed END",
-            (code, name or code, kind, float(value), now_bj()),
+            (code, name or code, kind, float(value), now_bj(), uid()),
         )
-        return dict(c.execute("SELECT * FROM alerts WHERE code=? AND kind=?", (code, kind)).fetchone())
+        return dict(c.execute("SELECT * FROM alerts WHERE code=? AND kind=? AND user_id=?",
+                              (code, kind, uid())).fetchone())
 
 
 def delete_price_alert(aid: int) -> None:
     with _lock, conn() as c:
-        c.execute("DELETE FROM alerts WHERE id=?", (aid,))
+        c.execute("DELETE FROM alerts WHERE id=? AND user_id=?", (aid, uid()))
 
 
 def _alert_gap_ok(last: str, ts: str, minutes: int = 30) -> bool:
@@ -868,7 +915,7 @@ def fire_price_alert(alert_id: int, price: float) -> dict | None:
     """触发一次：写事件 + 记 last_fired。条件没回落的这段时间里不再重复发（边沿触发）。"""
     ts = now_bj()
     with _lock, conn() as c:
-        a = c.execute("SELECT * FROM alerts WHERE id=?", (alert_id,)).fetchone()
+        a = c.execute("SELECT * FROM alerts WHERE id=? AND user_id=?", (alert_id, uid())).fetchone()
         if not a:
             return None
         if not int(a["armed"] if a["armed"] is not None else 1):
@@ -877,28 +924,31 @@ def fire_price_alert(alert_id: int, price: float) -> dict | None:
             return None
         c.execute("UPDATE alerts SET last_fired=?, armed=0 WHERE id=?", (ts, alert_id))
         cur = c.execute(
-            "INSERT INTO alert_events(alert_id,code,name,kind,value,price,fired_at) VALUES(?,?,?,?,?,?,?)",
-            (alert_id, a["code"], a["name"], a["kind"], a["value"], price, ts),
+            "INSERT INTO alert_events(alert_id,code,name,kind,value,price,fired_at,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (alert_id, a["code"], a["name"], a["kind"], a["value"], price, ts, uid()),
         )
-        return dict(c.execute("SELECT * FROM alert_events WHERE id=?", (cur.lastrowid,)).fetchone())
+        return dict(c.execute("SELECT * FROM alert_events WHERE id=? AND user_id=?",
+                              (cur.lastrowid, uid())).fetchone())
 
 
 def arm_price_alert(alert_id: int) -> None:
     """条件回落：重新武装，等下一次命中再发。已经是武装状态就不写库。"""
     with _lock, conn() as c:
-        c.execute("UPDATE alerts SET armed=1 WHERE id=? AND armed=0", (alert_id,))
+        c.execute("UPDATE alerts SET armed=1 WHERE id=? AND armed=0 AND user_id=?", (alert_id, uid()))
 
 
 def list_price_alert_events(limit: int = 50, unread_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM alert_events" + (" WHERE read_at IS NULL" if unread_only else "") \
+    sql = "SELECT * FROM alert_events WHERE user_id=?" + (" AND read_at IS NULL" if unread_only else "") \
         + " ORDER BY fired_at DESC LIMIT ?"
     with conn() as c:
-        return [dict(r) for r in c.execute(sql, (int(limit),))]
+        return [dict(r) for r in c.execute(sql, (uid(), int(limit)))]
 
 
 def mark_price_alert_events_read() -> int:
     with _lock, conn() as c:
-        cur = c.execute("UPDATE alert_events SET read_at=? WHERE read_at IS NULL", (now_bj(),))
+        cur = c.execute("UPDATE alert_events SET read_at=? WHERE read_at IS NULL AND user_id=?",
+                        (now_bj(), uid()))
         return cur.rowcount
 
 
@@ -906,8 +956,8 @@ def mark_price_alert_events_read() -> int:
 def list_notes(tag: str | None = None, q: str | None = None, code: str | None = None,
                kind: str | None = None, limit: int = 300, day: str | None = None,
                stage: str | None = None) -> list[dict]:
-    sql = "SELECT * FROM notes WHERE deleted=0"
-    args: list = []
+    sql = "SELECT * FROM notes WHERE deleted=0 AND user_id=?"
+    args: list = [uid()]
     if stage:
         sql += " AND stage=?"
         args.append(stage)
@@ -938,12 +988,13 @@ def add_note(content: str, tags: list[str], stock_code: str | None, kind: str = 
     with _lock, conn() as c:
         ts = when or now_bj()
         cur = c.execute(
-            "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,stage)"
-            " VALUES(?,?,?,?,?,0,0,?,?)",
+            "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,stage,user_id)"
+            " VALUES(?,?,?,?,?,0,0,?,?,?)",
             (ts, ts, content, json.dumps(tags, ensure_ascii=False), stock_code, kind,
-             (stage or "idea")),
+             (stage or "idea"), uid()),
         )
-        r = c.execute("SELECT * FROM notes WHERE id=?", (cur.lastrowid,)).fetchone()
+        r = c.execute("SELECT * FROM notes WHERE id=? AND user_id=?",
+                      (cur.lastrowid, uid())).fetchone()
     row = _row(r)
     try:
         flag_scan_note(row["id"], row["content"], row["stock_code"], row["created_at"])
@@ -955,7 +1006,7 @@ def add_note(content: str, tags: list[str], stock_code: str | None, kind: str = 
 def update_note(nid: int, content=None, tags=None, pinned=None, stock_code=None, kind=None,
                 answer=None, memo=None, stage=None) -> dict | None:
     with _lock, conn() as c:
-        row = c.execute("SELECT * FROM notes WHERE id=?", (nid,)).fetchone()
+        row = c.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (nid, uid())).fetchone()
         if not row:
             return None
         old_content = row["content"]
@@ -966,7 +1017,7 @@ def update_note(nid: int, content=None, tags=None, pinned=None, stock_code=None,
             answered_at = now_bj() if (answer or "").strip() else None
         c.execute(
             "UPDATE notes SET content=?, tags=?, pinned=?, stock_code=?, kind=?, answer=?, answered_at=?,"
-            " memo=?, stage=?, updated_at=? WHERE id=?",
+            " memo=?, stage=?, updated_at=? WHERE id=? AND user_id=?",
             (content if content is not None else row["content"],
              json.dumps(tags, ensure_ascii=False) if tags is not None else row["tags"],
              pinned if pinned is not None else row["pinned"],
@@ -975,9 +1026,9 @@ def update_note(nid: int, content=None, tags=None, pinned=None, stock_code=None,
              new_answer, answered_at,
              memo if memo is not None else row["memo"],
              (stage if stage is not None else (row["stage"] or "idea")),
-             now_bj(), nid),
+             now_bj(), nid, uid()),
         )
-        r = c.execute("SELECT * FROM notes WHERE id=?", (nid,)).fetchone()
+        r = c.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (nid, uid())).fetchone()
     row = _row(r)
     # 内容或关联个股变了：先删掉这条笔记旧的红标，再按新内容重建
     if (content is not None and content != old_content) or (stock_code is not None and stock_code != old_code):
@@ -994,12 +1045,13 @@ def update_note(nid: int, content=None, tags=None, pinned=None, stock_code=None,
 
 def delete_note(nid: int) -> None:
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM notes WHERE id=?", (nid,)).fetchone()
+        r = c.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (nid, uid())).fetchone()
         if r:
             _trash_add(c, "note", r)
             if r["news_id"]:  # 删掉这条记录 = 不再是收藏
                 c.execute("UPDATE news SET saved=0 WHERE id=?", (r["news_id"],))
-        c.execute("UPDATE notes SET deleted=1, updated_at=? WHERE id=?", (now_bj(), nid))
+        c.execute("UPDATE notes SET deleted=1, updated_at=? WHERE id=? AND user_id=?",
+                  (now_bj(), nid, uid()))
     try:
         flag_clear_ref(f"note:{nid}")
     except Exception:
@@ -1053,7 +1105,7 @@ def _sync_saved_note(c, nid: int) -> None:
 
 def all_note_tags() -> list[str]:
     with conn() as c:
-        rows = c.execute("SELECT tags FROM notes WHERE deleted=0").fetchall()
+        rows = c.execute("SELECT tags FROM notes WHERE deleted=0 AND user_id=?", (uid(),)).fetchall()
     tags: set[str] = set()
     for r in rows:
         try:
@@ -1088,17 +1140,17 @@ def rename_tag(old: str, new: str) -> dict:
 
     n = m = 0
     with _lock, conn() as c:
-        for r in c.execute("SELECT id,tags FROM notes").fetchall():
+        for r in c.execute("SELECT id,tags FROM notes WHERE user_id=?", (uid(),)).fetchall():
             swapped = _swap(r["tags"])
             if swapped is not None:
-                c.execute("UPDATE notes SET tags=?, updated_at=? WHERE id=?",
-                          (json.dumps(swapped, ensure_ascii=False), now_bj(), r["id"]))
+                c.execute("UPDATE notes SET tags=?, updated_at=? WHERE id=? AND user_id=?",
+                          (json.dumps(swapped, ensure_ascii=False), now_bj(), r["id"], uid()))
                 n += 1
-        for r in c.execute("SELECT code,custom_tags FROM stocks").fetchall():
+        for r in c.execute("SELECT code,custom_tags FROM stocks WHERE user_id=?", (uid(),)).fetchall():
             swapped = _swap(r["custom_tags"])
             if swapped is not None:
-                c.execute("UPDATE stocks SET custom_tags=? WHERE code=?",
-                          (json.dumps(swapped, ensure_ascii=False), r["code"]))
+                c.execute("UPDATE stocks SET custom_tags=? WHERE code=? AND user_id=?",
+                          (json.dumps(swapped, ensure_ascii=False), r["code"], uid()))
                 m += 1
     return {"notes": n, "stocks": m}
 
@@ -1107,8 +1159,8 @@ def note_days(limit: int = 40) -> list[str]:
     """有记录的日子（新→旧），给想法页做日期选择。"""
     with conn() as c:
         rows = c.execute(
-            "SELECT DISTINCT substr(created_at,1,10) AS d FROM notes WHERE deleted=0"
-            " ORDER BY d DESC LIMIT ?", (limit,)
+            "SELECT DISTINCT substr(created_at,1,10) AS d FROM notes WHERE deleted=0 AND user_id=?"
+            " ORDER BY d DESC LIMIT ?", (uid(), limit)
         ).fetchall()
     return [r["d"] for r in rows if r["d"]]
 
@@ -1118,8 +1170,8 @@ def note_counts_by_stock() -> dict[str, int]:
     with conn() as c:
         rows = c.execute(
             "SELECT stock_code, COUNT(*) AS n FROM notes"
-            " WHERE deleted=0 AND stock_code IS NOT NULL AND stock_code != ''"
-            " GROUP BY stock_code"
+            " WHERE deleted=0 AND user_id=? AND stock_code IS NOT NULL AND stock_code != ''"
+            " GROUP BY stock_code", (uid(),)
         ).fetchall()
     return {r["stock_code"]: int(r["n"]) for r in rows}
 
@@ -1136,7 +1188,7 @@ def prune_digests(keep_days: int = DIGEST_KEEP_DAYS) -> int:
         n = c.execute("SELECT COUNT(*) FROM news_digest WHERE day < ?", (cutoff,)).fetchone()[0]
         c.execute("DELETE FROM news_digest WHERE day < ?", (cutoff,))
         # 用户选择「标注随总结一起清理」：卡片过期后，上面的标红 / 批注也一起走
-        c.execute("DELETE FROM digest_marks WHERE day < ?", (cutoff,))
+        c.execute("DELETE FROM digest_marks WHERE day < ? AND user_id=?", (cutoff, uid()))
     return n
 
 
@@ -1201,10 +1253,11 @@ def delete_digest(day: str, slot: str | None = None) -> bool:
     with _lock, conn() as c:
         if slot:
             cur = c.execute("DELETE FROM news_digest WHERE day=? AND slot=?", (day, slot))
-            c.execute("DELETE FROM digest_marks WHERE day=? AND slot=?", (day, slot))
+            c.execute("DELETE FROM digest_marks WHERE day=? AND slot=? AND user_id=?",
+                      (day, slot, uid()))
         else:
             cur = c.execute("DELETE FROM news_digest WHERE day=?", (day,))
-            c.execute("DELETE FROM digest_marks WHERE day=?", (day,))
+            c.execute("DELETE FROM digest_marks WHERE day=? AND user_id=?", (day, uid()))
     return cur.rowcount > 0
 
 
@@ -1214,8 +1267,8 @@ DIGEST_MARK_STYLES = ("red", "underline", "note")
 
 def list_digest_marks(frm: str | None = None, to: str | None = None,
                       q: str | None = None, limit: int = 500) -> list[dict]:
-    sql = "SELECT * FROM digest_marks WHERE 1=1"
-    args: list = []
+    sql = "SELECT * FROM digest_marks WHERE user_id=?"
+    args: list = [uid()]
     if frm:
         sql += " AND day>=?"
         args.append(frm)
@@ -1242,33 +1295,34 @@ def add_digest_mark(day: str, slot: str, block: str, start_off: int, end_off: in
     ts = now_bj()
     with _lock, conn() as c:
         cur = c.execute(
-            "INSERT INTO digest_marks(day,slot,block,start_off,end_off,quote,style,note,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (day, slot, block, int(start_off), int(end_off), quote, style, note or "", ts, ts),
+            "INSERT INTO digest_marks(day,slot,block,start_off,end_off,quote,style,note,created_at,updated_at,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (day, slot, block, int(start_off), int(end_off), quote, style, note or "", ts, ts, uid()),
         )
-        r = c.execute("SELECT * FROM digest_marks WHERE id=?", (cur.lastrowid,)).fetchone()
+        r = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?",
+                      (cur.lastrowid, uid())).fetchone()
     return _row(r)
 
 
 def update_digest_mark(mid: int, style: str | None = None, note: str | None = None) -> dict | None:
     with _lock, conn() as c:
-        row = c.execute("SELECT * FROM digest_marks WHERE id=?", (mid,)).fetchone()
+        row = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?", (mid, uid())).fetchone()
         if not row:
             return None
         new_style = (style or "").strip().lower() if style is not None else row["style"]
         if new_style not in DIGEST_MARK_STYLES:
             raise ValueError(f"bad digest mark style: {new_style!r}")
         c.execute(
-            "UPDATE digest_marks SET style=?, note=?, updated_at=? WHERE id=?",
-            (new_style, note if note is not None else row["note"], now_bj(), mid),
+            "UPDATE digest_marks SET style=?, note=?, updated_at=? WHERE id=? AND user_id=?",
+            (new_style, note if note is not None else row["note"], now_bj(), mid, uid()),
         )
-        r = c.execute("SELECT * FROM digest_marks WHERE id=?", (mid,)).fetchone()
+        r = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?", (mid, uid())).fetchone()
     return _row(r)
 
 
 def delete_digest_mark(mid: int) -> bool:
     with _lock, conn() as c:
-        cur = c.execute("DELETE FROM digest_marks WHERE id=?", (mid,))
+        cur = c.execute("DELETE FROM digest_marks WHERE id=? AND user_id=?", (mid, uid()))
     return cur.rowcount > 0
 
 
@@ -1385,23 +1439,25 @@ def stock_focus_map() -> dict[str, str]:
     """
     global _focus_cache
     with conn() as c:
-        stocks = [dict(r) for r in c.execute("SELECT code, name FROM stocks ORDER BY sort, id")]
-        day_row = c.execute("SELECT MAX(day) AS d FROM reports").fetchone()
+        stocks = [dict(r) for r in c.execute("SELECT code, name FROM stocks WHERE user_id=?"
+                                             " ORDER BY sort, id", (uid(),))]
+        day_row = c.execute("SELECT MAX(day) AS d FROM reports WHERE user_id=?",
+                            (uid(),)).fetchone()
         day = day_row["d"] if day_row else None
         reports = []
         prev_post = None
         if day:
             reports = [dict(r) for r in c.execute(
-                "SELECT id, kind, content, created_at FROM reports WHERE day=?"
+                "SELECT id, kind, content, created_at FROM reports WHERE day=? AND user_id=?"
                 " ORDER BY CASE kind WHEN 'post' THEN 3 WHEN 'mid' THEN 2 ELSE 1 END DESC, id DESC",
-                (day,),
+                (day, uid()),
             )]
             # 今天盘后还没出时，昨晚盘后的「明日观察」就是今天的关注
             if not any(r["kind"] == "post" for r in reports):
                 prev_post = c.execute(
                     "SELECT id, kind, content, created_at FROM reports"
-                    " WHERE day < ? AND kind='post' ORDER BY day DESC, id DESC LIMIT 1",
-                    (day,),
+                    " WHERE day < ? AND kind='post' AND user_id=? ORDER BY day DESC, id DESC LIMIT 1",
+                    (day, uid()),
                 ).fetchone()
                 prev_post = dict(prev_post) if prev_post else None
     scan = reports + ([prev_post] if prev_post else [])
@@ -1514,8 +1570,9 @@ def _stock_blocks(content: str) -> list[tuple[str, str]]:
 def _index_report(c: sqlite3.Connection, rid: int, day: str, kind: str,
                   content: str, created_at: str) -> None:
     """把一份报告拆成 macro/market/hot + 每只股的 stock 段落，覆盖写入 report_sections。"""
-    c.execute("DELETE FROM report_sections WHERE report_id=?", (rid,))
-    stocks = [dict(r) for r in c.execute("SELECT code,name FROM stocks ORDER BY sort,id")]
+    c.execute("DELETE FROM report_sections WHERE report_id=? AND user_id=?", (rid, uid()))
+    stocks = [dict(r) for r in c.execute("SELECT code,name FROM stocks WHERE user_id=?"
+                                         " ORDER BY sort,id", (uid(),))]
     for idx, title, body in _split_sections(content):
         role = _section_role(kind, idx, title)
         if not role:
@@ -1523,9 +1580,9 @@ def _index_report(c: sqlite3.Connection, rid: int, day: str, kind: str,
         if role != "stock":
             if body:
                 c.execute(
-                    "INSERT OR REPLACE INTO report_sections(report_id,section,stock_code,day,kind,title,content,created_at)"
-                    " VALUES(?,?,?,?,?,?,?,?)",
-                    (rid, role, "", day, kind, title, body[:6000], created_at),
+                    "INSERT OR REPLACE INTO report_sections(report_id,section,stock_code,day,kind,title,content,created_at,user_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (rid, role, "", day, kind, title, body[:6000], created_at, uid()),
                 )
             continue
         for block in _stock_blocks(body):
@@ -1543,11 +1600,11 @@ def _index_report(c: sqlite3.Connection, rid: int, day: str, kind: str,
             if len(text) < 8:
                 continue
             c.execute(
-                "INSERT INTO report_sections(report_id,section,stock_code,day,kind,title,content,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(report_id,section,stock_code) DO UPDATE SET"
+                "INSERT INTO report_sections(report_id,section,stock_code,day,kind,title,content,created_at,user_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(user_id,report_id,section,stock_code) DO UPDATE SET"
                 " content=report_sections.content || '\n\n' || excluded.content",
-                (rid, "stock", hit["code"], day, kind, hit["name"], text[:1500], created_at),
+                (rid, "stock", hit["code"], day, kind, hit["name"], text[:1500], created_at, uid()),
             )
 
 
@@ -1555,7 +1612,8 @@ def rebuild_sections() -> int:
     """重建全部报告的拆段（改了解析规则或首次上线时跑一次）。"""
     n = 0
     with _lock, conn() as c:
-        rows = [dict(r) for r in c.execute("SELECT id,day,kind,content,created_at FROM reports")]
+        rows = [dict(r) for r in c.execute("SELECT id,day,kind,content,created_at FROM reports"
+                                           " WHERE user_id=?", (uid(),))]
         for r in rows:
             _index_report(c, r["id"], r["day"], r["kind"], r["content"], r["created_at"])
             n += 1
@@ -1567,9 +1625,9 @@ def list_sections(section: str, limit: int = 8) -> list[dict]:
     with conn() as c:
         rows = c.execute(
             "SELECT report_id AS id, day, kind, title, content, created_at FROM report_sections"
-            " WHERE section=? AND stock_code=''"
+            " WHERE section=? AND stock_code='' AND user_id=?"
             " ORDER BY day DESC, " + KIND_SQL.replace("kind", "kind") + " DESC, report_id DESC LIMIT ?",
-            (section, max(1, limit)),
+            (section, uid(), max(1, limit)),
         ).fetchall()
     out = []
     for r in rows:
@@ -1589,8 +1647,9 @@ def stock_sections(codes: list[str], limit: int = 6) -> dict[str, list[dict]]:
         rows = c.execute(
             "SELECT report_id AS id, stock_code AS code, day, kind, content, created_at"
             " FROM report_sections WHERE section='stock' AND stock_code IN (" + marks + ")"
+            " AND user_id=?"
             " ORDER BY day DESC, " + KIND_SQL + " DESC, report_id DESC",
-            codes,
+            (*codes, uid()),
         ).fetchall()
     out: dict[str, list[dict]] = {c: [] for c in codes}
     for r in rows:
@@ -1713,11 +1772,12 @@ def sync_reports() -> int:
         text = re.sub(r"\n*To stop or manage this job[^\n]*", "", text)
         text = text.strip()
         with _lock, conn() as c:
-            row = c.execute("SELECT id, content FROM reports WHERE day=? AND kind=?", (day, kind)).fetchone()
+            row = c.execute("SELECT id, content FROM reports WHERE day=? AND kind=? AND user_id=?",
+                            (day, kind, uid())).fetchone()
             if row is None:
                 cur = c.execute(
-                    "INSERT INTO reports(day,kind,title,content,created_at) VALUES(?,?,?,?,?)",
-                    (day, kind, f"{m.group(1)} · {day}", text, now_bj()),
+                    "INSERT INTO reports(day,kind,title,content,created_at,user_id) VALUES(?,?,?,?,?,?)",
+                    (day, kind, f"{m.group(1)} · {day}", text, now_bj(), uid()),
                 )
                 _index_report(c, cur.lastrowid, day, kind, text, now_bj())
                 changed += 1
@@ -1738,8 +1798,10 @@ def sync_reports() -> int:
     # 首次上线拆段表或历史报告还没拆过：补一次，否则行情页的「热门分析/大盘分析」是空的
     try:
         with conn() as c:
-            has = c.execute("SELECT 1 FROM report_sections LIMIT 1").fetchone()
-            reps = c.execute("SELECT 1 FROM reports LIMIT 1").fetchone()
+            has = c.execute("SELECT 1 FROM report_sections WHERE user_id=? LIMIT 1",
+                            (uid(),)).fetchone()
+            reps = c.execute("SELECT 1 FROM reports WHERE user_id=? LIMIT 1",
+                             (uid(),)).fetchone()
         if reps and not has:
             rebuild_sections()
     except Exception:
@@ -1748,10 +1810,10 @@ def sync_reports() -> int:
 
 
 def list_reports(kind: str | None = None, limit: int = 60) -> list[dict]:
-    sql = "SELECT id,day,kind,title,created_at,length(content) AS size FROM reports"
-    args: list = []
+    sql = "SELECT id,day,kind,title,created_at,length(content) AS size FROM reports WHERE user_id=?"
+    args: list = [uid()]
     if kind:
-        sql += " WHERE kind=?"
+        sql += " AND kind=?"
         args.append(kind)
     sql += f" ORDER BY day DESC, {KIND_SQL} DESC LIMIT ?"
     args.append(limit)
@@ -1761,27 +1823,31 @@ def list_reports(kind: str | None = None, limit: int = 60) -> list[dict]:
 
 def get_report(rid: int) -> dict | None:
     with conn() as c:
-        r = c.execute("SELECT * FROM reports WHERE id=?", (rid,)).fetchone()
+        r = c.execute("SELECT * FROM reports WHERE id=? AND user_id=?",
+                      (rid, uid())).fetchone()
     return dict(r) if r else None
 
 
 def latest_report() -> dict | None:
     with conn() as c:
         r = c.execute(
-            f"SELECT * FROM reports ORDER BY day DESC, {KIND_SQL} DESC LIMIT 1"
+            f"SELECT * FROM reports WHERE user_id=? ORDER BY day DESC, {KIND_SQL} DESC LIMIT 1",
+            (uid(),)
         ).fetchone()
     return dict(r) if r else None
 
 
 def mark_read(rid: int) -> None:
     with _lock, conn() as c:
-        c.execute("INSERT INTO report_reads(report_id, read_at) VALUES(?,?)"
-                  " ON CONFLICT(report_id) DO UPDATE SET read_at=excluded.read_at", (rid, now_bj()))
+        c.execute("INSERT INTO report_reads(report_id, read_at, user_id) VALUES(?,?,?)"
+                  " ON CONFLICT(user_id,report_id) DO UPDATE SET read_at=excluded.read_at",
+                  (rid, now_bj(), uid()))
 
 
 def is_read(rid: int) -> bool:
     with conn() as c:
-        return c.execute("SELECT 1 FROM report_reads WHERE report_id=?", (rid,)).fetchone() is not None
+        return c.execute("SELECT 1 FROM report_reads WHERE report_id=? AND user_id=?",
+                         (rid, uid())).fetchone() is not None
 
 
 # ---------- news ----------
@@ -1828,8 +1894,9 @@ def extract_news() -> int:
     同一天以最新一份报告为准（午间 → 盘后覆盖），按天重建，幂等。"""
     with conn() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT * FROM reports ORDER BY day DESC,"
-            " CASE kind WHEN 'post' THEN 2 WHEN 'mid' THEN 1 ELSE 0 END DESC LIMIT 9"
+            "SELECT * FROM reports WHERE user_id=? ORDER BY day DESC,"
+            " CASE kind WHEN 'post' THEN 2 WHEN 'mid' THEN 1 ELSE 0 END DESC LIMIT 9",
+            (uid(),)
         ).fetchall()]
     best: dict[str, dict] = {}
     for r in rows:
@@ -2514,8 +2581,10 @@ def flag_push(items: list[dict]) -> int:
     if not items:
         return 0
     with _lock, conn() as c:
-        names = {r["code"]: (r["name"] or "") for r in c.execute("SELECT code,name FROM stocks")}
-        tomb = {(r["code"], r["title"]) for r in c.execute("SELECT code,title FROM stock_flag_tomb")}
+        names = {r["code"]: (r["name"] or "") for r in
+                 c.execute("SELECT code,name FROM stocks WHERE user_id=?", (uid(),))}
+        tomb = {(r["code"], r["title"]) for r in
+                c.execute("SELECT code,title FROM stock_flag_tomb WHERE user_id=?", (uid(),))}
         for it in items:
             code = str(it.get("code") or "").strip()
             title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
@@ -2525,23 +2594,26 @@ def flag_push(items: list[dict]) -> int:
                 continue
             # read=True：直接落成已读（笔记关联个股就是这种，挂在个股消息里但不标红）
             cur = c.execute(
-                "INSERT OR IGNORE INTO stock_flags(code,name,title,kind,source,url,published_at,created_at,read_at,ref)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO stock_flags(code,name,title,kind,source,url,published_at,created_at,read_at,ref,user_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (code, names[code], title[:300], (str(it.get("kind") or "news"))[:16],
                  (str(it.get("source") or ""))[:40], (str(it.get("url") or ""))[:400],
                  (str(it.get("published_at") or ts))[:19], ts,
-                 ts if it.get("read") else None, (str(it.get("ref") or ""))[:64]),
+                 ts if it.get("read") else None, (str(it.get("ref") or ""))[:64], uid()),
             )
             n += cur.rowcount
         for code in {str(it.get("code") or "").strip() for it in items}:
             ids = [r["id"] for r in c.execute(
-                "SELECT id FROM stock_flags WHERE code=? AND read_at IS NULL ORDER BY id DESC", (code,)
+                "SELECT id FROM stock_flags WHERE code=? AND read_at IS NULL AND user_id=?"
+                " ORDER BY id DESC", (code, uid())
             ).fetchall()]
             for fid in ids[FLAG_MAX_UNREAD:]:
-                c.execute("UPDATE stock_flags SET read_at=? WHERE id=?", (ts, fid))
+                c.execute("UPDATE stock_flags SET read_at=? WHERE id=? AND user_id=?",
+                          (ts, fid, uid()))
         cutoff = (datetime.now(BJ) - timedelta(days=FLAG_KEEP_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
         # 笔记关联是对个股的长期标注，不随红标一起过期
-        c.execute("DELETE FROM stock_flags WHERE created_at < ? AND kind != 'note'", (cutoff,))
+        c.execute("DELETE FROM stock_flags WHERE created_at < ? AND kind != 'note' AND user_id=?",
+                  (cutoff, uid()))
     return n
 
 
@@ -2572,7 +2644,7 @@ def sync_live_news(hours: int = 2) -> int:
         rows = c.execute(
             "SELECT id,title,published_at,created_at FROM news"
             " WHERE source='live' AND COALESCE(NULLIF(published_at,''),created_at) >= ?",
-            (since,),
+            (uid(), since),
         ).fetchall()
     if not stocks or not rows:
         return 0
@@ -2673,8 +2745,8 @@ def search_live_recent(terms: list[str], hours: int = 24, limit: int = 20) -> li
 
 
 def list_flags(code: str | None = None, unread_only: bool = True, limit: int = 200) -> list[dict]:
-    sql = "SELECT * FROM stock_flags WHERE 1=1"
-    args: list = []
+    sql = "SELECT * FROM stock_flags WHERE user_id=?"
+    args: list = [uid()]
     if code:
         sql += " AND code=?"
         args.append(str(code))
@@ -2688,23 +2760,25 @@ def list_flags(code: str | None = None, unread_only: bool = True, limit: int = 2
 
 def get_flag(fid: int) -> dict | None:
     with conn() as c:
-        r = c.execute("SELECT * FROM stock_flags WHERE id=?", (int(fid),)).fetchone()
+        r = c.execute("SELECT * FROM stock_flags WHERE id=? AND user_id=?",
+                      (int(fid), uid())).fetchone()
     return dict(r) if r else None
 
 
 def delete_flag(fid: int) -> bool:
     """删除一条个股消息红标，并写墓碑，防止定时任务下次又扫回来。"""
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM stock_flags WHERE id=?", (int(fid),)).fetchone()
+        r = c.execute("SELECT * FROM stock_flags WHERE id=? AND user_id=?",
+                      (int(fid), uid())).fetchone()
         if not r:
             return False
-        c.execute("DELETE FROM stock_flags WHERE id=?", (int(fid),))
+        c.execute("DELETE FROM stock_flags WHERE id=? AND user_id=?", (int(fid), uid()))
         c.execute(
-            "INSERT OR REPLACE INTO stock_flag_tomb(code,title,del_at) VALUES(?,?,?)",
-            (r["code"], r["title"], now_bj()),
+            "INSERT OR REPLACE INTO stock_flag_tomb(code,title,del_at,user_id) VALUES(?,?,?,?)",
+            (r["code"], r["title"], now_bj(), uid()),
         )
         cutoff = (datetime.now(BJ) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
-        c.execute("DELETE FROM stock_flag_tomb WHERE del_at < ?", (cutoff,))
+        c.execute("DELETE FROM stock_flag_tomb WHERE del_at < ? AND user_id=?", (cutoff, uid()))
         return True
 
 
@@ -2745,9 +2819,9 @@ def flag_summary(hours: int = FLAG_RED_HOURS) -> dict:
     with conn() as c:
         rows = c.execute(
             "SELECT code,name,title,kind,published_at,created_at FROM stock_flags"
-            " WHERE read_at IS NULL AND COALESCE(NULLIF(published_at,''), created_at) >= ?"
+            " WHERE read_at IS NULL AND user_id=? AND COALESCE(NULLIF(published_at,''), created_at) >= ?"
             " ORDER BY COALESCE(NULLIF(published_at,''), created_at) DESC, id DESC",
-            (since,),
+            (uid(), since),
         ).fetchall()
     for r in rows:
         d = out.setdefault(r["code"], {"n": 0, "name": r["name"] or "", "title": "", "last": "", "kind": r["kind"]})
@@ -2780,7 +2854,8 @@ def flag_scan_note(nid: int, content: str, stock_code: str | None = None,
 
 def flag_clear_ref(ref: str) -> int:
     with _lock, conn() as c:
-        return c.execute("DELETE FROM stock_flags WHERE ref=?", (str(ref),)).rowcount
+        return c.execute("DELETE FROM stock_flags WHERE ref=? AND user_id=?",
+                         (str(ref), uid())).rowcount
 
 
 def flag_mark_read(codes: list | None = None, ids: list | None = None) -> int:
@@ -2789,11 +2864,11 @@ def flag_mark_read(codes: list | None = None, ids: list | None = None) -> int:
     n = 0
     with _lock, conn() as c:
         for code in codes or []:
-            n += c.execute("UPDATE stock_flags SET read_at=? WHERE code=? AND read_at IS NULL",
-                           (ts, str(code))).rowcount
+            n += c.execute("UPDATE stock_flags SET read_at=? WHERE code=? AND read_at IS NULL"
+                           " AND user_id=?", (ts, str(code), uid())).rowcount
         for fid in ids or []:
-            n += c.execute("UPDATE stock_flags SET read_at=? WHERE id=? AND read_at IS NULL",
-                           (ts, int(fid))).rowcount
+            n += c.execute("UPDATE stock_flags SET read_at=? WHERE id=? AND read_at IS NULL"
+                           " AND user_id=?", (ts, int(fid), uid())).rowcount
     return n
 
 
@@ -2823,8 +2898,8 @@ def _trash_add(c, kind: str, row) -> None:
     """把要删除的整行塞进回收站（调用方负责真正删除）。"""
     d = dict(row)
     c.execute(
-        "INSERT INTO trash(kind,title,payload,deleted_at) VALUES(?,?,?,?)",
-        (kind, _trash_title(kind, d), json.dumps(d, ensure_ascii=False), _utc_now()),
+        "INSERT INTO trash(kind,title,payload,deleted_at,user_id) VALUES(?,?,?,?,?)",
+        (kind, _trash_title(kind, d), json.dumps(d, ensure_ascii=False), _utc_now(), uid()),
     )
 
 
@@ -2833,7 +2908,7 @@ def purge_trash(days: int = TRASH_DAYS) -> int:
     with _lock, conn() as c:
         # 想法里的笔记只能由用户手动永久删除/清空，回收站里也不自动过期
         cur = c.execute(
-            "DELETE FROM trash WHERE deleted_at < ? AND kind != 'note'", (cutoff,)
+            "DELETE FROM trash WHERE deleted_at < ? AND kind != 'note' AND user_id=?", (cutoff, uid())
         )
         return cur.rowcount
 
@@ -2841,7 +2916,8 @@ def purge_trash(days: int = TRASH_DAYS) -> int:
 def list_trash(days: int = TRASH_DAYS) -> list[dict]:
     purge_trash(days)
     with conn() as c:
-        rows = c.execute("SELECT id,kind,title,deleted_at FROM trash ORDER BY deleted_at DESC, id DESC").fetchall()
+        rows = c.execute("SELECT id,kind,title,deleted_at FROM trash WHERE user_id=?"
+                         " ORDER BY deleted_at DESC, id DESC", (uid(),)).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -2852,7 +2928,7 @@ def list_trash(days: int = TRASH_DAYS) -> list[dict]:
 
 def restore_trash(tid: int) -> dict | None:
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM trash WHERE id=?", (tid,)).fetchone()
+        r = c.execute("SELECT * FROM trash WHERE id=? AND user_id=?", (tid, uid())).fetchone()
         if not r:
             return None
         kind = r["kind"]
@@ -2874,18 +2950,18 @@ def restore_trash(tid: int) -> dict | None:
             c.execute(sql2, [d[k] for k in cols2])
         if kind == "news":
             c.execute("DELETE FROM news_tomb WHERE hash=?", (_tomb_hash(d.get("title") or ""),))
-        c.execute("DELETE FROM trash WHERE id=?", (tid,))
+        c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid()))
     return {"ok": True, "kind": kind, "title": r["title"]}
 
 
 def drop_trash(tid: int) -> bool:
     with _lock, conn() as c:
-        return c.execute("DELETE FROM trash WHERE id=?", (tid,)).rowcount > 0
+        return c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid())).rowcount > 0
 
 
 def clear_trash() -> int:
     with _lock, conn() as c:
-        return c.execute("DELETE FROM trash").rowcount
+        return c.execute("DELETE FROM trash WHERE user_id=?", (uid(),)).rowcount
 
 
 # ---- 工作台：工作类型 + 带时间的日程 ----
@@ -2907,10 +2983,11 @@ def work_list() -> dict:
     with _lock, conn() as c:
         _shift_seed(c)
         _wk_roll(c)                     # 重复日程往后补齐，读到的永远是排好的真实条目
-        types = [dict(r) for r in c.execute("SELECT id,name,sort FROM work_types ORDER BY sort, id")]
+        types = [dict(r) for r in c.execute(
+            "SELECT id,name,sort FROM work_types WHERE user_id=? ORDER BY sort, id", (uid(),))]
         tasks = [dict(r) for r in c.execute(
-            "SELECT id,type_id,title,note,due_at,done,notified_at,snooze_at,created_at,days,head FROM work_tasks"
-            " ORDER BY due_at, id")]
+            "SELECT id,type_id,title,note,due_at,done,notified_at,snooze_at,created_at,days,head"
+            " FROM work_tasks WHERE user_id=? ORDER BY due_at, id", (uid(),))]
         _wk_rep_fill(c, tasks)
         counts: dict[int, int] = {}
         for t in tasks:
@@ -2927,16 +3004,18 @@ def ai_context_data(start: str, end: str, limit: int = 40) -> dict:
     以前是把整库 work_list 塞给模型，读得多、提示词也长，改错率还高。"""
     with _lock, conn() as c:
         _shift_seed(c)
-        types = [dict(r) for r in c.execute("SELECT id,name,sort FROM work_types ORDER BY sort,id")]
+        types = [dict(r) for r in c.execute(
+            "SELECT id,name,sort FROM work_types WHERE user_id=? ORDER BY sort,id", (uid(),))]
         tasks = [dict(r) for r in c.execute(
             "SELECT id,type_id,title,note,due_at,done,days,head FROM work_tasks"
-            " WHERE (substr(due_at,1,10) BETWEEN ? AND ?)"
+            " WHERE user_id=? AND (substr(due_at,1,10) BETWEEN ? AND ?)"
             "    OR (days IS NOT NULL AND days NOT IN ('','[]'))"
-            " ORDER BY due_at, id LIMIT ?", (start, end, limit))]
+            " ORDER BY due_at, id LIMIT ?", (uid(), start, end, limit))]
         _wk_rep_fill(c, tasks)
         done = [dict(r) for r in c.execute(
             "SELECT day, mode_id, step_idx, done_at FROM focus_step_done"
-            " WHERE day BETWEEN ? AND ? ORDER BY day, mode_id, step_idx", (start, end))]
+            " WHERE user_id=? AND day BETWEEN ? AND ? ORDER BY day, mode_id, step_idx",
+            (uid(), start, end))]
         return {"today": today_bj(), "types": types, "tasks": tasks,
                 "focus": _focus_rows(c), "shift": _shift_rows(c),
                 "done": done, "win": [start, end]}
@@ -2947,9 +3026,10 @@ def work_add_type(name: str) -> dict:
     if not name:
         raise ValueError("名称不能为空")
     with _lock, conn() as c:
-        base = c.execute("SELECT COALESCE(MAX(sort),0) FROM work_types").fetchone()[0]
-        c.execute("INSERT INTO work_types(name,sort,created_at) VALUES(?,?,?)",
-                  (name, base + 1, now_bj()))
+        base = c.execute("SELECT COALESCE(MAX(sort),0) FROM work_types WHERE user_id=?",
+                         (uid(),)).fetchone()[0]
+        c.execute("INSERT INTO work_types(name,sort,created_at,user_id) VALUES(?,?,?,?)",
+                  (name, base + 1, now_bj(), uid()))
         rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
     return {"ok": True, "id": rid}
 
@@ -2959,14 +3039,16 @@ def work_update_type(tid: int, name: str) -> bool:
     if not name:
         raise ValueError("名称不能为空")
     with _lock, conn() as c:
-        return c.execute("UPDATE work_types SET name=? WHERE id=?", (name, tid)).rowcount > 0
+        return c.execute("UPDATE work_types SET name=? WHERE id=? AND user_id=?",
+                         (name, tid, uid())).rowcount > 0
 
 
 def work_del_type(tid: int) -> int:
     """删类型连它的日程一起删，返回删掉的日程条数。"""
     with _lock, conn() as c:
-        n = c.execute("DELETE FROM work_tasks WHERE type_id=?", (tid,)).rowcount
-        c.execute("DELETE FROM work_types WHERE id=?", (tid,))
+        n = c.execute("DELETE FROM work_tasks WHERE type_id=? AND user_id=?",
+                      (tid, uid())).rowcount
+        c.execute("DELETE FROM work_types WHERE id=? AND user_id=?", (tid, uid()))
     return n
 
 
@@ -2993,40 +3075,43 @@ def _wk_roll(c, ahead: int = 35) -> None:
     滚动窗口：今天 … +35 天，每次读列表都往后补齐一次，所以不用定时任务。"""
     today = today_bj()[:10]
     # 「晚点 10 分钟」只算当天这一条：过了一天就作废，别让昨天的推迟把明天的提醒也推后
-    c.execute("UPDATE work_tasks SET snooze_at='' WHERE snooze_at<>'' AND substr(snooze_at,1,10)<>?", (today,))
+    c.execute("UPDATE work_tasks SET snooze_at='' WHERE snooze_at<>'' AND substr(snooze_at,1,10)<>?"
+              " AND user_id=?", (today, uid()))
     t0 = datetime.strptime(today, "%Y-%m-%d").date()
     span = [(t0 + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(0, ahead + 1)]
     rules = [dict(r) for r in c.execute(
-        "SELECT id,type_id,title,note,due_at,done,days FROM work_tasks WHERE head=0 AND days<>'[]'")]
+        "SELECT id,type_id,title,note,due_at,done,days FROM work_tasks"
+        " WHERE head=0 AND days<>'[]' AND user_id=?", (uid(),))]
     alive = {int(r["id"]) for r in rules}
     # 规则行被删掉后，它铺出来的未来条目（还没做的）跟着清掉
-    for row in c.execute("SELECT id,head FROM work_tasks WHERE head>0 AND done=0 AND substr(due_at,1,10)>=?",
-                         (today,)).fetchall():
+    for row in c.execute("SELECT id,head FROM work_tasks WHERE head>0 AND done=0"
+                         " AND substr(due_at,1,10)>=? AND user_id=?", (today, uid())).fetchall():
         if int(row["head"]) not in alive:
-            c.execute("DELETE FROM work_tasks WHERE id=?", (row["id"],))
+            c.execute("DELETE FROM work_tasks WHERE id=? AND user_id=?", (row["id"], uid()))
     for r in rules:
         days = _wk_days(r["days"])
         want = [d for d in span if not days or ((datetime.strptime(d, "%Y-%m-%d").weekday() + 1) in days)]
         have = {str(x["due_at"])[:10]: x for x in c.execute(
-            "SELECT id,due_at FROM work_tasks WHERE head=? AND done=0 AND substr(due_at,1,10)>=?",
-            (r["id"], today))}
+            "SELECT id,due_at FROM work_tasks WHERE head=? AND done=0 AND substr(due_at,1,10)>=?"
+            " AND user_id=?", (r["id"], today, uid()))}
         # 规则改了（周几变了 / 时间变了 / 内容变了）：先把不合规的条目删掉，再统一刷新
         for k, x in have.items():
             if k not in want or str(x["due_at"])[11:16] != str(r["due_at"])[11:16]:
-                c.execute("DELETE FROM work_tasks WHERE id=?", (x["id"],))
+                c.execute("DELETE FROM work_tasks WHERE id=? AND user_id=?", (x["id"], uid()))
         c.execute("UPDATE work_tasks SET type_id=?,title=?,note=?,due_at=substr(due_at,1,10)||' '||?"
-                  " WHERE head=? AND done=0 AND substr(due_at,1,10)>=?",
-                  (r["type_id"], r["title"], r["note"], str(r["due_at"])[11:16], r["id"], today))
+                  " WHERE head=? AND done=0 AND substr(due_at,1,10)>=? AND user_id=?",
+                  (r["type_id"], r["title"], r["note"], str(r["due_at"])[11:16], r["id"], today, uid()))
         have2 = {str(x["due_at"])[:10] for x in c.execute(
-            "SELECT due_at FROM work_tasks WHERE head=? AND substr(due_at,1,10)>=?", (r["id"], today))}
+            "SELECT due_at FROM work_tasks WHERE head=? AND substr(due_at,1,10)>=? AND user_id=?"
+            " ", (r["id"], today, uid()))}
         self_day = str(r["due_at"])[:10]      # 规则行自己就代表那一天，别再铺一条同日的出来
         for d in want:
             if d in have2 or d == self_day:
                 continue
-            c.execute("INSERT INTO work_tasks(type_id,title,note,due_at,done,created_at,sort,days,head)"
-                      " VALUES(?,?,?,?,0,?,0,'[]',?)",
+            c.execute("INSERT INTO work_tasks(type_id,title,note,due_at,done,created_at,sort,days,head,user_id)"
+                      " VALUES(?,?,?,?,0,?,0,'[]',?,?)",
                       (r["type_id"], r["title"], r["note"], f"{d} {str(r['due_at'])[11:16]}",
-                       now_bj(), r["id"]))
+                       now_bj(), r["id"], uid()))
 
 
 def work_add_task(type_id: int, title: str, note: str, due_at: str, days=None) -> dict:
@@ -3036,9 +3121,9 @@ def work_add_task(type_id: int, title: str, note: str, due_at: str, days=None) -
     due_at = (due_at or "").strip()[:16]
     ds = _wk_days(days)
     with _lock, conn() as c:
-        c.execute("INSERT INTO work_tasks(type_id,title,note,due_at,done,created_at,sort,days,head)"
-                  " VALUES(?,?,?,?,0,?,0,?,0)",
-                  (type_id, title, (note or "")[:200], due_at, now_bj(), json.dumps(ds)))
+        c.execute("INSERT INTO work_tasks(type_id,title,note,due_at,done,created_at,sort,days,head,user_id)"
+                  " VALUES(?,?,?,?,0,?,0,?,0,?)",
+                  (type_id, title, (note or "")[:200], due_at, now_bj(), json.dumps(ds), uid()))
         rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         if ds:
             _wk_roll(c)
@@ -3060,7 +3145,8 @@ def work_update_task(tid: int, fields: dict) -> bool:
     if not patch and ds is None:
         return False
     with _lock, conn() as c:
-        cur = c.execute("SELECT head,days FROM work_tasks WHERE id=?", (tid,)).fetchone()
+        cur = c.execute("SELECT head,days FROM work_tasks WHERE id=? AND user_id=?",
+                        (tid, uid())).fetchone()
         if not cur:
             return False
         head = int(cur["head"] or 0)
@@ -3068,38 +3154,43 @@ def work_update_task(tid: int, fields: dict) -> bool:
         ok = True
         if patch:
             cols = ",".join(f"{k}=?" for k in patch)
-            ok = c.execute(f"UPDATE work_tasks SET {cols} WHERE id=?",
-                           (*patch.values(), tid)).rowcount > 0
+            ok = c.execute(f"UPDATE work_tasks SET {cols} WHERE id=? AND user_id=?",
+                           (*patch.values(), tid, uid())).rowcount > 0
             if head:                                # 条目上加的改动也写回规则行，后面几天才对得上
                 # done / done_at 只属于这一天的那条，规则行不能跟着打勾
                 cols2 = ",".join(f"{k}=?" for k in patch if k not in ("done", "done_at", "snooze_at"))
                 if cols2:
-                    c.execute(f"UPDATE work_tasks SET {cols2} WHERE id=?",
-                              (*[patch[k] for k in patch if k not in ("done", "done_at", "snooze_at")], head))
+                    c.execute(f"UPDATE work_tasks SET {cols2} WHERE id=? AND user_id=?",
+                              (*[patch[k] for k in patch if k not in ("done", "done_at", "snooze_at")],
+                               head, uid()))
         if ds is not None:
             if ds:
-                c.execute("UPDATE work_tasks SET days=? WHERE id=?", (json.dumps(ds), rule_id))
+                c.execute("UPDATE work_tasks SET days=? WHERE id=? AND user_id=?",
+                          (json.dumps(ds), rule_id, uid()))
             else:
                 # 关掉重复：规则行留着当普通日程，铺出来的未来条目清掉
-                c.execute("UPDATE work_tasks SET days='[]' WHERE id=?", (rule_id,))
-                c.execute("DELETE FROM work_tasks WHERE head=? AND done=0 AND substr(due_at,1,10)>=?",
-                          (rule_id, today_bj()[:10]))
+                c.execute("UPDATE work_tasks SET days='[]' WHERE id=? AND user_id=?", (rule_id, uid()))
+                c.execute("DELETE FROM work_tasks WHERE head=? AND done=0 AND substr(due_at,1,10)>=?"
+                          " AND user_id=?", (rule_id, today_bj()[:10], uid()))
         _wk_roll(c)
         return ok
 
 
 def work_del_task(tid: int) -> bool:
     with _lock, conn() as c:
-        cur = c.execute("SELECT head FROM work_tasks WHERE id=?", (tid,)).fetchone()
+        cur = c.execute("SELECT head FROM work_tasks WHERE id=? AND user_id=?",
+                        (tid, uid())).fetchone()
         if not cur:
             return False
         head = int(cur["head"] or 0)
         if head:
             # 删的是一条重复日程 → 整组一起删（和专注模式的删除语义一致，避免删完又被补回来）
-            n = c.execute("DELETE FROM work_tasks WHERE head=? OR id=?", (head, head)).rowcount
-            c.execute("DELETE FROM work_tasks WHERE id=?", (tid,))
+            n = c.execute("DELETE FROM work_tasks WHERE (head=? OR id=?) AND user_id=?",
+                          (head, head, uid())).rowcount
+            c.execute("DELETE FROM work_tasks WHERE id=? AND user_id=?", (tid, uid()))
             return n > 0
-        n = c.execute("DELETE FROM work_tasks WHERE id=? OR head=?", (tid, tid)).rowcount
+        n = c.execute("DELETE FROM work_tasks WHERE (id=? OR head=?) AND user_id=?",
+                      (tid, tid, uid())).rowcount
         return n > 0
 
 
@@ -3140,7 +3231,8 @@ def _shift_day(day: str, n: int) -> str:
 def _focus_rows(c: sqlite3.Connection) -> dict:
     """专注模式模板 + 最新一条进行中的运行（含快照）。"""
     modes = [dict(r) for r in c.execute(
-        "SELECT id,name,note,ring_each_step,sort,auto,days,shifts,dkind FROM focus_modes ORDER BY sort, id")]
+        "SELECT id,name,note,ring_each_step,sort,auto,days,shifts,dkind FROM focus_modes"
+        " WHERE user_id=? ORDER BY sort, id", (uid(),))]
     for m in modes:
         for k in ("days", "shifts"):
             try:
@@ -3150,7 +3242,8 @@ def _focus_rows(c: sqlite3.Connection) -> dict:
         m["auto"] = 1 if m.get("auto") else 0
         m["dkind"] = str(m.get("dkind") or "")
     steps = [dict(r) for r in c.execute(
-        "SELECT id,mode_id,title,minutes,anchor,note,sort FROM focus_steps ORDER BY mode_id,sort,id")]
+        "SELECT id,mode_id,title,minutes,anchor,note,sort FROM focus_steps"
+        " WHERE user_id=? ORDER BY mode_id,sort,id", (uid(),))]
     by: dict[int, list] = {}
     for s in steps:
         by.setdefault(s["mode_id"], []).append(s)
@@ -3161,7 +3254,8 @@ def _focus_rows(c: sqlite3.Connection) -> dict:
             last = m["steps"][-1]
             m["start"] = m["steps"][0]["anchor"]
             m["end"] = _add_min(last["anchor"], int(last["minutes"] or 0))[0]
-    run = c.execute("SELECT * FROM focus_runs WHERE status='running' ORDER BY id DESC LIMIT 1").fetchone()
+    run = c.execute("SELECT * FROM focus_runs WHERE status='running' AND user_id=?"
+                    " ORDER BY id DESC LIMIT 1", (uid(),)).fetchone()
     run = dict(run) if run else None
     if run:
         try:
@@ -3170,8 +3264,8 @@ def _focus_rows(c: sqlite3.Connection) -> dict:
             run["snapshot"] = []
         # 跨日的运行不该在零点被强杀：只有「开始 + 总时长」都过完了才收掉
         if _run_expired(run):
-            c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE id=?",
-                      (now_bj(), run["id"]))
+            c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE id=? AND user_id=?",
+                      (now_bj(), run["id"], uid()))
             run = None
     return {"modes": modes, "run": run}
 
@@ -3238,7 +3332,7 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
     """
     types: dict[int, dict] = {}
     for r in c.execute("SELECT id,name,short,start,end,cross_day,kind,dur_min,breaks,modes"
-                       " FROM shift_types"):
+                       " FROM shift_types WHERE user_id=?", (uid(),)):
         d = dict(r)
         d["kind"] = d.get("kind") or "shift"
         try:
@@ -3258,7 +3352,7 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
         types[int(d["id"])] = d
     rosters = []
     for r in c.execute("SELECT id,name,pattern,start_date,effective_from,end_date"
-                       " FROM shift_rosters ORDER BY effective_from, id"):
+                       " FROM shift_rosters WHERE user_id=? ORDER BY effective_from, id", (uid(),)):
         d = dict(r)
         d["end_date"] = (d.get("end_date") or "")[:10] or None
         try:
@@ -3267,9 +3361,10 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
             d["pattern"] = []
         rosters.append(d)
     overrides = {r["day"]: int(r["shift_id"] or 0)
-                 for r in c.execute("SELECT day,shift_id FROM shift_overrides")}
+                 for r in c.execute("SELECT day,shift_id FROM shift_overrides WHERE user_id=?",
+                                    (uid(),))}
     modes = {}
-    for r in c.execute("SELECT id,days,dkind FROM focus_modes"):
+    for r in c.execute("SELECT id,days,dkind FROM focus_modes WHERE user_id=?", (uid(),)):
         d = dict(r)
         try:
             d["days"] = [int(x) for x in json.loads(d.get("days") or "[]")]
@@ -3340,7 +3435,8 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
 
     with _lock, conn() as c:
         rows = c.execute("SELECT day,mode_id,mode_name,started_at,ended_at,status,step_idx,snapshot"
-                         " FROM focus_runs WHERE day>=? AND day<=?", (start, end))
+                         " FROM focus_runs WHERE day>=? AND day<=? AND user_id=?",
+                         (start, end, uid()))
         for r in rows:
             d = str(r["day"] or "")[:10]
             if not (start <= d <= end):
@@ -3371,12 +3467,14 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
             # 做完的 = 全快照；放弃 / 在跑的 = 已经走到第几步
             it["focus_steps"] += (len(snap) if r["status"] == "done" and snap else idx)
             it["focus_min"] += mins
-        for t in c.execute("SELECT due_at,done,done_at FROM work_tasks"):
+        for t in c.execute("SELECT due_at,done,done_at FROM work_tasks WHERE user_id=?",
+                           (uid(),)):
             due = str(t["due_at"] or "")[:10]
             if not (start <= due <= end):
                 continue
             _row(due)["task_all"] += 1
-        for t in c.execute("SELECT due_at,done,done_at FROM work_tasks WHERE done=1"):
+        for t in c.execute("SELECT due_at,done,done_at FROM work_tasks WHERE done=1"
+                           " AND user_id=?", (uid(),)):
             done_at = str(t["done_at"] or "")[:10]
             d = done_at if _OV_DAY.match(done_at) else str(t["due_at"] or "")[:10]
             if start <= d <= end:
@@ -3384,8 +3482,8 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
         # 批注 / 分析记录：按 created_at 的日期落格；q 同时匹配正文和标签（标签存 JSON 串）
         nsql = ("SELECT kind,substr(created_at,1,10) AS d FROM notes"
                 " WHERE deleted=0 AND kind IN ('mark','analysis')"
-                " AND substr(created_at,1,10)>=? AND substr(created_at,1,10)<=?")
-        nargs: list = [start, end]
+                " AND substr(created_at,1,10)>=? AND substr(created_at,1,10)<=? AND user_id=?")
+        nargs: list = [start, end, uid()]
         if nq:
             nsql += " AND (content LIKE ? OR tags LIKE ?)"
             nargs += [f"%{nq}%", f"%{nq}%"]
@@ -3395,10 +3493,12 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
                 continue
             k = "mark_n" if n["kind"] == "mark" else "analysis_n"
             _row(d)[k] += 1
-        since = c.execute("SELECT MIN(day) AS d FROM focus_runs").fetchone()["d"]
+        since = c.execute("SELECT MIN(day) AS d FROM focus_runs WHERE user_id=?",
+                          (uid(),)).fetchone()["d"]
         kind_since = {r["kind"]: str(r["d"] or "")[:10] for r in c.execute(
             "SELECT kind,MIN(substr(created_at,1,10)) AS d FROM notes"
-            " WHERE deleted=0 AND kind IN ('mark','analysis') GROUP BY kind")}
+            " WHERE deleted=0 AND kind IN ('mark','analysis') AND user_id=? GROUP BY kind",
+            (uid(),))}
         note_since = min([x for x in (kind_since.get("mark"), kind_since.get("analysis")) if x] or [""])
         # 值班工时：排班在库里（轮转 + 手调 + 班次时长），这里算好后端只给一份，前端不再自己算一遍
         day_list = []
@@ -3411,7 +3511,8 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
         for day, mins in smap.items():
             _row(day)["shift_min"] = mins
         modes_list = [{"id": int(r["id"]), "name": r["name"]}
-                      for r in c.execute("SELECT id,name FROM focus_modes ORDER BY sort,id")]
+                      for r in c.execute("SELECT id,name FROM focus_modes WHERE user_id=?"
+                                         " ORDER BY sort,id", (uid(),))]
     # 场次排序给前端挑「最常用的 3 个」；没跑过的模式排在后面，靠「全部模式」按钮进去看
     mname = {m["id"]: m["name"] for m in modes_list}
     stats = [{"id": mid, "name": mname.get(mid) or v.get("name") or "未命名模式",
@@ -3436,12 +3537,12 @@ def work_day_brief(day: str) -> dict:
         _wk_roll(c)
         tasks = [dict(r) for r in c.execute(
             "SELECT id,type_id,title,note,due_at,done,created_at,days,head FROM work_tasks"
-            " WHERE substr(due_at,1,10)=? ORDER BY due_at, id", (day,))]
+            " WHERE substr(due_at,1,10)=? AND user_id=? ORDER BY due_at, id", (day, uid()))]
         _wk_rep_fill(c, tasks)
         runs = [dict(r) for r in c.execute(
             "SELECT id,mode_id,mode_name,day,started_at,cur_start,step_idx,status,ended_at,snapshot"
-            " FROM focus_runs WHERE day=? OR substr(ended_at,1,10)=? OR (status='running' AND day<?)"
-            " ORDER BY started_at, id", (day, day, day))]
+            " FROM focus_runs WHERE (day=? OR substr(ended_at,1,10)=? OR (status='running' AND day<?))"
+            " AND user_id=? ORDER BY started_at, id", (day, day, day, uid()))]
         # 跨午夜的那场 day 是开始日：它续到哪天，哪天也要能看到（否则「今天」里凭空少一场进行中的）
         seen, uniq = set(), []
         for r in runs:
@@ -3455,11 +3556,13 @@ def work_day_brief(day: str) -> dict:
         # 这一天的批注（kind=mark）：总览点开某天时直接列出来，整条链路跟「记录 · 批注」是同一份数据
         marks = [dict(r) for r in c.execute(
             "SELECT id,content,tags,created_at,updated_at FROM notes"
-            " WHERE deleted=0 AND kind='mark' AND substr(created_at,1,10)=? ORDER BY created_at, id", (day,))]
+            " WHERE deleted=0 AND kind='mark' AND substr(created_at,1,10)=? AND user_id=?"
+            " ORDER BY created_at, id", (day, uid()))]
         # 大盘异动分析（monitor 写入的 kind=analysis），同样按那天落格，总览选了「分析」时直接看这批
         analysis = [dict(r) for r in c.execute(
             "SELECT id,content,tags,created_at,updated_at FROM notes"
-            " WHERE deleted=0 AND kind='analysis' AND substr(created_at,1,10)=? ORDER BY created_at, id", (day,))]
+            " WHERE deleted=0 AND kind='analysis' AND substr(created_at,1,10)=? AND user_id=?"
+            " ORDER BY created_at, id", (day, uid()))]
         return {"day": day, "tasks": tasks, "focus": uniq, "marks": marks, "analysis": analysis}
 
 
@@ -3507,8 +3610,8 @@ def focus_step_done_list(day: str, days: int = 3) -> dict:
     with _lock, conn() as c:
         rows = c.execute(
             "SELECT day, mode_id, step_idx, done_at FROM focus_step_done "
-            "WHERE day>=? AND day<=? ORDER BY day, mode_id, step_idx",
-            (day, end)).fetchall()
+            "WHERE user_id=? AND day>=? AND day<=? ORDER BY day, mode_id, step_idx",
+            (uid(), day, end)).fetchall()
     return {"ok": True, "day": day, "items": [dict(r) for r in rows]}
 
 
@@ -3524,17 +3627,17 @@ def focus_set_step_done(day: str, mode_id: int, step_idx: int, done: bool, by: s
         raise ValueError("模式 / 步骤编号不对")
     with _lock, conn() as c:
         if done:
-            c.execute("INSERT INTO focus_step_done(day, mode_id, step_idx, done_at, done_by) "
-                      "VALUES(?,?,?,?,?) ON CONFLICT(day, mode_id, step_idx) DO UPDATE SET "
+            c.execute("INSERT INTO focus_step_done(day, mode_id, step_idx, done_at, done_by, user_id) "
+                      "VALUES(?,?,?,?,?,?) ON CONFLICT(user_id, day, mode_id, step_idx) DO UPDATE SET "
                       "done_at=excluded.done_at, done_by=excluded.done_by",
-                      (day, mid, idx, now_bj(), str(by or "")[:24]))
+                      (day, mid, idx, now_bj(), str(by or "")[:24], uid()))
         else:
-            c.execute("DELETE FROM focus_step_done WHERE day=? AND mode_id=? AND step_idx=?",
-                      (day, mid, idx))
+            c.execute("DELETE FROM focus_step_done WHERE day=? AND mode_id=? AND step_idx=? AND user_id=?",
+                      (day, mid, idx, uid()))
         # 只留最近 30 天：这个表是「今天别重复响」的账，不是历史记录
         try:
-            c.execute("DELETE FROM focus_step_done WHERE day < ?",
-                      ((date.fromisoformat(day) - timedelta(days=30)).isoformat(),))
+            c.execute("DELETE FROM focus_step_done WHERE day < ? AND user_id=?",
+                      ((date.fromisoformat(day) - timedelta(days=30)).isoformat(), uid()))
         except Exception:
             pass
     return {"ok": True, "day": day, "mode_id": mid, "step_idx": idx, "done": bool(done)}
@@ -3558,27 +3661,32 @@ def focus_save_mode(mode_id: int | None, payload: dict) -> dict:
     steps = _clean_steps(payload.get("steps") or [])
     with _lock, conn() as c:
         if mode_id:
-            row = c.execute("SELECT id FROM focus_modes WHERE id=?", (mode_id,)).fetchone()
+            row = c.execute("SELECT id FROM focus_modes WHERE id=? AND user_id=?",
+                            (mode_id, uid())).fetchone()
             if not row:
                 raise ValueError("没有这个模式")
             if has_shifts:
                 c.execute("UPDATE focus_modes SET name=?,note=?,ring_each_step=?,auto=?,days=?,shifts=?,dkind=?"
-                          " WHERE id=?",
-                          (name, note, ring, auto, json.dumps(days), json.dumps(shifts), dkind, mode_id))
+                          " WHERE id=? AND user_id=?",
+                          (name, note, ring, auto, json.dumps(days), json.dumps(shifts), dkind,
+                           mode_id, uid()))
             else:
                 c.execute("UPDATE focus_modes SET name=?,note=?,ring_each_step=?,auto=?,days=?,dkind=?"
-                          " WHERE id=?", (name, note, ring, auto, json.dumps(days), dkind, mode_id))
-            c.execute("DELETE FROM focus_steps WHERE mode_id=?", (mode_id,))
+                          " WHERE id=? AND user_id=?",
+                          (name, note, ring, auto, json.dumps(days), dkind, mode_id, uid()))
+            c.execute("DELETE FROM focus_steps WHERE mode_id=? AND user_id=?", (mode_id, uid()))
             rid = mode_id
         else:
-            base = c.execute("SELECT COALESCE(MAX(sort),0) FROM focus_modes").fetchone()[0]
-            c.execute("INSERT INTO focus_modes(name,note,ring_each_step,sort,created_at,auto,days,shifts,dkind)"
-                      " VALUES(?,?,?,?,?,?,?,?,?)",
-                      (name, note, ring, base + 1, now_bj(), auto, json.dumps(days), json.dumps(shifts), dkind))
+            base = c.execute("SELECT COALESCE(MAX(sort),0) FROM focus_modes WHERE user_id=?",
+                             (uid(),)).fetchone()[0]
+            c.execute("INSERT INTO focus_modes(name,note,ring_each_step,sort,created_at,auto,days,shifts,dkind,user_id)"
+                      " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (name, note, ring, base + 1, now_bj(), auto, json.dumps(days),
+                       json.dumps(shifts), dkind, uid()))
             rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         for i, (title, minutes, anchor, s_note) in enumerate(steps):
-            c.execute("INSERT INTO focus_steps(mode_id,title,minutes,anchor,note,sort)"
-                      " VALUES(?,?,?,?,?,?)", (rid, title, minutes, anchor, s_note, i))
+            c.execute("INSERT INTO focus_steps(mode_id,title,minutes,anchor,note,sort,user_id)"
+                      " VALUES(?,?,?,?,?,?,?)", (rid, title, minutes, anchor, s_note, i, uid()))
         # 保存完按班次真源把镜像重新灌一遍，任何入口（AI / 老脚本）都不会留脏数据
         _sync_mode_shifts(c)
     return {"ok": True, "id": rid}
@@ -3586,12 +3694,13 @@ def focus_save_mode(mode_id: int | None, payload: dict) -> dict:
 
 def focus_del_mode(mode_id: int) -> bool:
     with _lock, conn() as c:
-        if not c.execute("SELECT id FROM focus_modes WHERE id=?", (mode_id,)).fetchone():
+        if not c.execute("SELECT id FROM focus_modes WHERE id=? AND user_id=?",
+                         (mode_id, uid())).fetchone():
             return False
-        c.execute("DELETE FROM focus_steps WHERE mode_id=?", (mode_id,))
-        c.execute("DELETE FROM focus_modes WHERE id=?", (mode_id,))
-        c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE mode_id=? AND status='running'",
-                  (now_bj(), mode_id))
+        c.execute("DELETE FROM focus_steps WHERE mode_id=? AND user_id=?", (mode_id, uid()))
+        c.execute("DELETE FROM focus_modes WHERE id=? AND user_id=?", (mode_id, uid()))
+        c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE mode_id=? AND status='running'"
+                  " AND user_id=?", (now_bj(), mode_id, uid()))
         # 班次上如果挂了这套模式，一并摘掉
         for r in c.execute("SELECT id,modes FROM shift_types"):
             try:
@@ -3607,12 +3716,13 @@ def focus_del_mode(mode_id: int) -> bool:
 def focus_start_run(mode_id: int, plan: str = "auto") -> dict:
     """plan：shift=从现在顺延（各步时长不变）；plan=按原时刻（已过的步骤跳过）。"""
     with _lock, conn() as c:
-        mode = c.execute("SELECT id,name FROM focus_modes WHERE id=?", (mode_id,)).fetchone()
+        mode = c.execute("SELECT id,name FROM focus_modes WHERE id=? AND user_id=?",
+                         (mode_id, uid())).fetchone()
         if not mode:
             raise ValueError("没有这个模式")
         steps = _fill_anchors([dict(r) for r in c.execute(
-            "SELECT title,minutes,anchor FROM focus_steps WHERE mode_id=? ORDER BY sort,id",
-            (mode_id,))])
+            "SELECT title,minutes,anchor FROM focus_steps WHERE mode_id=? AND user_id=?"
+            " ORDER BY sort,id", (mode_id, uid()))])
         if not steps:
             raise ValueError("这个模式还没有步骤")
         now = now_bj()
@@ -3661,18 +3771,20 @@ def focus_start_run(mode_id: int, plan: str = "auto") -> dict:
             if at > cur:
                 cur = at
         # 同一时间只允许一场：老的开着的直接结掉
-        c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE status='running'", (now,))
-        c.execute("INSERT INTO focus_runs(mode_id,mode_name,day,started_at,cur_start,step_idx,status,ended_at,snapshot)"
-                  " VALUES(?,?,?,?,?,?,'running','',?)",
+        c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE status='running' AND user_id=?",
+                  (now, uid()))
+        c.execute("INSERT INTO focus_runs(mode_id,mode_name,day,started_at,cur_start,step_idx,status,ended_at,snapshot,user_id)"
+                  " VALUES(?,?,?,?,?,?,'running','',?,?)",
                   (mode_id, mode["name"], day, now, cur, idx,
-                   json.dumps(steps, ensure_ascii=False)))
+                   json.dumps(steps, ensure_ascii=False), uid()))
         rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
     return focus_get_run(rid)
 
 
 def focus_get_run(run_id: int) -> dict:
     with _lock, conn() as c:
-        row = c.execute("SELECT * FROM focus_runs WHERE id=?", (run_id,)).fetchone()
+        row = c.execute("SELECT * FROM focus_runs WHERE id=? AND user_id=?",
+                        (run_id, uid())).fetchone()
         if not row:
             raise ValueError("没有这场专注")
         d = dict(row)
@@ -3691,12 +3803,15 @@ def focus_update_run(run_id: int, fields: dict) -> dict:
     if patch.get("status") in ("done", "quit") and not patch.get("ended_at"):
         patch["ended_at"] = now_bj()
     with _lock, conn() as c:
-        if not c.execute("SELECT id FROM focus_runs WHERE id=?", (run_id,)).fetchone():
+        if not c.execute("SELECT id FROM focus_runs WHERE id=? AND user_id=?",
+                         (run_id, uid())).fetchone():
             raise ValueError("没有这场专注")
         if patch:
             cols = ",".join(f"{k}=?" for k in patch)
-            c.execute(f"UPDATE focus_runs SET {cols} WHERE id=?", (*patch.values(), run_id))
-        row = c.execute("SELECT * FROM focus_runs WHERE id=?", (run_id,)).fetchone()
+            c.execute(f"UPDATE focus_runs SET {cols} WHERE id=? AND user_id=?",
+                      (*patch.values(), run_id, uid()))
+        row = c.execute("SELECT * FROM focus_runs WHERE id=? AND user_id=?",
+                        (run_id, uid())).fetchone()
         d = dict(row)
         try:
             d["snapshot"] = json.loads(d.get("snapshot") or "[]")
@@ -3960,9 +4075,13 @@ def work_restore(name: str) -> dict:
 
 
 def _shift_rows(c: sqlite3.Connection) -> dict:
+    # 新用户第一次打开排班页：给一份种子，别让他看到空表
+    if not c.execute("SELECT COUNT(*) FROM shift_types WHERE user_id=?", (uid(),)).fetchone()[0] \
+            and not c.execute("SELECT COUNT(*) FROM shift_rosters WHERE user_id=?", (uid(),)).fetchone()[0]:
+        _shift_seed(c)
     types = []
     for r in c.execute("SELECT id,name,short,start,end,cross_day,kind,dur_min,breaks,sort,modes"
-                       " FROM shift_types ORDER BY sort,id"):
+                       " FROM shift_types WHERE user_id=? ORDER BY sort,id", (uid(),)):
         d = dict(r)
         d["kind"] = d.get("kind") or "shift"
         d["dur_min"] = int(d.get("dur_min") or 0)
@@ -3987,7 +4106,7 @@ def _shift_rows(c: sqlite3.Connection) -> dict:
         types.append(d)
     rosters = []
     for r in c.execute("SELECT id,name,pattern,start_date,effective_from,end_date,days FROM shift_rosters"
-                       " ORDER BY effective_from, id"):
+                       " WHERE user_id=? ORDER BY effective_from, id", (uid(),)):
         d = dict(r)
         d["end_date"] = (d.get("end_date") or "")[:10] or None
         try:
@@ -4002,23 +4121,26 @@ def _shift_rows(c: sqlite3.Connection) -> dict:
         if d["days"] and any(x < 1 or x > 7 for x in d["days"]):
             d["days"] = None
         rosters.append(d)
-    ov = {r["day"]: int(r["shift_id"]) for r in c.execute("SELECT day,shift_id FROM shift_overrides")}
+    ov = {r["day"]: int(r["shift_id"]) for r in
+          c.execute("SELECT day,shift_id FROM shift_overrides WHERE user_id=?", (uid(),))}
     return {"types": types, "rosters": rosters, "overrides": ov}
 
 
 def _shift_seed(c: sqlite3.Connection) -> None:
     """第一次打开：给两套最常见的班次和一张四班两倒的轮转表，用户随时可改可删。"""
-    if c.execute("SELECT COUNT(*) FROM shift_types").fetchone()[0]:
+    if c.execute("SELECT COUNT(*) FROM shift_types WHERE user_id=?", (uid(),)).fetchone()[0]:
         return
     day = today_bj()
-    c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,sort)"
-              " VALUES('白班','白','08:00','20:00',0,1)")
-    c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,sort)"
-              " VALUES('夜班','夜','20:00','08:00',1,2)")
-    rows = {r["short"]: r["id"] for r in c.execute("SELECT id,short FROM shift_types")}
+    c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,sort,user_id)"
+              " VALUES('白班','白','08:00','20:00',0,1,?)", (uid(),))
+    c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,sort,user_id)"
+              " VALUES('夜班','夜','20:00','08:00',1,2,?)", (uid(),))
+    rows = {r["short"]: r["id"] for r in
+            c.execute("SELECT id,short FROM shift_types WHERE user_id=?", (uid(),))}
     pat = [rows.get("白", 0), rows.get("夜", 0), 0, 0]
-    c.execute("INSERT INTO shift_rosters(name,pattern,start_date,effective_from) VALUES(?,?,?,?)",
-              ("白夜休休", json.dumps(pat), day, day))
+    c.execute("INSERT INTO shift_rosters(name,pattern,start_date,effective_from,user_id)"
+              " VALUES(?,?,?,?,?)",
+              ("白夜休休", json.dumps(pat), day, day, uid()))
 
 
 def _sync_mode_shifts(c: sqlite3.Connection) -> None:

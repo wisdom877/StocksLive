@@ -70,7 +70,7 @@ def build_new_ddl(original: str, table: str, reps: list[tuple[str, str]]) -> str
     import re
     new = re.sub(r'CREATE TABLE (IF NOT EXISTS )?"?%s"?\s*\(' % table,
                  'CREATE TABLE "%s__new" (' % table, original, count=1)
-    new = re.sub(r'("\s*\()', r'\1\n  user_id INTEGER NOT NULL DEFAULT 1,', new, count=1)
+    new = re.sub(r'("\s*\()', r'\1\n  user_id TEXT NOT NULL DEFAULT \'u0001\',', new, count=1)
     tail = None
     for a, b in reps:
         if a == "__TAIL__":
@@ -129,7 +129,7 @@ def migrate(db: Path, apply: bool) -> int:
     con.execute("PRAGMA foreign_keys=OFF")
     for t, act in plan:
         if act == "add user_id":
-            con.execute(f'ALTER TABLE "{t}" ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1')
+            con.execute(f"ALTER TABLE \"{t}\" ADD COLUMN user_id TEXT NOT NULL DEFAULT 'u0001'")
         elif act == "rebuild+user_id":
             ddl = con.execute(
                 "select sql from sqlite_master where name=? and type='table'", (t,)).fetchone()[0]
