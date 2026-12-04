@@ -47,5 +47,13 @@
 | 11 | 收藏状态存在公共表 `news.saved` | A 收藏新闻，B 的收藏夹/收藏数也+1；A 删收藏会把 B 的收藏清掉；搜索里「已收藏」还会被所有人隐藏 | 收藏唯一真源收敛到本人 `notes(kind='news')`；`count_saved`/`list_saved`/`toggle_save`/搜索/报告摘录保留清理全部改按 user_id 判定，`news.saved` 不再读写 |
 | 12 | 新闻已读状态存在公共表 `news.read_at` | 一个人读完实时资讯，其他人的未读角标直接归零；「已读」列表互相串 | 新增私有表 `news_read(user_id, news_id, read_at)`，收件箱未读/已读/计数、按页标已读、次日自动已读全部走本人视图；迁移时把旧 `news.read_at` 回填给 owner（本次 5983 条） |
 | 13 | `DELETE /api/v1/notes/{id}` 不管删没删到都回 `{"ok":true}` | 越权删除看起来「成功」，前端无法提示，问题被掩盖 | `delete_note` 返回是否命中本人行，未命中回 404 |
-| 14 | 删除一条实时资讯会 `DELETE FROM notes WHERE news_id=?` 把所有账号的收藏笔记一起删掉 | 已修：加 `AND user_id=?`，只删本人。**未修（已知限制）**：该动作仍会删掉公共表 news 的那一行，多账号下这条资讯对所有人消失；按用户隐藏需把「隐藏」落成私有表并在收件箱/时间流加过滤，归 0.0.9 |
+| 14 | 删除一条实时资讯会 `DELETE FROM notes WHERE news_id=?` 把所有账号的收藏笔记一起删掉 | 已修：加 `AND user_id=?`，只删本人。**未修（已知限制）**：该动作仍会删掉公共表 news 的那一行，多账号下这条资讯对所有人消失；按用户隐藏需把「隐藏」落成私有表 `news_hidden` 并在收件箱/时间流/搜索加过滤，归 0.1.0 |
 | 15 | 通知取任务的 SQL 窗口只看 `due_at`，推迟过的任务（`snooze_at` 更晚）落不进窗口 | 「晚点提醒」形同失效：推迟到 20:40 的任务在 20:35 扫不到，线上旧版曾用 `eff` 表达式避开 | 窗口改用 `CASE WHEN snooze_at > due_at THEN snooze_at ELSE due_at END`，并保留 `user_id` 过滤；实测旧口径命中 0、新口径命中 1 |
+
+## 追加修复（0.0.9，多用户「成品」链路）
+
+| # | 缺陷 | 后果 | 修法 |
+|---|------|------|------|
+| 16 | `POST /api/v1/login` 响应不带 `must_change` | 新建账号首次登录拿不到「该改密了」的信号，只能一直用主人给的初始口令 | `_session_response` 加 `must_change`（`authmu.must_change()` 只读取值），前端登录后按此提示 |
+| 17 | `POST /api/v1/password` 只校验 owner 口令 | 普通成员没有改密入口，主人一旦把初始口令告诉成员就无法收回 | 改为任意账号改自己密码：普通账号走 `authmu.verify` 校验原密码，改后 `set_password(uid)` 吊销旧会话并重发；owner 仍同步 `auth.json` |
+| 18 | 前端无账号入口，后端 `users` 接口只能 curl | 多用户对用户等于不存在：登录不能选账号、主人不能建号/停用/删除 | 登录页加账号框、更多面板加账号行、新增账号管理面板；`PATCH`/`DELETE /api/v1/users/{uid}` 承接启用停用与删除 |

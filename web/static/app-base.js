@@ -567,6 +567,7 @@ function showLogin() {
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
   stopPoll();
+  setTimeout(() => { try { ($("#user") && $("#user").value === "" ? $("#user") : $("#pw")).focus(); } catch (e) {} }, 120);
 }
 function showApp() {
   if (window.__bootGuard) { clearTimeout(window.__bootGuard); try { sessionStorage.removeItem("bootReload"); } catch (e) {} }
@@ -579,8 +580,13 @@ $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("#login-err").textContent = "";
   try {
-    await api("login", { method: "POST", body: { password: $("#pw").value } });
+    const who = ($("#user") || {}).value ? $("#user").value.trim() : "";
+    const body = { password: $("#pw").value };
+    if (who) body.username = who;
+    const r = await api("login", { method: "POST", body });
     $("#pw").value = "";
+    $("#user") && ($("#user").value = "");
+    if (r && r.must_change) toast("这是首次登录，记得在「更多 → 修改密码」里换成自己的密码");
     await boot();
   } catch (err) {
     $("#login-err").textContent = err.message;
@@ -2695,6 +2701,9 @@ $("#btn-more").addEventListener("click", () => {
       <svg class="more-hr-wave" viewBox="0 0 320 44" preserveAspectRatio="none" aria-hidden="true"><path id="more-hr-path" d=""/></svg>
       <span class="more-hr-f" id="more-hr-foot">手表蓝牙 · 每秒一个点</span>
     </button>
+    <button type="button" class="more-row" id="more-account">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M5.2 20a6.8 6.8 0 0 1 13.6 0"/></svg>
+      <span>账号</span><span class="more-sub" id="more-account-sub">—</span></button>
     <button type="button" class="more-row" id="more-trash">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2A2 2 0 0 0 9.4 21h5.2a2 2 0 0 0 2-1.8L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
       <span>回收站</span><span class="more-sub">${state.trashDays || 7} 天内删除的内容</span></button>
@@ -2740,6 +2749,19 @@ $("#btn-more").addEventListener("click", () => {
       <span>退出登录</span><span class="more-sub">需要重新输入访问密码</span></button>
   </div>`);
   paintVerTags().catch(() => {});
+  const accRow = $("#more-account");
+  if (accRow) {
+    api("me", { noRetry: true }, 6000).then((d) => {
+      const sub = $("#more-account-sub");
+      if (sub && d) sub.textContent = `${d.username || d.uid}${d.owner ? " · 主人" : ""} · ${d.owner ? "点此管理账号" : "点此切换账号"}`;
+      window.__isOwner = !!(d && d.owner);
+    }).catch(() => {});
+    accRow.onclick = () => {
+      closeSheet();
+      if (window.__isOwner) openAccounts().catch((e) => toast(e.message));
+      else $("#logout").click();
+    };
+  }
   $("#more-trash").onclick = () => { closeSheet(); $("#trash").click(); };
   const aiBtn = $("#more-ai");
   if (aiBtn) aiBtn.onclick = () => { closeSheet(); openAiCfg(); };
@@ -4329,3 +4351,65 @@ let sheetQuoteCode = "";
 let sheetEventSource = null;
 let sheetSseAt = 0;
 
+/* ---------- 账号管理（多用户）---------- */
+async function openAccounts() {
+  const html = `<div class="acc-wrap" style="padding:4px 2px 8px">
+    <div id="acc-list" style="display:flex;flex-direction:column;gap:8px"></div>
+    <form id="acc-add" class="pw-form" style="margin-top:14px;display:flex;flex-direction:column;gap:8px" autocomplete="off">
+      <input id="acc-name" class="auth-input" type="text" placeholder="新账号（英文或数字）" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+      <input id="acc-pw" class="auth-input" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password" required>
+      <button class="auth-btn" type="submit">新建账号</button>
+      <p id="acc-err" class="err"></p>
+    </form>
+  </div>`;
+  openSheet("账号", html);
+  const err = (m) => { const e = $("#acc-err"); if (e) e.textContent = m || ""; };
+  async function paint() {
+    const box = $("#acc-list");
+    if (!box) return;
+    let d;
+    try { d = await api("users"); } catch (e) { box.innerHTML = `<div class="more-sub">读取失败：${e.message}</div>`; return; }
+    const me = await api("me", { noRetry: true }).catch(() => ({}));
+    box.innerHTML = (d.users || []).map((u) => {
+      const self = u.uid === (me.uid || "");
+      const owner = u.uid === "u0001";
+      const tag = owner ? "主人" : (u.role === "admin" ? "管理员" : "成员");
+      const state = u.active ? "" : " · 已停用";
+      const acts = owner || self ? `<span class="more-sub">当前在用</span>` : `
+        <button type="button" data-act="toggle" data-uid="${u.uid}" data-active="${u.active}" class="acc-btn">${u.active ? "停用" : "启用"}</button>
+        <button type="button" data-act="del" data-uid="${u.uid}" data-name="${u.username}" class="acc-btn">删除</button>`;
+      return `<div class="acc-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(127,127,127,.10)">
+        <span style="display:flex;flex-direction:column;line-height:1.35">
+          <b style="font-weight:600">${u.username}</b>
+          <i class="more-sub" style="font-style:normal">${tag}${state}</i>
+        </span>
+        <span style="display:flex;gap:8px">${acts}</span>
+      </div>`;
+    }).join("");
+    box.querySelectorAll("button[data-act]").forEach((b) => {
+      b.onclick = async () => {
+        const uid = b.dataset.uid;
+        try {
+          if (b.dataset.act === "toggle") {
+            await api(`users/${uid}`, { method: "PATCH", body: { active: b.dataset.active === "1" ? 0 : 1 } });
+          } else if (b.dataset.act === "del") {
+            if (!confirm(`删除账号「${b.dataset.name}」？该账号的数据会留在库里但不再可见。`)) return;
+            await api(`users/${uid}`, { method: "DELETE" });
+          }
+          await paint();
+        } catch (e) { err(e.message); }
+      };
+    });
+  }
+  $("#acc-add").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    err("");
+    try {
+      await api("users", { method: "POST", body: { username: $("#acc-name").value.trim(), password: $("#acc-pw").value } });
+      $("#acc-name").value = ""; $("#acc-pw").value = "";
+      await paint();
+    } catch (e2) { err(e2.message); }
+  });
+  paint();
+}
+window.openAccounts = openAccounts;

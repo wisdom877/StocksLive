@@ -295,7 +295,8 @@ def _session_response(uid: str, request: Request, ttl: int = SESSION_TTL,
     ua = request.headers.get("user-agent")
     token, exp = authmu.issue_session(uid, ip, ua, ttl)
     body = dict(payload or {})
-    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp)
+    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp,
+                must_change=authmu.must_change(uid))
     r = JSONResponse(body)
     r.set_cookie(COOKIE_NAME, "mu." + token, max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
     return r
@@ -401,10 +402,16 @@ def issue_token(request: Request, password: str = Body(..., embed=True),
 @app.post("/api/v1/password")
 def change_password(request: Request, payload: dict = Body(...),
                     _: None = Depends(require_auth)):
-    """修改 owner 口令：auth.json 与 users 表同步更新，旧会话全部作废。"""
+    """改自己的口令：owner 同步 auth.json，普通账号只改 users 表，旧会话全部作废。"""
     old = str(payload.get("old") or "")
     new = str(payload.get("new") or "")
-    if not check_password(old):
+    uid = current_uid(request)
+    if uid == authmu.OWNER_UID:
+        ok_old = check_password(old)
+    else:
+        # 普通账号改自己的密码：走 users 表校验（含失败计数），不再拿 owner 口令比
+        ok_old = authmu.verify((authmu.get_user(uid) or {}).get("username") or "", old) == uid
+    if not ok_old:
         raise HTTPException(status_code=403, detail="原密码不正确")
     if len(new) < 8:
         raise HTTPException(status_code=400, detail="新密码至少 8 位")
@@ -412,9 +419,10 @@ def change_password(request: Request, payload: dict = Body(...),
         raise HTTPException(status_code=400, detail="新密码太长")
     if hmac.compare_digest(old.encode(), new.encode()):
         raise HTTPException(status_code=400, detail="新密码不能和原密码相同")
-    save_password(new)
-    authmu.set_password(authmu.OWNER_UID, new)
-    return _session_response(authmu.OWNER_UID, request)
+    if uid == authmu.OWNER_UID:
+        save_password(new)
+    authmu.set_password(uid, new)
+    return _session_response(uid, request)
 
 
 # ---------------- users (admin) ----------------
@@ -441,6 +449,43 @@ def api_set_user_password(uid: str, payload: dict = Body(...), _: None = Depends
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True, "uid": uid}
+
+
+@app.get("/api/v1/me")
+def api_me(request: Request, _: None = Depends(require_auth)):
+    uid = current_uid(request)
+    u = authmu.get_user(uid) or {}
+    return {"uid": uid,
+            "username": u.get("username") or ("owner" if uid == authmu.OWNER_UID else uid),
+            "role": u.get("role") or "member",
+            "must_change": int(u.get("must_change") or 0),
+            "owner": uid == authmu.OWNER_UID}
+
+
+@app.patch("/api/v1/users/{uid}")
+def api_patch_user(uid: str, payload: dict = Body(...), _: None = Depends(require_admin)):
+    try:
+        if "active" in payload:
+            return {"ok": True, **authmu.set_active(uid, bool(payload.get("active")))}
+        if "must_change" in payload:
+            u = authmu.get_user(uid)
+            if not u:
+                raise ValueError("用户不存在")
+            with store.conn() as c:
+                c.execute("UPDATE users SET must_change=? WHERE uid=?",
+                          (1 if payload.get("must_change") else 0, uid))
+            return {"ok": True, "uid": uid, "must_change": 1 if payload.get("must_change") else 0}
+        raise ValueError("没有可改的字段")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/v1/users/{uid}")
+def api_delete_user(uid: str, _: None = Depends(require_admin)):
+    try:
+        return {"ok": True, **authmu.delete_user(uid)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/api/v1/me/sessions")

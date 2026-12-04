@@ -282,3 +282,38 @@ def username_of(uid: str) -> str | None:
 def role_of(uid: str) -> str | None:
     u = get_user(uid)
     return u["role"] if u else None
+
+def set_active(uid: str, active: bool) -> dict:
+    """启用/停用账号。owner 不可停用；停用同时吊销该号全部会话。"""
+    u = get_user(uid)
+    if not u:
+        raise ValueError("用户不存在")
+    if uid == OWNER_UID and not active:
+        raise ValueError("不能停用主人账号")
+    with store.conn() as c:
+        c.execute("UPDATE users SET active=? WHERE uid=?", (1 if active else 0, uid))
+    if not active:
+        revoke_user(uid)
+    audit(uid, u["username"], "set_active" if active else "set_inactive", True)
+    return {"uid": uid, "active": 1 if active else 0}
+
+
+def delete_user(uid: str) -> dict:
+    """删账号：只删身份与会话，个人数据留在库里（按 uid 隔离，不会被别人看到）。"""
+    u = get_user(uid)
+    if not u:
+        raise ValueError("用户不存在")
+    if uid == OWNER_UID:
+        raise ValueError("不能删除主人账号")
+    revoke_user(uid)
+    with store.conn() as c:
+        c.execute("DELETE FROM users WHERE uid=?", (uid,))
+        c.execute("DELETE FROM auth_fail WHERE username=?", (u["username"],))
+    audit(uid, u["username"], "delete_user", True)
+    return {"uid": uid, "deleted": True}
+
+def must_change(uid: str) -> int:
+    """该账号是否被要求首次登录改密（1/0）。"""
+    with store.conn() as c:
+        r = c.execute("SELECT must_change FROM users WHERE uid=?", (uid,)).fetchone()
+        return int(r["must_change"] or 0) if r else 0
