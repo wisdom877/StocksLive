@@ -14,7 +14,12 @@
 | 8 | 聚合/同步漏 uid | 总览把别人专注时长算进来（135 分钟对 135 分钟） | `work_overview`、`work_day_brief`、`_shift_min_map`、`_wk_rep_fill`、`_relayout_rosters`、`_backfill_shift_modes`、`_sync_mode_shifts` 全部加过滤 | owner 135 / alice 0 分钟；任务 1 / 0；当日视图 1/1/0 对 0/0/0 |
 | 9 | AI SQL 执行器清理无 uid | 清 `effective_from > end_date` 的空壳轮转表会动到别人 | 该 DELETE 加 `AND user_id=?` | 代码复核 |
 
-## A2. 后台任务多用户扇出（本轮新增）
+## A3. 跨模块 SQL 收口（23a6a46）
+
+`qdi.snapshot` 读持仓、`brief` 写报告段落、`notify` 读写任务、`app` 撤销已读四处补齐 `user_id`；全 `web/*.py` 扫描后私有表未隔离语句为 0（余 3 条是 app.py 里的接口示例文本）。
+回归：13 个主接口双账号全 200、零 5xx，启动日志零告警。
+
+## A2. 后台任务多用户扇出
 
 `app._for_each_user(fn)`：按 `authmu.active_uids()` 逐账号 `store.set_uid(u)` 跑同一份任务，单账号失败只记日志不影响其他账号；启动时与每 5 分钟的报告同步、每小时个股新闻匹配、回收站清理、摘要清理全部走扇出。
 配套：`sync_reports` 的文件签名缓存改成 `uid:路径` 分键，否则第二个账号会被第一个账号的签名跳过；公共表 `news` 的查询参数位复位。
