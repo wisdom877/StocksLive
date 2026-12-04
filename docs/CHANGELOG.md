@@ -3,6 +3,27 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.11] 2026-12-04
+
+签发：总裁「管理面板太窄，要按账号开关行情页/新闻页；别让停用功能把表关联弄断；三端面板重做润色」；16-数据与洞察 施工。
+
+### Added
+
+- 页面级权限：`users` 表新增 `perm_quotes`、`perm_news`（默认 1，老库启动时 `ALTER TABLE` 自动补列），主人恒全开且不可关。
+- 接口：`/me`、登录、`/boot` 均返回 `perms`；`PATCH /users/{uid}` 支持 `{"perm":"quotes","value":0}`（也接 `perm_quotes`/`perm_news`）。
+- 中间件路径守卫：行情类前缀（quotes/board/market/quote/kline/rank/heat/trend/global-markets/dashboard/watch/price-alerts/chip/fundflow/profile/etf/fund/funds/keylevels）与新闻类（/news、/feed、/hot、/live-news、/etf/news）在权限关时对该账号返回 403 `{"code":"perm_x"}`。`/boot`、`/stocks`、`/tags`、`/search`、`/calendar`、`/work/*`、`/notes` 等共用输入**故意不拦**，避免工作页与日历被连带卡死。
+- 账号面板重做：列表（首字母头像 + 名字 + 权限副行 + ›）→ 详情（行情/新闻两枚 iOS 开关、停用/启用、两段式删除、返回列表）。
+- 权限联动：关行情则隐藏行情页签并把当前视图切到「工作」；关新闻隐藏新闻页签与资讯弹层；更多面板里依赖行情的三条功能（提醒中心、数据健康、K线自检）同步隐藏。
+
+### Fixed
+
+- 「点击删除无效」在 0.0.10 已修；本轮补两处：开关改完副行文案不刷新、`/me` 无 `perms` 时回填误判。
+
+### Not included
+
+- Swift 壳未改，未出 ipa；三端共用远端 static，部署即生效。
+- 字段级权限（如只看某只票）、`news_hidden`、通知 per-uid 仍归后续版本。
+
 ## [0.0.10] 2026-12-04
 
 签发：总裁「点击删除无效…三个终端全面排查」；16-数据与洞察 修复与上线。

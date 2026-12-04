@@ -587,6 +587,7 @@ $("#login-form").addEventListener("submit", async (e) => {
     $("#pw").value = "";
     $("#user") && ($("#user").value = "");
     if (r && r.must_change) toast("这是首次登录，记得在「更多 → 修改密码」里换成自己的密码");
+    if (r && r.perms) applyPerms(r.perms);
     await boot();
   } catch (err) {
     $("#login-err").textContent = err.message;
@@ -730,7 +731,6 @@ let autoNoteTimer = null;
 function watchAutoNotes() {
   if (autoNoteTimer) return;
   autoNoteTimer = setInterval(async () => {
-    if (state.view !== "note" || document.hidden || window.__sbSolo) return;
     const ae = document.activeElement;
     if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
     const sh = $("#sheet");
@@ -1100,8 +1100,6 @@ function nextResumeAt() {
 }
 
 function pollDelay() {
-  // HD 车机专用档：CarPlay 连着且车机页定住，行情轮询全停（退出由 sbSoloSync 调 schedulePoll 恢复）
-  if (window.__sbSolo) return 3600000;
   if (!isQuoteView()) return 60000;
   // 盘中 15 秒一拍：列表本身已经是单元格级更新（patchBoardQuotes），一秒内价格变不动几次；
   // 详情页还有 SSE 3 秒推送兜住细看，列表按 15 秒刷新，射频唤醒直接砍半。
@@ -1134,7 +1132,6 @@ async function refreshVisible(silent) {
 
 async function runPoll() {
   if (!["feed", "hold", "watch"].includes(state.view)) return;
-  if (window.__sbSolo) return schedulePoll(3600000);   // 车机专用档：一个字节都不拉
   // 行情页切到后台：一切功能停掉（不排下一拍、不留 60 秒复查），回前台 visibilitychange 立刻接回
   if (holdBgFrozen()) { state.holdBgStop = true; stopPoll(); return; }
   // 其它页在后台就按 60 秒复查一次时间，别让基带按盘中节奏一直醒着
@@ -2707,7 +2704,7 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-trash">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2A2 2 0 0 0 9.4 21h5.2a2 2 0 0 0 2-1.8L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
       <span>回收站</span><span class="more-sub">${state.trashDays || 7} 天内删除的内容</span></button>
-    <button type="button" class="more-row" id="more-alerts">
+    <button type="button" class="more-row" data-perm="quotes" id="more-alerts">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.4 9.2a5.6 5.6 0 0 1 11.2 0c0 4.2 1.4 5.6 1.4 5.6H5s1.4-1.4 1.4-5.6"/><path d="M9.8 18.4a2.4 2.4 0 0 0 4.4 0"/></svg>
       <span>提醒中心</span><span class="more-sub" id="more-alerts-sub">价格 / 涨跌幅提醒</span></button>
     <button type="button" class="more-row" id="more-ring">
@@ -2716,10 +2713,10 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-marks">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 19.8l.9-4L15.8 5.1a2.4 2.4 0 0 1 3.4 3.4L8.4 18.9z"/><path d="M14.4 6.6l3 3"/></svg>
       <span>批注</span><span class="more-sub" id="more-marks-sub">按天记，和数据总览连着</span></button>
-    <button type="button" class="more-row" id="more-health">
+    <button type="button" class="more-row" data-perm="quotes" id="more-health">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2.4-6 4 12 2.2-6H21"/></svg>
       <span>数据健康</span><span class="more-sub" id="more-health-sub">行情源与 K 线巡检</span></button>
-    <button type="button" class="more-row" id="more-khealth">
+    <button type="button" class="more-row" data-perm="quotes" id="more-khealth">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 12h4l2.4-6 3.6 12 2.4-6h4.4"/></svg>
       <span>K线自检</span><span class="more-sub" id="more-khealth-sub">数据源与各周期可用性</span></button>
     <button type="button" class="more-row" id="more-errlog">
@@ -2748,6 +2745,7 @@ $("#btn-more").addEventListener("click", () => {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3.5v8"/><path d="M7.1 6.5a7.5 7.5 0 1 0 9.8 0"/></svg>
       <span>退出登录</span><span class="more-sub">需要重新输入访问密码</span></button>
   </div>`);
+  applyPermRows();
   paintVerTags().catch(() => {});
   const accRow = $("#more-account");
   if (accRow) {
@@ -4350,12 +4348,53 @@ let sheetQuoteTimer = null;
 let sheetQuoteCode = "";
 let sheetEventSource = null;
 let sheetSseAt = 0;
+/* ---------- 页面权限（多用户）：行情 / 新闻按账号开放 ---------- */
+window.__perms = { quotes: 1, news: 1 };
+/* 页面权限：把标了 data-perm 的行按权限隐藏（弹层动态生成，需要每次打开再扫一遍） */
+function applyPermRows(root) {
+  const p = window.__perms || { quotes: 1, news: 1 };
+  (root || document).querySelectorAll("[data-perm]").forEach((el) => {
+    const k = el.getAttribute("data-perm");
+    if (k === "quotes" || k === "news") el.classList.toggle("hidden", !p[k]);
+  });
+}
+
+function applyPerms(p) {
+  if (!p) return;
+  window.__perms = { quotes: p.quotes ? 1 : 0, news: p.news ? 1 : 0 };
+  const q = $("#tab-hold"), n = $("#tab-news");
+  if (q) q.classList.toggle("hidden", !window.__perms.quotes);
+  if (n) n.classList.toggle("hidden", !window.__perms.news);
+  const tb = document.querySelector(".tabbar");
+  if (tb) {
+    const vis = [...tb.children].filter((b) => !b.classList.contains("hidden")).length;
+    tb.classList.toggle("few", vis < 3);
+  }
+  if (!window.__perms.quotes && state.view === "hold") {
+    try { setView("work"); } catch (e) { try { activateView("work"); } catch (e2) {} }
+  }
+  if (!window.__perms.news) { const dg = $("#digest"); if (dg) dg.classList.add("hidden"); }
+  applyPermRows();
+}
 
 /* ---------- 账号管理（多用户）---------- */
+function accMeta(u) {
+  const tag = u.uid === "u0001" ? "主人" : (u.role === "admin" ? "管理员" : "成员");
+  const bits = [tag, u.active ? "在用" : "已停用"];
+  const p = [];
+  if (u.perm_quotes) p.push("行情");
+  if (u.perm_news) p.push("新闻");
+  bits.push(p.length ? p.join(" · ") : "无页面权限");
+  return bits.join(" · ");
+}
+
 async function openAccounts() {
-  const html = `<div class="acc-wrap" style="padding:4px 2px 8px">
-    <div id="acc-list" style="display:flex;flex-direction:column;gap:8px"></div>
-    <form id="acc-add" class="pw-form" style="margin-top:14px;display:flex;flex-direction:column;gap:8px" autocomplete="off">
+  const html = `<div class="acc-wrap">
+    <p class="acc-note">给每个账号分配能看到的页面。关掉页面权限只影响该账号自己的界面，他的自选、笔记、工作数据都还在。</p>
+    <div id="acc-list" class="acc-list"></div>
+    <div class="acc-sep"></div>
+    <p class="acc-add-title">新建账号</p>
+    <form id="acc-add" class="pw-form" autocomplete="off">
       <input id="acc-name" class="auth-input" type="text" placeholder="新账号（英文或数字）" autocapitalize="off" autocorrect="off" spellcheck="false">
       <input id="acc-pw" class="auth-input" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password">
       <button class="auth-btn" type="submit">新建账号</button>
@@ -4364,44 +4403,29 @@ async function openAccounts() {
   </div>`;
   openSheet("账号", html);
   const err = (m) => { const e = $("#acc-err"); if (e) e.textContent = m || ""; };
+
   async function paint() {
     const box = $("#acc-list");
     if (!box) return;
     let d;
-    try { d = await api("users"); } catch (e) { box.innerHTML = `<div class="more-sub">读取失败：${e.message}</div>`; return; }
+    try { d = await api("users"); }
+    catch (e) { box.innerHTML = `<div class="acc-note">读取失败：${e.message}</div>`; return; }
     const me = await api("me", { noRetry: true }).catch(() => ({}));
-    box.innerHTML = (d.users || []).map((u) => {
-      const self = u.uid === (me.uid || "");
-      const owner = u.uid === "u0001";
-      const tag = owner ? "主人" : (u.role === "admin" ? "管理员" : "成员");
-      const state = u.active ? "" : " · 已停用";
-      const acts = owner || self ? `<span class="more-sub">当前在用</span>` : `
-        <button type="button" data-act="toggle" data-uid="${u.uid}" data-active="${u.active}" class="acc-btn">${u.active ? "停用" : "启用"}</button>
-        <button type="button" data-act="del" data-uid="${u.uid}" data-name="${u.username}" class="acc-btn">删除</button>`;
-      return `<div class="acc-row" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:rgba(127,127,127,.10)">
-        <span style="display:flex;flex-direction:column;line-height:1.35">
-          <b style="font-weight:600">${u.username}</b>
-          <i class="more-sub" style="font-style:normal">${tag}${state}</i>
+    if (me && me.perms) applyPerms(me.perms);
+    box.innerHTML = (d.users || []).map((u) => `
+      <button type="button" class="acc-item" data-uid="${u.uid}">
+        <span class="acc-avatar">${(u.username || "?").slice(0, 1).toUpperCase()}</span>
+        <span class="acc-line">
+          <b class="acc-name">${u.username}</b>
+          <i class="acc-meta">${accMeta(u)}</i>
         </span>
-        <span style="display:flex;gap:8px">${acts}</span>
-      </div>`;
-    }).join("");
-    box.querySelectorAll("button[data-act]").forEach((b) => {
-      b.onclick = async () => {
-        const uid = b.dataset.uid;
-        try {
-          if (b.dataset.act === "toggle") {
-            await api(`users/${uid}`, { method: "PATCH", body: { active: b.dataset.active === "1" ? 0 : 1 } });
-          } else if (b.dataset.act === "del") {
-            // App 内置浏览器会静默拦掉原生 confirm，删数据一律走两段式按钮确认
-            if (!armAsk(b, "确认删除")) return;
-            await api(`users/${uid}`, { method: "DELETE" });
-          }
-          await paint();
-        } catch (e) { err(e.message); }
-      };
+        <span class="acc-chev">›</span>
+      </button>`).join("") || `<div class="acc-note">还没有其它账号</div>`;
+    box.querySelectorAll(".acc-item").forEach((b) => {
+      b.onclick = () => openAccountDetail(b.dataset.uid).catch((e) => err(e.message));
     });
   }
+
   $("#acc-add").addEventListener("submit", async (e) => {
     e.preventDefault();
     err("");
@@ -4414,6 +4438,75 @@ async function openAccounts() {
       await paint();
     } catch (e2) { err(e2.message); }
   });
+
   paint();
+}
+
+async function openAccountDetail(uid) {
+  const d = await api("users");
+  const u = (d.users || []).find((x) => x.uid === uid);
+  if (!u) throw new Error("账号不存在");
+  const owner = u.uid === "u0001";
+  const sw = (key, on) =>
+    `<button type="button" class="acc-sw" data-perm="${key}" aria-pressed="${on ? 1 : 0}" aria-label="${key === "quotes" ? "行情页面" : "新闻页面"}" ${owner ? "disabled" : ""}></button>`;
+  const html = `<div class="acc-wrap">
+    <div class="acc-head">
+      <span class="acc-avatar">${(u.username || "?").slice(0, 1).toUpperCase()}</span>
+      <span class="acc-line"><b class="acc-name">${u.username}</b><i class="acc-meta">${accMeta(u)}</i></span>
+    </div>
+    <div class="acc-card">
+      <div class="acc-line-row"><span>行情页面</span>${sw("quotes", u.perm_quotes)}</div>
+      <div class="acc-line-row"><span>新闻页面</span>${sw("news", u.perm_news)}</div>
+    </div>
+    <p class="acc-note">${owner ? "主人账号始终全部开放。" : "关掉后该账号看不到对应页签，直接调接口也会被拒绝。"}</p>
+    <div class="acc-card">
+      ${owner ? `<div class="acc-line-row"><span style="color:var(--muted)">当前在用</span></div>`
+        : `<button type="button" class="acc-act" id="acc-active">${u.active ? "停用该账号" : "启用该账号"}</button>
+           <button type="button" class="acc-act danger" id="acc-del">删除账号</button>`}
+    </div>
+    <button type="button" class="acc-back" id="acc-back">返回账号列表</button>
+    <p id="acc-err" class="err"></p>
+  </div>`;
+  openSheet("账号设置", html);
+  const err = (m) => { const e = $("#acc-err"); if (e) e.textContent = m || ""; };
+
+  $("#acc-back").onclick = () => openAccounts();
+
+  document.querySelectorAll("#sheet-content .acc-sw").forEach((b) => {
+    b.onclick = async () => {
+      if (b.disabled) return;
+      const on = b.getAttribute("aria-pressed") === "1";
+      b.disabled = true;
+      try {
+        const r = await api(`users/${uid}`, { method: "PATCH", body: { perm: b.dataset.perm, value: on ? 0 : 1 } });
+        b.setAttribute("aria-pressed", on ? 0 : 1);
+        u[b.dataset.perm === "quotes" ? "perm_quotes" : "perm_news"] = on ? 0 : 1;
+        const metaEl = document.querySelector("#sheet-content .acc-meta");
+        if (metaEl) metaEl.textContent = accMeta(u);
+        const me2 = await api("me", { noRetry: true }).catch(() => null);
+        if (me2 && me2.uid === uid) applyPerms(me2.perms || me2);
+        else if (r && r.perms) applyPerms(r.perms);
+      } catch (e) { err(e.message); }
+      b.disabled = false;
+    };
+  });
+
+  const act = $("#acc-active");
+  if (act) act.onclick = async () => {
+    act.disabled = true;
+    try {
+      await api(`users/${uid}`, { method: "PATCH", body: { active: u.active ? 0 : 1 } });
+      await openAccountDetail(uid);
+    } catch (e) { err(e.message); act.disabled = false; }
+  };
+
+  const del = $("#acc-del");
+  if (del) del.onclick = async () => {
+    if (!armAsk(del, "确认删除")) return;
+    try {
+      await api(`users/${uid}`, { method: "DELETE" });
+      await openAccounts();
+    } catch (e) { err(e.message); }
+  };
 }
 window.openAccounts = openAccounts;

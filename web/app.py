@@ -296,7 +296,7 @@ def _session_response(uid: str, request: Request, ttl: int = SESSION_TTL,
     token, exp = authmu.issue_session(uid, ip, ua, ttl)
     body = dict(payload or {})
     body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp,
-                must_change=authmu.must_change(uid))
+                must_change=authmu.must_change(uid), perms=authmu.perms(uid))
     r = JSONResponse(body)
     r.set_cookie(COOKIE_NAME, "mu." + token, max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
     return r
@@ -327,6 +327,30 @@ def require_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="需要管理员")
 
 
+# 页面级权限：行情页与新闻页按账号开放。只拦「纯展示/取数」入口，
+# 自选、标签、搜索、日历、工作这些共用输入不拦，避免把工作页一起卡死。
+_QUOTE_PREFIX = ("/api/v1/quotes", "/api/v1/board", "/api/v1/market", "/api/v1/quote/",
+                 "/api/v1/kline", "/api/v1/rank", "/api/v1/heat", "/api/v1/trend",
+                 "/api/v1/global-markets", "/api/v1/dashboard", "/api/v1/watch/",
+                 "/api/v1/price-alerts", "/api/v1/chip/", "/api/v1/fundflow/",
+                 "/api/v1/profile/", "/api/v1/etf/", "/api/v1/fund/", "/api/v1/funds",
+                 "/api/v1/keylevels")
+_NEWS_PREFIX = ("/api/v1/news", "/api/v1/feed", "/api/v1/hot")
+
+
+def _need_perm(path: str) -> str | None:
+    """该请求属于哪个页面权限；None 表示不受页面权限限制。"""
+    if path.endswith("/live-news") or "/etf/news/" in path or path.endswith("/news"):
+        return "news"
+    for pre in _NEWS_PREFIX:
+        if path.startswith(pre):
+            return "news"
+    for pre in _QUOTE_PREFIX:
+        if path.startswith(pre):
+            return "quotes"
+    return None
+
+
 @app.middleware("http")
 async def _uid_middleware(request: Request, call_next):
     """把请求解析成 uid：新会话优先，旧 cookie / 旧 Bearer / appkey 一律映射 owner。"""
@@ -346,6 +370,15 @@ async def _uid_middleware(request: Request, call_next):
                 request.state.uid = authmu.OWNER_UID
     # 把身份写进 store 的 contextvar，SQL 层统一按它过滤
     store.set_uid(request.state.uid or authmu.OWNER_UID)
+    uid = request.state.uid
+    if uid and uid != authmu.OWNER_UID:
+        need = _need_perm(request.url.path)
+        if need and not authmu.perms(uid).get(need):
+            label = "行情" if need == "quotes" else "新闻"
+            return JSONResponse(
+                {"error": f"该账号未开通{label}页面", "code": "perm_" + need},
+                status_code=403,
+            )
     return await call_next(request)
 
 
@@ -459,7 +492,8 @@ def api_me(request: Request, _: None = Depends(require_auth)):
             "username": u.get("username") or ("owner" if uid == authmu.OWNER_UID else uid),
             "role": u.get("role") or "member",
             "must_change": int(u.get("must_change") or 0),
-            "owner": uid == authmu.OWNER_UID}
+            "owner": uid == authmu.OWNER_UID,
+            "perms": authmu.perms(uid)}
 
 
 @app.patch("/api/v1/users/{uid}")
@@ -467,6 +501,16 @@ def api_patch_user(uid: str, payload: dict = Body(...), _: None = Depends(requir
     try:
         if "active" in payload:
             return {"ok": True, **authmu.set_active(uid, bool(payload.get("active")))}
+        if payload.get("perm") in authmu.PERM_KEYS:
+            return {"ok": True, **authmu.set_perm(uid, str(payload.get("perm")),
+                                                   bool(payload.get("value")))}
+        if "perm_quotes" in payload or "perm_news" in payload:
+            out = {"uid": uid}
+            if "perm_quotes" in payload:
+                out.update(authmu.set_perm(uid, "quotes", bool(payload.get("perm_quotes"))))
+            if "perm_news" in payload:
+                out.update(authmu.set_perm(uid, "news", bool(payload.get("perm_news"))))
+            return {"ok": True, **out}
         if "must_change" in payload:
             u = authmu.get_user(uid)
             if not u:
@@ -2670,7 +2714,10 @@ def boot(request: Request):
     """一次拿齐 session + board + feed，减少移动网络下的往返（隧道单次 ~3s）。"""
     if not is_authed(request):
         return {"authed": False}
-    return {"authed": True, "board": _board_payload(), "feed": _feed_payload()}
+    uid = current_uid(request)
+    return {"authed": True, "board": _board_payload(), "feed": _feed_payload(),
+            "perms": authmu.perms(uid), "me": {"uid": uid,
+            "username": authmu.username_of(uid), "owner": uid == authmu.OWNER_UID}}
 
 
 @app.post("/api/v1/reports/{rid}/read")

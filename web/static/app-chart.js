@@ -1002,7 +1002,7 @@ async function refreshAfterBulk(kind, ids) {
 /* ---------- boot ---------- */
 // 首屏先用上次的数据秒开（隧道单次往返 1~7s，等接口回来再画就是"卡"的根源），
 // 后台静默刷新；只有缓存不可用时才退回"等接口"的老路径。
-const BOOT_CACHE = "astock.boot.v1";
+const BOOT_CACHE = "astock.boot.v2";
 function readBootCache() {
   try {
     const o = JSON.parse(localStorage.getItem(BOOT_CACHE) || "null");
@@ -1015,7 +1015,7 @@ function readBootCache() {
 }
 function writeBootCache(d) {
   try {
-    localStorage.setItem(BOOT_CACHE, JSON.stringify({ ts: Date.now(), board: d.board, feed: d.feed }));
+    localStorage.setItem(BOOT_CACHE, JSON.stringify({ ts: Date.now(), board: d.board, feed: d.feed, perms: d.perms || null }));
   } catch (e) { /* 隐私模式/配额满，忽略 */ }
 }
 function dropBootCache() {
@@ -1026,6 +1026,7 @@ async function boot() {
   const cached = readBootCache();
   if (cached) {
     showApp();
+    if (cached.perms) applyPerms(cached.perms);
     try { applyBoard(cached.board); applyFeed(cached.feed); } catch (e) {}
     activateView("hold");
     schedulePoll();
@@ -1036,6 +1037,7 @@ async function boot() {
         applyBoard(d.board);
         applyFeed(d.feed);
         writeBootCache(d);
+        applyPerms(d.perms);
       })
       .catch(() => {});
     return;
@@ -1048,6 +1050,7 @@ async function boot() {
     applyFeed(d.feed);
     writeBootCache(d);
     activateView("hold");
+    applyPerms(d.perms);
     schedulePoll();
   } catch (e) {
     // 隧道首个请求偶发卡住：先出界面（骨架屏），后台自己重试；401 会自动回登录页

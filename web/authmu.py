@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'member',
   active INTEGER NOT NULL DEFAULT 1,
   must_change INTEGER NOT NULL DEFAULT 0,
+  perm_quotes INTEGER NOT NULL DEFAULT 1,
+  perm_news INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   last_login TEXT
 );
@@ -76,6 +78,10 @@ def _hash(pw: str, salt_hex: str) -> str:
 def init() -> None:
     with store.conn() as c:
         c.executescript(SCHEMA)
+        have = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+        for col in ("perm_quotes", "perm_news"):
+            if col not in have:
+                c.execute(f"ALTER TABLE users ADD COLUMN {col} INTEGER NOT NULL DEFAULT 1")
 
 
 def audit(uid, username, action, ok, ip=None, ua=None, detail=None) -> None:
@@ -134,7 +140,8 @@ def active_uids() -> list[str]:
 def list_users() -> list[dict]:
     with store.conn() as c:
         rows = c.execute(
-            "SELECT uid,username,role,active,must_change,created_at,last_login FROM users"
+            "SELECT uid,username,role,active,must_change,perm_quotes,perm_news,"
+            "created_at,last_login FROM users"
             " ORDER BY uid"
         ).fetchall()
     return [dict(r) for r in rows]
@@ -317,3 +324,33 @@ def must_change(uid: str) -> int:
     with store.conn() as c:
         r = c.execute("SELECT must_change FROM users WHERE uid=?", (uid,)).fetchone()
         return int(r["must_change"] or 0) if r else 0
+
+
+# ---------------- 页面权限（按账号开放行情/新闻） ----------------
+PERM_KEYS = ("quotes", "news")
+
+
+def perms(uid: str) -> dict:
+    """该账号的页面权限。主人始终全开，避免把自己锁在门外。"""
+    if uid == OWNER_UID:
+        return {"quotes": 1, "news": 1}
+    with store.conn() as c:
+        r = c.execute("SELECT perm_quotes,perm_news FROM users WHERE uid=?", (uid,)).fetchone()
+    if not r:
+        return {"quotes": 1, "news": 1}
+    return {"quotes": int(r["perm_quotes"] or 0), "news": int(r["perm_news"] or 0)}
+
+
+def set_perm(uid: str, key: str, value: bool) -> dict:
+    if key not in PERM_KEYS:
+        raise ValueError("未知权限")
+    u = get_user(uid)
+    if not u:
+        raise ValueError("用户不存在")
+    if uid == OWNER_UID:
+        raise ValueError("主人账号始终全部开放")
+    col = "perm_quotes" if key == "quotes" else "perm_news"
+    with store.conn() as c:
+        c.execute(f"UPDATE users SET {col}=? WHERE uid=?", (1 if value else 0, uid))
+    audit(uid, u["username"], f"perm_{key}", True, detail="1" if value else "0")
+    return {"uid": uid, **perms(uid)}
