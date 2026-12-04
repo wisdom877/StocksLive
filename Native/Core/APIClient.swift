@@ -70,9 +70,20 @@ struct APIClient {
         do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
     }
 
+    func put<B: Encodable, T: Decodable>(_ path: String, body: B, as type: T.Type) async throws -> T {
+        let payload = try JSONEncoder().encode(body)
+        let data = try await send(try request(path, method: "PUT", body: payload))
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
+    }
+
     func post<B: Encodable, T: Decodable>(_ path: String, body: B, as type: T.Type) async throws -> T {
         let payload = try JSONEncoder().encode(body)
         let data = try await send(try request(path, method: "POST", body: payload))
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
+    }
+
+    func delete<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
+        let data = try await send(try request(path, method: "DELETE", body: nil))
         do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
     }
 }

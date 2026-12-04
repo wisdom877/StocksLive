@@ -10,45 +10,19 @@ struct NativeRootView: View {
         Group {
             if auth.isLoggedIn {
                 if UIDevice.current.userInterfaceIdiom == .pad {
-                    NavigationSplitView {
-                        List {
-                            ForEach(MainTab.allCases) { tab in
-                                Button {
-                                    app.tab = tab
-                                } label: {
-                                    Label(tab.title, systemImage: tab.icon)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .listRowBackground {
-                                    if app.tab == tab {
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(.primary.opacity(0.08))
-                                    }
-                                }
-                            }
-                        }
-                        .listStyle(.sidebar)
-                        .navigationTitle("黄杨工作台")
-                        .navigationSplitViewColumnWidth(min: 210, ideal: 250)
-                    } detail: {
-                        selectedPage
+                    TabView(selection: $app.tab) {
+                        Tab(MainTab.market.title, systemImage: MainTab.market.icon, value: MainTab.market) { MarketView() }
+                        Tab(MainTab.work.title, systemImage: MainTab.work.icon, value: MainTab.work) { WorkView() }
+                        Tab(MainTab.news.title, systemImage: MainTab.news.icon, value: MainTab.news) { NewsView() }
                     }
-                    .navigationSplitViewStyle(.balanced)
+                    // iPadOS uses the system floating tab bar and adaptable sidebar.
+                    .tabViewStyle(.sidebarAdaptable)
+                    .tint(.primary)
                 } else {
                     TabView(selection: $app.tab) {
-                        MarketView()
-                            .tabItem { Label(MainTab.market.title, systemImage: MainTab.market.icon) }
-                            .tag(MainTab.market)
-
-                        WorkView()
-                            .tabItem { Label(MainTab.work.title, systemImage: MainTab.work.icon) }
-                            .tag(MainTab.work)
-
-                        NewsView()
-                            .tabItem { Label(MainTab.news.title, systemImage: MainTab.news.icon) }
-                            .tag(MainTab.news)
+                        Tab(MainTab.market.title, systemImage: MainTab.market.icon, value: MainTab.market) { MarketView() }
+                        Tab(MainTab.work.title, systemImage: MainTab.work.icon, value: MainTab.work) { WorkView() }
+                        Tab(MainTab.news.title, systemImage: MainTab.news.icon, value: MainTab.news) { NewsView() }
                     }
                     // 系统 TabView：iOS 26 自动是 Liquid Glass 底栏，18 是系统半透明底栏。
                     .tint(.primary)
@@ -78,14 +52,6 @@ struct NativeRootView: View {
         }
     }
 
-    @ViewBuilder
-    private var selectedPage: some View {
-        switch app.tab {
-        case .market: MarketView()
-        case .work: WorkView()
-        case .news: NewsView()
-        }
-    }
 }
 
 enum NativeHost {

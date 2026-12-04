@@ -45,6 +45,16 @@ struct WorkView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .navigationTitle("工作台")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        NavigationLink("专注模式") { FocusView() }
+                        NavigationLink("值班班表") { ShiftView() }
+                    } label: {
+                        Image(systemName: "timer")
+                    }
+                }
+            }
             .refreshable { await store.load(token: auth.token) }
             .overlay {
                 if store.loading && store.tasks.isEmpty { ProgressView() }
