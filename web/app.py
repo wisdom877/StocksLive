@@ -580,6 +580,60 @@ def _notify_status() -> dict:
     }
 
 
+REL_DIR = DATA / "release"
+REL_JSON = DATA / "release.json"
+
+
+def _release_load() -> dict:
+    """读发布登记表；文件缺失或损坏一律当“没有新包”，不把异常抛给调用方。"""
+    try:
+        d = json.loads(REL_JSON.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+@app.get("/api/v1/release")
+def release_info(_: None = Depends(require_app)):
+    """最新安装包：版本、双端 ipa 的大小/校验和/发布时间，以及带令牌的下载路径。
+
+    壳里「更多 → 版本」据此渲染下载按钮。ipa 文件本身走 /dl/ 令牌路径、不挂 cookie 鉴权，
+    否则从 Safari 打开必然 401；令牌每版轮换，只在登录态接口里下发。
+    """
+    d = _release_load()
+    if not d.get("version"):
+        return {"ok": True, "release": None}
+    out = dict(d)
+    ipa = {}
+    for plat, item in (d.get("ipa") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        it = dict(item)
+        it["path"] = f"/dl/{it.get('token', '')}/{it.get('file', '')}"
+        ipa[plat] = it
+    out["ipa"] = ipa
+    return {"ok": True, "release": out}
+
+
+@app.get("/dl/{token}/{name}")
+def release_download(token: str, name: str):
+    """安装包下载：令牌与文件名必须同时命中登记表，顺带挡掉路径穿越和枚举。"""
+    if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
+        raise HTTPException(status_code=404, detail="not found")
+    d = _release_load()
+    for item in (d.get("ipa") or {}).values():
+        if not isinstance(item, dict):
+            continue
+        if item.get("token") != token or item.get("file") != name:
+            continue
+        path = REL_DIR / name
+        if path.is_file():
+            return FileResponse(path, media_type="application/octet-stream",
+                                filename=name,
+                                headers={"Cache-Control": "no-store"})
+    raise HTTPException(status_code=404, detail="not found")
+
+
 @app.get("/api/v1/health")
 def health(_: None = Depends(require_app)):
     """本机/监控用：行情缓存年龄、上游最近错误、实时新闻游标。"""
