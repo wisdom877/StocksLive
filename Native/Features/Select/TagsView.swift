@@ -97,7 +97,7 @@ private struct TagStocksView: View {
         guard let token = auth.token else { return }
         let safeTag = encodedTag
         do { let _: TagOK = try await APIClient(token: token).post("api/v1/tags/\(safeTag)/mark", body: TagMarkBody(code: item.code, mark: action), as: TagOK.self); await load() }
-        catch { error = error.localizedDescription }
+        catch { self.error = error.localizedDescription }
     }
 
     private var encodedTag: String {

@@ -139,8 +139,14 @@ struct ShiftView: View {
         .sheet(isPresented: $addType) { ShiftTypeEditor(type: nil) { id, body in Task { await store.saveType(id: id, body: body, token: auth.token) } } }
         .sheet(item: $editType) { type in ShiftTypeEditor(type: type) { id, body in Task { await store.saveType(id: id, body: body, token: auth.token) } } }
         .sheet(isPresented: $addRoster) { ShiftRosterEditor { id, body in Task { await store.saveRoster(id: id, body: body, token: auth.token) } } }
-        .confirmationDialog("删除此班次类型？", item: $deleteType) { type in Button("删除", role: .destructive) { Task { await store.deleteType(type, token: auth.token) } }; Button("取消", role: .cancel) {} }
-        .confirmationDialog("删除这张轮转表？", item: $deleteRoster) { roster in Button("删除", role: .destructive) { Task { await store.deleteRoster(roster, token: auth.token) } }; Button("取消", role: .cancel) {} }
+        .confirmationDialog("删除此班次类型？", isPresented: Binding(get: { deleteType != nil }, set: { if !$0 { deleteType = nil } })) {
+            if let type = deleteType { Button("删除", role: .destructive) { Task { await store.deleteType(type, token: auth.token) }; deleteType = nil } }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("删除这张轮转表？", isPresented: Binding(get: { deleteRoster != nil }, set: { if !$0 { deleteRoster = nil } })) {
+            if let roster = deleteRoster { Button("删除", role: .destructive) { Task { await store.deleteRoster(roster, token: auth.token) }; deleteRoster = nil } }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     private var dateSection: some View {

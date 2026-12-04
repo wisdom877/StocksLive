@@ -198,39 +198,7 @@ struct NotesView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(store.items) { n in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(n.content)
-                            .font(.system(size: 15))
-                            .lineLimit(4)
-                        HStack(spacing: 8) {
-                            if let c = n.code, !c.isEmpty {
-                                Text(c)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                            ForEach(n.tags.prefix(3), id: \.self) { t in
-                                Text(t)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.12), in: Capsule())
-                            }
-                            Spacer()
-                            Text(String((n.createdAt ?? "").suffix(16)))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .onTapGesture { editing = n }
-                    .contextMenu {
-                        Button("编辑", systemImage: "pencil") { editing = n }
-                        Button("删除", systemImage: "trash", role: .destructive) { deleting = n }
-                    }
-                }
-            }
+            noteList
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .navigationTitle("笔记")
@@ -258,17 +226,50 @@ struct NotesView: View {
                 NoteEditorView(note: note) { await store.load(token: auth.token) }
                     .environmentObject(auth)
             }
-            .confirmationDialog("删除这条笔记？", item: $deleting) { note in
+            .confirmationDialog("删除这条笔记？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 Button("删除", role: .destructive) {
                     Task {
+                        guard let note = deleting else { return }
                         guard let token = auth.token else { return }
                         let _: PatchOK? = try? await APIClient(token: token).delete("api/v1/notes/\(note.id)", as: PatchOK.self)
                         await store.load(token: token)
+                        deleting = nil
                     }
                 }
                 Button("取消", role: .cancel) {}
             }
         }
         .task { await store.load(token: auth.token) }
+    }
+
+    private var noteList: some View {
+        List {
+            ForEach(store.items) { note in noteRow(note) }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .overlay {
+            if store.loading { ProgressView() }
+            else if store.items.isEmpty, let message = store.error { Text(message).font(.footnote).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func noteRow(_ note: NoteItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(note.content).font(.system(size: 15)).lineLimit(4)
+            HStack(spacing: 8) {
+                if let code = note.code, !code.isEmpty { Text(code).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary) }
+                ForEach(note.tags.prefix(3), id: \.self) { tag in Text(tag).font(.system(size: 11, weight: .medium)).padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.12), in: Capsule()) }
+                Spacer()
+                Text(String((note.createdAt ?? "").suffix(16))).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { editing = note }
+        .contextMenu {
+            Button("编辑", systemImage: "pencil") { editing = note }
+            Button("删除", systemImage: "trash", role: .destructive) { deleting = note }
+        }
     }
 }

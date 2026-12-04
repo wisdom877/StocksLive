@@ -164,10 +164,10 @@ struct FocusView: View {
         .task { await store.load(token: auth.token) }
         .sheet(isPresented: $adding) { FocusModeEditor(mode: nil) { id, body in Task { await store.save(id: id, body: body, token: auth.token) } } }
         .sheet(item: $editing) { mode in FocusModeEditor(mode: mode) { id, body in Task { await store.save(id: id, body: body, token: auth.token) } } }
-        .confirmationDialog("删除专注模式？", item: $deleteTarget) { mode in
-            Button("删除", role: .destructive) { Task { await store.delete(mode, token: auth.token) } }
+        .confirmationDialog("删除专注模式？", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } })) {
+            if let mode = deleteTarget { Button("删除", role: .destructive) { Task { await store.delete(mode, token: auth.token) }; deleteTarget = nil } }
             Button("取消", role: .cancel) {}
-        } message: { _ in Text("删除模板不会删除已经完成的专注记录。") }
+        } message: { Text("删除模板不会删除已经完成的专注记录。") }
     }
 
     @ViewBuilder private var runningSection: some View {

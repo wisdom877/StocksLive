@@ -31,6 +31,12 @@ struct DetailView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(quote?.name.isEmpty == false ? (quote?.name ?? fallbackName) : fallbackName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { CompanyIntelView(code: code).environmentObject(auth) } label: { Image(systemName: "building.2.crop.circle") }
+                    .accessibilityLabel("公司资料、资金流与筹码")
+            }
+        }
         .task {
             await store.load(token: auth.token)
             // 分时只留 3 秒一刷；K 线不轮询，换周期时才重取。

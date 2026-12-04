@@ -134,7 +134,7 @@ struct MarketView: View {
             .environmentObject(app)
         }
         .sheet(isPresented: $showSearch) {
-            SearchView().environmentObject(auth)
+            GlobalSearchView().environmentObject(auth)
         }
         .task {
             await store.load(token: auth.token)
