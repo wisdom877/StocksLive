@@ -49,10 +49,66 @@ public class NewsPage extends Page {
             load();
             return;
         }
+        body.addView(eventsCard());
         body.addView(marketCard());
         body.addView(reportCard());
         body.addView(catBar());
         body.addView(liveCard());
+    }
+
+    /** 今日事件（/feed 的 events）：对应 web 第一页的事件卡，卡底可跳到工作页新建日程。 */
+    private View eventsCard() {
+        JSONArray ev = feed.optJSONArray("events");
+        LinearLayout card = Ui.cardView(c);
+        LinearLayout head = Ui.row(c);
+        head.addView(Ui.head(c, "今日事件"), new LinearLayout.LayoutParams(0, -2, 1f));
+        if (ev != null && ev.length() > 0) head.addView(Ui.mini(c, ev.length() + " 条"));
+        card.addView(head);
+        if (ev == null || ev.length() == 0) {
+            card.addView(Ui.sub(c, "今天没有抓到事件日历"));
+        } else {
+            for (int i = 0; i < Math.min(ev.length(), 8); i++) {
+                final JSONObject e = ev.optJSONObject(i);
+                if (e == null) continue;
+                if (i > 0) card.addView(Ui.hDivider(c));
+                LinearLayout row = Ui.row(c);
+                row.setPadding(0, Ui.dp(c, 9), 0, Ui.dp(c, 9));
+                String time = e.optString("time", "");
+                TextView tm = Ui.num(c, time.isEmpty() ? "全天" : time, Tokens.FS_MINI, Ui.muted(c), false);
+                tm.setLayoutParams(Ui.lp(Ui.dp(c, 42), -2));
+                row.addView(tm);
+                LinearLayout mid = Ui.column(c);
+                mid.addView(Ui.body(c, e.optString("title", "")));
+                String sub = e.optString("kind", "") + (e.optString("note", "").isEmpty() ? ""
+                        : " · " + e.optString("note", ""));
+                mid.addView(Ui.mini(c, sub));
+                row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1f));
+                row.setOnClickListener(v -> {
+                    LinearLayout box = Ui.column(c);
+                    box.addView(Ui.mini(c, e.optString("day", "") + " " + e.optString("weekday", "")
+                            + " · " + e.optString("kind", "")
+                            + (e.optString("source", "").isEmpty() ? "" : " · 来源 " + e.optString("source", ""))));
+                    TextView body = Ui.sub(c, e.optString("note", "").isEmpty() ? "没有附加说明" : e.optString("note", ""));
+                    body.setPadding(0, Ui.dp(c, 8), 0, 0);
+                    box.addView(body);
+                    Sheet.show(c, e.optString("title", "事件"), box);
+                });
+                card.addView(row);
+            }
+        }
+        TextView add = Ui.tv(c, "＋ 添加日程", Tokens.FS_SUB, Ui.text(c), true);
+        add.setPadding(0, Ui.dp(c, 10), 0, Ui.dp(c, 2));
+        add.setOnClickListener(v -> {
+            try {
+                android.content.Intent it = new android.content.Intent(c, MainActivity.class);
+                it.putExtra("tab", 1);
+                it.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                c.startActivity(it);
+            } catch (Throwable t) { Toastx.show(c, "打不开工作页"); }
+        });
+        card.addView(add);
+        return card;
     }
 
     private View marketCard() {

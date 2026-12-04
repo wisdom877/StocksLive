@@ -92,6 +92,8 @@ public class MainActivity extends Activity {
         root.addView(nav, nlp);
 
         select(0);
+        int want = getIntent() == null ? 0 : getIntent().getIntExtra("tab", 0);
+        if (want > 0 && want < pages.length) select(want);
         return root;
     }
 
@@ -172,6 +174,13 @@ public class MainActivity extends Activity {
 
     public void openStandby() {
         startActivity(new Intent(this, StandbyActivity.class));
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent it) {
+        super.onNewIntent(it);
+        int want = it == null ? 0 : it.getIntExtra("tab", 0);
+        if (want > 0 && want < pages.length && pages != null) select(want);
     }
 
     @Override

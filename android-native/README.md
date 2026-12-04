@@ -8,8 +8,8 @@
 ```bash
 export JAVA_HOME=/home/user/build/jdk-17.0.12+7
 export ANDROID_SDK_ROOT=/home/user/build/sdk
-./build.sh                 # 产物：build/黄杨科技-Android-0.0.7-b01.apk（默认构建号 01）
-BUILD_NO=02 ./build.sh     # 换构建号，versionCode 自动 = 7*100+2
+./build.sh                 # 产物：build/黄杨科技-Android-0.0.10-b<n>.apk（版本读 stock-site/VERSION）
+BUILD_NO=10 ./build.sh     # 换构建号，versionCode 自动 = patch*1000+build
 ```
 
 链路：`aapt2 compile → aapt2 link → javac → d8 → zip(classes.dex) → zipalign -p 4 → apksigner`。

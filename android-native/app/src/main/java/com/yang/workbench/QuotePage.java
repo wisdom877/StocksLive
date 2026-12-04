@@ -36,8 +36,12 @@ public class QuotePage extends Page {
     private String loadErr;
     private boolean loading;
 
-    private JSONObject dash, rank, heat, global;
+    private JSONObject dash, rank, heat, global, mkt;
     private boolean marketLoading;
+    private final java.util.Set<String> rankFilters = new java.util.HashSet<>();  // pct3 / amt1 / pe20
+    private String watchTab = "watch";     // watch 关注 | trend 趋势选ETF
+    private JSONObject trend;
+    private boolean trendLoading;
     private String marketErr;
 
     private EditText search;
@@ -86,7 +90,11 @@ public class QuotePage extends Page {
             return;
         }
         if (bucket.equals("mine")) body.addView(summaryCard());
-        if (bucket.equals("watch")) body.addView(watchBar());
+        if (bucket.equals("watch")) {
+            body.addView(watchSegRow());
+            if (watchTab.equals("trend")) { renderTrend(); return; }
+            body.addView(watchBar());
+        }
         body.addView(listCard());
     }
 
@@ -444,13 +452,21 @@ public class QuotePage extends Page {
             body.addView(card);
         }
 
+        body.addView(turnoverBar());
+
         // 跨市场
         body.addView(sectionRow("跨市场", null));
         LinearLayout xrow = Ui.row(c);
         String[][] xm = {{"a", "A股"}, {"hk", "港股"}, {"us", "美股"}, {"global", "全球"}};
         for (String[] x : xm) {
             final String key = x[0];
-            xrow.addView(subChip(x[1], xmkt.equals(key), () -> { xmkt = key; renderSafe(); }));
+            xrow.addView(subChip(x[1], xmkt.equals(key), () -> {
+                xmkt = key;
+                rank = null;
+                if (xmkt.equals("global")) rankFilters.clear();
+                renderSafe();
+                loadRank();
+            }));
         }
         body.addView(xrow);
         body.addView(globalCard());
@@ -461,10 +477,176 @@ public class QuotePage extends Page {
         String[] by = {"涨幅", "成交额", "换手"};
         for (int i = 0; i < by.length; i++) {
             final int k = i;
-            rrow.addView(subChip(by[i], rankBy == k, () -> { rankBy = k; rank = null; loadMarket(); renderSafe(); }));
+            rrow.addView(subChip(by[i], rankBy == k, () -> {
+                rankBy = k; rank = null; renderSafe(); loadRank();
+            }));
         }
         body.addView(rrow);
-        body.addView(rankCard());
+        if (xmkt.equals("global")) {
+            LinearLayout card = Ui.cardView(c);
+            card.addView(Ui.sub(c, "全球只有指数快照，没有个股榜单"));
+            body.addView(card);
+        } else {
+            body.addView(filterRow());
+            body.addView(rankCard());
+        }
+        body.addView(commodityCard());
+    }
+
+    /** 成交额 + 涨跌家数一行（web 的 turnover 概览）。 */
+    private View turnoverBar() {
+        JSONObject t = mkt == null ? null : mkt.optJSONObject("turnover");
+        JSONObject b = mkt == null ? null : mkt.optJSONObject("breadth");
+        if (t == null && b == null) return new View(c);
+        StringBuilder sb = new StringBuilder();
+        if (t != null) {
+            sb.append("两市成交 ").append(t.optString("text", "—"));
+            String dt = t.optString("diff_text", "");
+            if (!dt.isEmpty()) sb.append("（").append(dt).append("）");
+            String tag = t.optString("tag", "");
+            if (!tag.isEmpty()) sb.append(" · ").append(tag);
+        }
+        if (b != null) {
+            if (sb.length() > 0) sb.append("　｜　");
+            sb.append("涨 ").append(b.optInt("up")).append(" / 跌 ").append(b.optInt("down"));
+        }
+        TextView tv = Ui.mini(c, sb.toString());
+        tv.setPadding(0, Ui.dp(c, 2), 0, Ui.dp(c, 2));
+        return tv;
+    }
+
+    /** 排行过滤：涨幅≥3% / 成交额≥1亿 / PE≤20，参数交后端过滤，口径与 web 一致。 */
+    private View filterRow() {
+        LinearLayout row = Ui.row(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(c, 6);
+        lp.bottomMargin = Ui.dp(c, 2);
+        row.setLayoutParams(lp);
+        String[][] fs = {{"pct3", "涨幅≥3%"}, {"amt1", "成交额≥1亿"}, {"pe20", "PE≤20"}};
+        for (String[] f : fs) {
+            final String key = f[0];
+            boolean on = rankFilters.contains(key);
+            TextView t = Ui.tv(c, f[1], Tokens.FS_MINI, on ? Ui.text(c) : Ui.muted(c), on);
+            t.setPadding(Ui.dp(c, 10), Ui.dp(c, 5), Ui.dp(c, 10), Ui.dp(c, 5));
+            t.setBackground(on ? Ui.round(c, Ui.dark(c) ? 0x1FFFFFFF : 0x14000000, 999)
+                    : Ui.roundStroke(c, 0, 999, Ui.line(c), 0.5f));
+            LinearLayout.LayoutParams tlp = Ui.lp(-2, -2);
+            tlp.rightMargin = Ui.dp(c, 8);
+            t.setLayoutParams(tlp);
+            t.setOnClickListener(v -> {
+                if (rankFilters.contains(key)) rankFilters.remove(key); else rankFilters.add(key);
+                rank = null;
+                renderSafe();
+                loadRank();
+            });
+            row.addView(t);
+        }
+        return row;
+    }
+
+    /** 期货商品：按 /market 的 commodity_groups 分组，两列网格。 */
+    private View commodityCard() {
+        JSONArray gs = mkt == null ? null : mkt.optJSONArray("commodity_groups");
+        if (gs == null || gs.length() == 0) return new View(c);
+        LinearLayout wrap = Ui.column(c);
+        wrap.addView(sectionRow("期货商品", mkt.optString("commodity_at", "")));
+        for (int g = 0; g < gs.length(); g++) {
+            JSONObject grp = gs.optJSONObject(g);
+            if (grp == null) continue;
+            JSONArray items = grp.optJSONArray("items");
+            if (items == null || items.length() == 0) continue;
+            LinearLayout card = Ui.cardView(c);
+            card.addView(Ui.mini(c, grp.optString("name")));
+            LinearLayout row = null;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject o = items.optJSONObject(i);
+                if (o == null) continue;
+                if (i % 2 == 0) { row = Ui.row(c); card.addView(row); }
+                LinearLayout cell = Ui.column(c);
+                cell.addView(Ui.mini(c, o.optString("name")));
+                double pct = o.optDouble("pct", 0);
+                LinearLayout line = Ui.row(c);
+                line.addView(Ui.num(c, Fmt.price(o.optDouble("price")), Tokens.FS_SUB, Ui.text(c), false));
+                TextView pc = Ui.num(c, " " + Fmt.pct(pct), Tokens.FS_MINI,
+                        pct >= 0 ? Tokens.UP : Tokens.DOWN, false);
+                pc.setPadding(Ui.dp(c, 6), 0, 0, 0);
+                line.addView(pc);
+                cell.addView(line);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (i % 2 == 0) clp.rightMargin = Ui.dp(c, 8);
+                cell.setLayoutParams(clp);
+                row.addView(cell);
+            }
+            wrap.addView(card);
+        }
+        return wrap;
+    }
+
+    /** 自选里的二级：关注 / 趋势选ETF（对应 web 的 watch-seg）。 */
+    private View watchSegRow() {
+        LinearLayout row = Ui.row(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.bottomMargin = Ui.dp(c, 8);
+        row.setLayoutParams(lp);
+        row.addView(subChip("关注", watchTab.equals("watch"), () -> { watchTab = "watch"; renderSafe(); }));
+        row.addView(subChip("趋势选ETF", watchTab.equals("trend"), () -> {
+            watchTab = "trend"; renderSafe();
+            if (trend == null) loadTrend();
+        }));
+        return row;
+    }
+
+    private void loadTrend() {
+        if (trendLoading) return;
+        trendLoading = true;
+        Net.get(c, "/api/v1/trend", new Net.Cb() {
+            @Override public void ok(JSONObject b) { trendLoading = false; trend = b; renderSafe(); }
+            @Override public void fail(String m) {
+                trendLoading = false;
+                trend = new JSONObject();
+                setState("趋势选 ETF 读取失败：" + m);
+                renderSafe();
+            }
+        });
+    }
+
+    private void renderTrend() {
+        if (trend == null) { addEmpty("正在选 ETF…"); loadTrend(); return; }
+        JSONArray items = trend.optJSONArray("items");
+        if (items == null || items.length() == 0) {
+            LinearLayout card = Ui.cardView(c);
+            card.addView(Ui.sub(c, trend.optBoolean("available", false)
+                    ? "今天没有同时满足「连涨≥2 · 站上 MA20 · 多头排列」的 ETF"
+                    : "趋势数据还没生成（等收盘后跑当日）"));
+            body.addView(card);
+            return;
+        }
+        TextView note = Ui.mini(c, "连涨≥2 · 站上 MA20 · MA20 向上 · 多头排列 · ETF（剔除货币/债券，成交额≥2000万）");
+        note.setPadding(0, 0, 0, Ui.dp(c, 6));
+        body.addView(note);
+        LinearLayout card = Ui.cardView(c);
+        for (int i = 0; i < Math.min(items.length(), 40); i++) {
+            final JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            if (i > 0) card.addView(Ui.hDivider(c));
+            LinearLayout row = Ui.row(c);
+            row.setPadding(0, Ui.dp(c, 10), 0, Ui.dp(c, 10));
+            LinearLayout left = Ui.column(c);
+            left.addView(Ui.body(c, o.optString("name")));
+            left.addView(Ui.mini(c, o.optString("code") + " · 连涨 " + o.optInt("streak") + " 天 · 累计 "
+                    + Fmt.pct(o.optDouble("streak_total", 0))));
+            row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+            LinearLayout right = Ui.column(c);
+            right.setGravity(Gravity.END);
+            double pct = o.optDouble("pct", 0);
+            right.addView(Ui.num(c, Fmt.price(o.optDouble("price")), Tokens.FS_SUB, Ui.text(c), true));
+            right.addView(Ui.num(c, Fmt.pct(pct), Tokens.FS_MINI, pct >= 0 ? Tokens.UP : Tokens.DOWN, false));
+            row.addView(right);
+            row.setOnClickListener(v -> open(o));
+            card.addView(row);
+        }
+        body.addView(card);
+        setState(items.length() + " 只 · " + trend.optString("date", ""));
     }
 
     private View sectionRow(String title, String sub) {
@@ -505,7 +687,8 @@ public class QuotePage extends Page {
         LinearLayout card = Ui.cardView(c);
         JSONArray items = rank == null ? null : rank.optJSONArray("items");
         if (items == null || items.length() == 0) {
-            card.addView(Ui.mini(c, "榜单暂无数据（非交易日或服务端还没跑当日报表）"));
+            card.addView(Ui.mini(c, rankFilters.isEmpty()
+                    ? "排行数据还没有生成（非交易日或服务端还没跑）" : "这一组条件下没有标的"));
             return card;
         }
         for (int i = 0; i < Math.min(items.length(), 40); i++) {
@@ -521,7 +704,14 @@ public class QuotePage extends Page {
             left.addView(Ui.mini(c, o.optString("code")));
             row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
             double pct = o.optDouble("pct", 0);
-            row.addView(Ui.num(c, Fmt.pct(pct), Tokens.FS_BODY, pct >= 0 ? Tokens.UP : Tokens.DOWN, true));
+            LinearLayout right = Ui.column(c);
+            right.setGravity(Gravity.END);
+            right.addView(Ui.num(c, Fmt.pct(pct), Tokens.FS_BODY, pct >= 0 ? Tokens.UP : Tokens.DOWN, true));
+            String extra = rankBy == 1 ? (o.has("amount") ? Fmt.yi(o.optDouble("amount")) + " 亿" : "")
+                    : rankBy == 2 ? (o.has("turnover") ? Fmt.pct(o.optDouble("turnover")) : "")
+                    : Fmt.price(o.optDouble("price"));
+            if (!extra.isEmpty()) right.addView(Ui.mini(c, extra));
+            row.addView(right);
             row.setOnClickListener(v -> open(o));
             card.addView(row);
         }
@@ -595,9 +785,10 @@ public class QuotePage extends Page {
             @Override public void ok(JSONObject b) { global = b; if (bucket.equals("market")) renderSafe(); }
             @Override public void fail(String m) { }
         });
-        Net.get(c, rankPath(), new Net.Cb() {
-            @Override public void ok(JSONObject b) { rank = b; if (bucket.equals("market")) renderSafe(); }
-            @Override public void fail(String m) { rank = new JSONObject(); if (bucket.equals("market")) renderSafe(); }
+        loadRank();
+        Net.get(c, "/api/v1/market", new Net.Cb() {
+            @Override public void ok(JSONObject b) { mkt = b; if (bucket.equals("market")) renderSafe(); }
+            @Override public void fail(String m) { }
         });
         Net.get(c, "/api/v1/heat", new Net.Cb() {
             @Override public void ok(JSONObject b) { heat = b; if (bucket.equals("market")) renderSafe(); }
@@ -605,9 +796,27 @@ public class QuotePage extends Page {
         });
     }
 
+    /** 排行单独拉：切换 涨幅/成交额/换手、过滤、跨市场都要重取（原实现被 loadMarket 的 dash!=null 挡住，切换后永远空）。 */
+    private void loadRank() {
+        if (xmkt.equals("global")) { rank = null; return; }
+        Net.get(c, rankPath(), new Net.Cb() {
+            @Override public void ok(JSONObject b) { rank = b; if (bucket.equals("market")) renderSafe(); }
+            @Override public void fail(String m) {
+                rank = new JSONObject();
+                if (bucket.equals("market")) { marketErr = m; renderSafe(); }
+            }
+        });
+    }
+
     private String rankPath() {
         String by = rankBy == 0 ? "pct" : rankBy == 1 ? "amount" : "turnover";
-        return "/api/v1/rank?by=" + by + "&n=40";
+        String mk = xmkt.equals("hk") || xmkt.equals("us") ? xmkt : "a";
+        StringBuilder sb = new StringBuilder("/api/v1/rank?market=").append(mk)
+                .append("&by=").append(by).append("&limit=25&n=25");
+        if (rankFilters.contains("pct3")) sb.append("&min_pct=3");
+        if (rankFilters.contains("amt1")) sb.append("&min_amount=100000000");
+        if (rankFilters.contains("pe20")) sb.append("&max_pe=20");
+        return sb.toString();
     }
 
     // ---------------- 编辑 / 分组 ----------------

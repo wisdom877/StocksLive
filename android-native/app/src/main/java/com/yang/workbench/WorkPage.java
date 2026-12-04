@@ -40,6 +40,7 @@ public class WorkPage extends Page {
     private int calY, calM;
     private int typeFilter = 0;
     private int focusModeId = 0;
+    private String wkSeg = "sch";   // sch 安排 | focus 专注 | shift 班表（对应 web 的 wk-seg）
     private String best7 = "";   // 近 7 天汇总：专注 / 任务 / 值班
 
     private boolean loading, dayLoading;
@@ -93,13 +94,23 @@ public class WorkPage extends Page {
             load();
             return;
         }
-        body.addView(dayHead());
+        body.addView(wkSegRow());
+        if (wkSeg.equals("focus")) {
+            body.addView(weekStrip());
+            body.addView(focusCard());
+            setState(dayLoading ? "读取 " + selectedDay + " …" : "");
+            return;
+        }
         body.addView(weekStrip());
         body.addView(calCard());
-        body.addView(typeBar());
-        body.addView(taskCard());
-        body.addView(shiftCard());
-        body.addView(focusCard());
+        if (wkSeg.equals("shift")) {
+            body.addView(shiftCard());
+        } else {
+            body.addView(dayHead());
+            body.addView(typeBar());
+            body.addView(taskCard());
+        }
+        setState(dayLoading ? "读取 " + selectedDay + " …" : "");
         setState(dayLoading ? "读取 " + selectedDay + " …" : "");
     }
 
@@ -133,6 +144,30 @@ public class WorkPage extends Page {
             }
             @Override public void fail(String m) { }
         });
+    }
+
+    /** 安排 / 专注 / 班表：与 web 的 wk-seg 同序，避免把三块堆成一页、满是分区标题。 */
+    private View wkSegRow() {
+        LinearLayout row = Ui.row(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.bottomMargin = Ui.dp(c, 10);
+        row.setLayoutParams(lp);
+        String[][] segs = {{"sch", "安排"}, {"focus", "专注"}, {"shift", "班表"}};
+        for (String[] sg : segs) {
+            final String key = sg[0];
+            boolean on = wkSeg.equals(key);
+            TextView t = Ui.tv(c, sg[1], Tokens.FS_SUB, on ? (Ui.dark(c) ? Color.BLACK : Color.WHITE) : Ui.text(c), on);
+            t.setGravity(Gravity.CENTER);
+            t.setMinHeight(Ui.dp(c, 34));
+            t.setBackground(on ? Ui.round(c, Ui.dark(c) ? 0xFFF5F5F7 : 0xFF1D1D1F, 999)
+                    : Ui.roundStroke(c, 0, 999, Ui.line(c), 0.5f));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, Ui.dp(c, 34), 1f);
+            tlp.rightMargin = Ui.dp(c, 6);
+            t.setLayoutParams(tlp);
+            t.setOnClickListener(v -> { wkSeg = key; renderSafe(); });
+            row.addView(t);
+        }
+        return row;
     }
 
     private View dayHead() {

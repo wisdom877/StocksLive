@@ -4,6 +4,7 @@ import android.graphics.Color;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -70,6 +71,8 @@ public class NotesPage extends Page {
 
         if (searchWrap == null) searchWrap = searchCard();
         body.addView(searchWrap);
+        if (composerWrap == null) composerWrap = composerCard();
+        body.addView(composerWrap);
         body.addView(tagBar());
 
         JSONArray items = notes.optJSONArray("items");
@@ -262,6 +265,53 @@ public class NotesPage extends Page {
             };
             if (edit) Net.patch(c, "/api/v1/notes/" + note.optInt("id"), b, cb);
             else Net.post(c, "/api/v1/notes", b, cb);
+        });
+    }
+
+    private View composerWrap;
+    private EditText composerText;
+
+    /** 底部直记输入条：对应 web 记录页的 composer（写一句就能入库，不必开弹层）。 */
+    private View composerCard() {
+        LinearLayout card = Ui.cardView(c);
+        composerText = new EditText(c);
+        composerText.setHint("想到什么就写下来…");
+        composerText.setHintTextColor(Ui.muted(c));
+        composerText.setTextColor(Ui.text(c));
+        composerText.setTextSize(Tokens.FS_BODY);
+        composerText.setBackground(null);
+        composerText.setMinLines(2);
+        composerText.setGravity(Gravity.TOP | Gravity.START);
+        composerText.setPadding(0, 0, 0, Ui.dp(c, 6));
+        card.addView(composerText, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout row = Ui.row(c);
+        row.addView(Ui.mini(c, "写完点「记录」直接入库"), new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView send = Ui.pill(c, "记录", true);
+        send.setOnClickListener(v -> submitComposer());
+        row.addView(send);
+        card.addView(row);
+        return card;
+    }
+
+    private void submitComposer() {
+        if (composerText == null) return;
+        final String txt = composerText.getText().toString().trim();
+        if (txt.isEmpty()) { Toastx.show(c, "先写点什么"); return; }
+        JSONObject b = new JSONObject();
+        try {
+            b.put("content", txt);
+            b.put("tags", new JSONArray());
+            b.put("pinned", 0);
+        } catch (Exception ignored) { }
+        Net.post(c, "/api/v1/notes", b, new Net.Cb() {
+            @Override public void ok(JSONObject o) {
+                Toastx.show(c, "已记录");
+                if (composerText != null) composerText.setText("");
+                notes = null;
+                load();
+            }
+            @Override public void fail(String m) { Toastx.show(c, "记录失败：" + m); }
         });
     }
 

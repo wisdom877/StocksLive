@@ -27,6 +27,9 @@ public final class Fmt {
         return D0.format(v);
     }
 
+    /** 已是「亿」为单位的数（如 Hq.amount/1e8），只保留两位。 */
+    public static String yi(double v) { return D2.format(v); }
+
     public static String volume(double v) {
         double a = Math.abs(v);
         if (a >= 1e8) return D2.format(v / 1e8) + "亿";
