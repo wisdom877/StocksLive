@@ -29,7 +29,7 @@ PRIVATE_TABLES = [
     "stock_flags", "alerts", "alert_events", "stock_flag_tomb", "news_tomb",
     "trash", "tag_marks", "digest_marks", "work_types", "work_tasks",
     "focus_modes", "focus_steps", "focus_step_done", "focus_runs",
-    "shift_types", "shift_rosters", "shift_overrides",
+    "shift_types", "shift_rosters", "shift_overrides", "news_read",
 ]
 
 # 需要按用户重建约束的表：原 DDL 片段 -> 新 DDL 片段；__TAIL__ 表示追加到表尾约束
@@ -73,7 +73,8 @@ def build_new_ddl(original: str, table: str, reps: list[tuple[str, str]]) -> str
     new = re.sub(r'CREATE TABLE (IF NOT EXISTS )?"?%s"?\s*\(' % table,
                  'CREATE TABLE "%s__new" (' % table, original, count=1)
     if "user_id" not in new:
-        new = re.sub(r'("\s*\()', r'\1\n  user_id TEXT NOT NULL DEFAULT \'u0001\',', new, count=1)
+        i = new.index("(")
+        new = new[:i + 1] + "\n  user_id TEXT NOT NULL DEFAULT 'u0001'," + new[i + 1:]
     tail = None
     for a, b in reps:
         if a == "__TAIL__":
@@ -98,9 +99,27 @@ def migrate(db: Path, apply: bool) -> int:
     con.row_factory = sqlite3.Row
 
     existing = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-    missing = [t for t in PRIVATE_TABLES if t not in existing]
+    NEW_TABLES = {"news_read":
+                  "CREATE TABLE IF NOT EXISTS news_read ("
+                  "user_id TEXT NOT NULL DEFAULT 'u0001', news_id INTEGER NOT NULL,"
+                  " read_at TEXT NOT NULL, PRIMARY KEY(user_id, news_id))"}
+    missing = [t for t in PRIVATE_TABLES if t not in existing and t not in NEW_TABLES]
     if missing:
         raise SystemExit(f"缺少预期表：{missing}，可能不是本项目库，停止")
+
+    for t, ddl in NEW_TABLES.items():
+        if t not in existing:
+            con.execute(ddl)
+            con.execute("CREATE INDEX IF NOT EXISTS idx_news_read_user_time"
+                        " ON news_read(user_id, read_at)")
+            con.commit()
+            if t == "news_read":
+                n = con.execute(
+                    "INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
+                    " SELECT 'u0001', id, read_at FROM news WHERE read_at IS NOT NULL").rowcount
+                print(f"  {t}  新建私有表，回填 owner 已读 {n} 条")
+            else:
+                print(f"  {t}  新建私有表")
 
     before_cols = {t: columns(con, t) for t in PRIVATE_TABLES}
     before = {t: table_hash(con, t, before_cols[t]) for t in PRIVATE_TABLES}
@@ -148,7 +167,7 @@ def migrate(db: Path, apply: bool) -> int:
                 raise SystemExit(f"{t}: 建新表失败 {e}")
             old_cols = [x for x in columns(con, t)]
             sel = ",".join('"%s"' % x for x in old_cols)
-            con.execute(f'INSERT INTO "{t}__new" ({sel},user_id) SELECT {sel},1 FROM "{t}"')
+            con.execute(f"INSERT INTO \"{t}__new\" ({sel},user_id) SELECT {sel},'u0001' FROM \"{t}\"")
             con.execute(f'DROP TABLE "{t}"')
             con.execute(f'ALTER TABLE "{t}__new" RENAME TO "{t}"')
     con.commit()
@@ -165,6 +184,16 @@ def migrate(db: Path, apply: bool) -> int:
 
     after = {t: table_hash(con, t, before_cols[t]) for t in PRIVATE_TABLES}
     bad = {t: (before[t], after[t]) for t in PRIVATE_TABLES if before[t] != after[t]}
+
+    bad_uid = {}
+    for t in PRIVATE_TABLES:
+        rows = con.execute(
+            f"select distinct user_id from \"{t}\" where user_id is null or user_id=''"
+            f" or user_id not like 'u%'").fetchall()
+        if rows:
+            bad_uid[t] = [r[0] for r in rows][:3]
+    if bad_uid:
+        raise SystemExit(f"user_id 归属不合法（应为 u**** 形式）：{bad_uid}")
 
     fk = con.execute("PRAGMA foreign_key_check").fetchall()
     total_idx = con.execute(
