@@ -146,6 +146,14 @@ CREATE TABLE IF NOT EXISTS news (
   read_at TEXT,
   UNIQUE(day, category, title)
 );
+-- 新闻已读状态（私有）：news 是公共表，已读必须按用户分开存
+CREATE TABLE IF NOT EXISTS news_read (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
+  news_id INTEGER NOT NULL,
+  read_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, news_id)
+);
+CREATE INDEX IF NOT EXISTS idx_news_read_user_time ON news_read(user_id, read_at);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 -- 报告拆段：供「行情·市场行情/热门板块」和个股卡片直接引用报告里的分析原文
 CREATE TABLE IF NOT EXISTS report_sections (
@@ -521,6 +529,7 @@ def _migrate(c: sqlite3.Connection) -> None:
     if wcols and "read_at" not in wcols:
         # 新闻收件箱：上线当天把库里的旧新闻一次性标成已读，收件箱从零开始
         c.execute("ALTER TABLE news ADD COLUMN read_at TEXT")
+        # 旧库的全局已读时间只回填给 owner（u0001），其他人按自己的阅读记录算
         c.execute("UPDATE news SET read_at = COALESCE(NULLIF(published_at,''), created_at)")
     if wcols and "level" not in wcols:
         c.execute("ALTER TABLE news ADD COLUMN level TEXT")
@@ -1061,19 +1070,22 @@ def update_note(nid: int, content=None, tags=None, pinned=None, stock_code=None,
     return row
 
 
-def delete_note(nid: int) -> None:
+def delete_note(nid: int) -> bool:
+    """删笔记（软删）。返回是否真的删到了本人的行，便于上层区分 404 与成功。"""
+    hit = False
     with _lock, conn() as c:
         r = c.execute("SELECT * FROM notes WHERE id=? AND user_id=?", (nid, uid())).fetchone()
-        if r:
+        if r and not r["deleted"]:
             _trash_add(c, "note", r)
-            if r["news_id"]:  # 删掉这条记录 = 不再是收藏
-                c.execute("UPDATE news SET saved=0 WHERE id=?", (r["news_id"],))
-        c.execute("UPDATE notes SET deleted=1, updated_at=? WHERE id=? AND user_id=?",
-                  (now_bj(), nid, uid()))
-    try:
-        flag_clear_ref(f"note:{nid}")
-    except Exception:
-        pass
+            c.execute("UPDATE notes SET deleted=1, updated_at=? WHERE id=? AND user_id=?",
+                      (now_bj(), nid, uid()))
+            hit = True
+    if hit:
+        try:
+            flag_clear_ref(f"note:{nid}")
+        except Exception:
+            pass
+    return hit
 
 
 def _news_ts(r) -> str:
@@ -1098,6 +1110,15 @@ def _backfill_saved_notes(c) -> None:
             " VALUES(?,?,?,'[]',?,0,0,'news',?,?,?)",
             (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"], uid()),
         )
+
+
+def _add_saved_note(c, r) -> None:
+    """把一条新闻写成本人的 notes 记录（kind='news'），收藏的唯一落地点。"""
+    c.execute(
+        "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,memo,news_id,user_id)"
+        " VALUES(?,?,?,'[]',?,0,0,'news',?,?,?)",
+        (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"], uid()),
+    )
 
 
 def _sync_saved_note(c, nid: int) -> None:
@@ -1969,7 +1990,9 @@ def extract_news() -> int:
 
         with _lock, conn() as c:
             # 只重建没收藏的抽取条目：收藏过的要留在收藏夹里
-            c.execute("DELETE FROM news WHERE day=? AND source='report' AND saved=0", (day,))
+            c.execute("DELETE FROM news WHERE day=? AND source='report' AND NOT EXISTS"
+                      " (SELECT 1 FROM notes t WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)",
+                      (day,))
             for cat, arr in picks.items():
                 seen: set[str] = set()
                 arr.sort(key=lambda x: -x[0])
@@ -1993,7 +2016,9 @@ def extract_news() -> int:
                     (day, "建议", a, rep["title"], 9 - min(i, 4), "report", now_bj()),
                 )
                 added += cur.rowcount
-            c.execute("DELETE FROM news WHERE source='report' AND saved=0 AND day < date('now','-14 day')")
+            c.execute("DELETE FROM news WHERE source='report' AND day < date('now','-14 day')"
+                      " AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.news_id=news.id"
+                      " AND t.kind='news' AND t.deleted=0)")
     # 注意：报告摘录是「复盘/涨停梯队」类长句，里面常顺手提到个股，自动匹配会刷屏；
     # 报告里的个股公告由定时任务用 scripts/flag_push.py 显式推送，见 cron prompt。
     return added
@@ -2021,6 +2046,18 @@ def list_news(day: str | None = None, limit: int = 120,
     return rows
 
 
+def _unread_where() -> str:
+    """未读判定：公共表 news + 私有表 news_read（按当前用户）。"""
+    return ("source='live' AND NOT EXISTS"
+            " (SELECT 1 FROM news_read r WHERE r.news_id=news.id AND r.user_id=?)")
+
+
+def _with_read_at(r) -> dict:
+    d = dict(r)
+    d["read_at"] = d.pop("mu_read_at", None)
+    return d
+
+
 def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
                only: str = "unread", level: str | None = None) -> dict:
     """新闻收件箱（未读/已读）。
@@ -2040,51 +2077,57 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
         if only == "read":
             since = (datetime.now(BJ) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
             rows = c.execute(
-                "SELECT * FROM news WHERE read_at IS NOT NULL AND read_at >= ? AND source='live'"
-                " ORDER BY read_at DESC, id DESC LIMIT 200", (since,)
+                "SELECT n.*, r.read_at AS mu_read_at FROM news n JOIN news_read r"
+                " ON r.news_id=n.id AND r.user_id=?"
+                " WHERE r.read_at >= ? AND n.source='live'"
+                " ORDER BY r.read_at DESC, n.id DESC LIMIT 200", (uid(), since)
             ).fetchall()
+            rows = [_with_read_at(r) for r in rows]
             return {"items": [dict(r) for r in rows], "total": len(rows),
                     "page": 1, "pages": 1, "size": size, "max_id": max_id,
                     "unread_total": 0, "newer": 0, "level": "", "levels": {"A": 0, "B": 0, "C": 0}}
         if only == "all":
             # 「资讯」全量时间流：已读的和未读的在同一条时间线上，不再单独开一页
-            where0 = "source='live'"
+            where0 = "n.source='live'"
             args0: list = []
             lv_where0, lv_args0 = where0, list(args0)
             if lv:
-                lv_where0 += " AND UPPER(COALESCE(NULLIF(level,''),'C')) = ?"
+                lv_where0 += " AND UPPER(COALESCE(NULLIF(n.level,''),'C')) = ?"
                 lv_args0.append(lv)
-            total = c.execute(f"SELECT COUNT(*) FROM news WHERE {lv_where0}", lv_args0).fetchone()[0]
+            total = c.execute(
+                f"SELECT COUNT(*) FROM news n WHERE {lv_where0}", lv_args0).fetchone()[0]
             pages = max(1, (int(total) + size - 1) // size)
             page = min(page, pages)
             rows = c.execute(
-                f"SELECT * FROM news WHERE {lv_where0}"
-                " ORDER BY COALESCE(NULLIF(published_at,''), created_at) DESC, id DESC LIMIT ? OFFSET ?",
-                lv_args0 + [size, (page - 1) * size],
+                f"SELECT n.*, r.read_at AS mu_read_at FROM news n LEFT JOIN news_read r"
+                f" ON r.news_id=n.id AND r.user_id=? WHERE {lv_where0}"
+                " ORDER BY COALESCE(NULLIF(n.published_at,''), n.created_at) DESC, n.id DESC"
+                " LIMIT ? OFFSET ?",
+                [uid()] + lv_args0 + [size, (page - 1) * size],
             ).fetchall()
             unread_total = c.execute(
-                "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live'").fetchone()[0]
+                f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
             newer = c.execute(
-                "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live' AND id > ?",
-                (int(max_id or 0),)
+                f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
+                (uid(), int(max_id or 0))
             ).fetchone()[0] if max_id else 0
             levels = {"A": 0, "B": 0, "C": 0}
             for k, n in c.execute(
-                    f"SELECT CASE WHEN UPPER(COALESCE(level,'')) IN ('A','B') THEN UPPER(level) ELSE 'C' END,"
-                    f" COUNT(*) FROM news WHERE {where0} GROUP BY 1", args0).fetchall():
+                    "SELECT CASE WHEN UPPER(COALESCE(level,'')) IN ('A','B') THEN UPPER(level)"
+                    " ELSE 'C' END, COUNT(*) FROM news WHERE source='live' GROUP BY 1").fetchall():
                 levels[str(k)] = int(n)
             base0 = (page - 1) * size
             items0 = []
             for i, r in enumerate(rows):
-                d0 = dict(r)
+                d0 = _with_read_at(r)
                 d0["seq"] = int(total) - (base0 + i)
                 items0.append(d0)
             return {"items": items0, "total": int(total), "page": page,
                     "pages": pages, "size": size, "max_id": int(max_id or total),
                     "unread_total": int(unread_total), "newer": int(newer),
                     "level": lv, "levels": levels}
-        where = "read_at IS NULL AND source='live'"
-        args: list = []
+        where = _unread_where()
+        args: list = [uid()]
         if max_id:
             where += " AND id <= ?"
             args.append(int(max_id))
@@ -2104,10 +2147,10 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
             lv_args + [size, (page - 1) * size],
         ).fetchall()
         unread_total = c.execute(
-            "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live'").fetchone()[0]
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
         newer = c.execute(
-            "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live' AND id > ?",
-            (int(max_id or 0),)
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
+            (uid(), int(max_id or 0))
         ).fetchone()[0] if max_id else 0
         levels = {"A": 0, "B": 0, "C": 0}
         for k, n in c.execute(
@@ -2118,6 +2161,7 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
     items = []
     for i, r in enumerate(rows):
         d = dict(r)
+        d["read_at"] = None                    # 未读队列：本人的已读时间必为空
         d["seq"] = int(total) - (base + i)     # 最旧=1，最新=总数；删行不重排
         items.append(d)
     return {"items": items, "total": int(total), "page": page,
@@ -2139,9 +2183,11 @@ def mark_read_before(day: str) -> int:
     ts = now_bj()
     with _lock, conn() as c:
         return c.execute(
-            "UPDATE news SET read_at=? WHERE read_at IS NULL AND source='live'"
-            " AND substr(COALESCE(NULLIF(published_at,''), created_at),1,10) < ?",
-            (ts, day)).rowcount
+            "INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
+            " SELECT ?, id, ? FROM news WHERE source='live'"
+            " AND substr(COALESCE(NULLIF(published_at,''), created_at),1,10) < ?"
+            " AND NOT EXISTS (SELECT 1 FROM news_read r WHERE r.news_id=news.id AND r.user_id=?)",
+            (uid(), ts, day, uid())).rowcount
 
 
 def mark_news_read(ids: list[int]) -> int:
@@ -2153,8 +2199,8 @@ def mark_news_read(ids: list[int]) -> int:
     with _lock, conn() as c:
         n = 0
         for i in ids:
-            n += c.execute("UPDATE news SET read_at=? WHERE id=? AND read_at IS NULL",
-                           (ts, i)).rowcount
+            n += c.execute("INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
+                           " VALUES(?,?,?)", (uid(), int(i), ts)).rowcount
     return n
 
 
@@ -2177,7 +2223,7 @@ def mark_pages_read(pages: list, size: int = 50, max_id: int | None = None,
     clean = sorted(clean)[:200]
     lv = (level or "").strip().upper()
     lv = lv if lv in ("A", "B", "C") else ""
-    where, args = "read_at IS NULL AND source='live'", []
+    where, args = _unread_where(), [uid()]
     if max_id:
         where += " AND id <= ?"
         args.append(int(max_id))
@@ -2193,8 +2239,8 @@ def mark_pages_read(pages: list, size: int = 50, max_id: int | None = None,
                 f"SELECT id FROM news WHERE {where}{order} LIMIT ? OFFSET ?",
                 args + [size, (p - 1) * size]).fetchall()]
             for i in ids:
-                n += c.execute("UPDATE news SET read_at=? WHERE id=? AND read_at IS NULL",
-                               (ts, i)).rowcount
+                n += c.execute("INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
+                               " VALUES(?,?,?)", (uid(), int(i), ts)).rowcount
     return {"read": n, "pages": len(clean)}
 
 
@@ -2202,12 +2248,12 @@ def unread_newer(max_id: int | None = None) -> dict:
     """收件箱提示条用：还有多少条未读、其中比 max_id 新的有几条。"""
     with conn() as c:
         total = c.execute(
-            "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live'").fetchone()[0]
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
         newer = 0
         if max_id:
             newer = c.execute(
-                "SELECT COUNT(*) FROM news WHERE read_at IS NULL AND source='live' AND id > ?",
-                (int(max_id),)).fetchone()[0]
+                f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
+                (uid(), int(max_id))).fetchone()[0]
     return {"unread_total": int(total), "newer": int(newer)}
 
 
@@ -2218,12 +2264,14 @@ def search_news(q: str, limit: int = 500) -> list[dict]:
         return []
     like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     sql = (
-        "SELECT id, day, category, title, source, published_at, level, alert, saved, created_at FROM news"
-        " WHERE title LIKE ? ESCAPE '\\'"
+        "SELECT id, day, category, title, source, published_at, level, alert, created_at,"
+        " (SELECT COUNT(*) FROM notes t WHERE t.news_id=news.id AND t.kind='news'"
+        "   AND t.deleted=0 AND t.user_id=?) AS saved"
+        " FROM news WHERE title LIKE ? ESCAPE '\\'"
         " ORDER BY COALESCE(published_at, day || ' 00:00') DESC, id DESC LIMIT ?"
     )
     with conn() as c:
-        return [dict(r) for r in c.execute(sql, (like, limit)).fetchall()]
+        return [dict(r) for r in c.execute(sql, (uid(), like, limit)).fetchall()]
 
 
 def _tomb_hash(title: str) -> str:
@@ -2261,15 +2309,20 @@ def add_live(items: list[dict]) -> int:
                                  or (it.get("level") or "").upper() in ("A", "B")):
                 hits.append((title, it.get("published_at") or "", it.get("body") or ""))
         # 时间兜底：留 90 天；真正生效的是下面的条数上限（LIVE_MAX_ROWS）
-        c.execute("DELETE FROM news WHERE source='live' AND saved=0 AND day < date('now','-90 day')")
+        c.execute("DELETE FROM news WHERE source='live' AND day < date('now','-90 day')"
+                  " AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.news_id=news.id"
+                  " AND t.kind='news' AND t.deleted=0)")
         # 条数上限：超过就删最旧的（收藏的 saved=1 不删；只清 live，报告/公告不受影响）
         extra = c.execute(
-            "SELECT COUNT(*) FROM news WHERE source='live' AND saved=0"
+            "SELECT COUNT(*) FROM news WHERE source='live' AND NOT EXISTS"
+            " (SELECT 1 FROM notes t WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)"
         ).fetchone()[0] - LIVE_MAX_ROWS
         if extra > 0:
             c.execute(
                 "DELETE FROM news WHERE id IN ("
-                " SELECT id FROM news WHERE source='live' AND saved=0 ORDER BY id ASC LIMIT ?)",
+                " SELECT id FROM news WHERE source='live' AND NOT EXISTS (SELECT 1 FROM notes t"
+                " WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)"
+                " ORDER BY id ASC LIMIT ?)",
                 (int(extra),),
             )
     # 只把 A/B 级（或高权重）电报拿去匹配持仓/关注股：全量电报太杂，逐条匹配等于刷屏
@@ -2406,28 +2459,41 @@ def set_tag_order(bucket: str, names: list[str]) -> list[str]:
 
 
 def toggle_save(nid: int, saved: int = 1) -> dict | None:
+    """收藏/取消收藏：只写本人的 notes（收藏状态按 user_id 隔离，公共表 news 不再存 saved）。"""
     with _lock, conn() as c:
-        c.execute("UPDATE news SET saved=? WHERE id=?", (1 if saved else 0, nid))
-        try:
-            _sync_saved_note(c, nid)   # 收藏的新闻同时作为一条「新闻记录」写进 notes
-        except sqlite3.OperationalError:
-            pass
         r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
-    return dict(r) if r else None
+        if not r:
+            return None
+        if saved:
+            if not c.execute("SELECT 1 FROM notes WHERE news_id=? AND kind='news' AND deleted=0"
+                             " AND user_id=?", (nid, uid())).fetchone():
+                _add_saved_note(c, r)
+        else:
+            c.execute("UPDATE notes SET deleted=1, updated_at=? WHERE news_id=? AND kind='news'"
+                      " AND deleted=0 AND user_id=?", (now_bj(), nid, uid()))
+        row = dict(r)
+        row["saved"] = 1 if saved else 0
+    return row
 
 
 def count_saved() -> int:
     with conn() as c:
-        return int(c.execute("SELECT COUNT(*) FROM news WHERE saved=1").fetchone()[0])
+        return int(c.execute(
+            "SELECT COUNT(*) FROM notes WHERE kind='news' AND deleted=0 AND news_id IS NOT NULL"
+            " AND user_id=?", (uid(),)).fetchone()[0])
 
 
 def list_saved(limit: int = 500) -> list[dict]:
     """收藏夹：所有收藏条目，不分来源/日期。"""
     with conn() as c:
         rows = [dict(r) for r in c.execute(
-            "SELECT * FROM news WHERE saved=1"
-            " ORDER BY COALESCE(published_at, created_at, day) DESC, id DESC LIMIT ?", (limit,)
+            "SELECT n.* FROM news n JOIN notes t ON t.news_id=n.id"
+            " WHERE t.kind='news' AND t.deleted=0 AND t.user_id=?"
+            " ORDER BY COALESCE(n.published_at, n.created_at, n.day) DESC, n.id DESC LIMIT ?",
+            (uid(), limit)
         ).fetchall()]
+        for r in rows:
+            r["saved"] = 1
     return rows
 
 

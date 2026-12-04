@@ -3,6 +3,28 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.8] 2026-12-04
+
+签发：总裁「继续排查 bug 并部署上线」授权；16-数据与洞察 施工与上线。
+
+### Added
+
+- 多用户身份层 `web/authmu.py`：PBKDF2-200k 口令、会话表、失败锁定与审计，`/api/v1/users*` 管理接口。
+- 23 张私有表按 `user_id` 隔离 + 迁移脚本 `web/scripts/migrate_multiuser.py`（幂等、自动备份、逐表哈希校验、外键检查）。
+- 私有表 `news_read`：新闻已读状态按用户存，迁移时回填旧 `news.read_at` 给 owner。
+
+### Fixed
+
+- 迁移重建表复制语句硬编码 `1`，导致 owner 数据丢归属（改 `'u0001'` 并加硬校验）。
+- 收藏/已读存在公共表 `news.saved` / `news.read_at`，账号之间互相污染；收藏收敛到本人 notes，已读收敛到 `news_read`。
+- 越权删除笔记返回成功：改为未命中本人行即 404。
+- `shift_overrides` 主键补 `user_id`，避免两账号同一天互相覆盖；空账户 `/boot`、`/board` 的 KeyError 500。
+
+### Not included
+
+- 前端切号 UI、通知设备 per-uid 归 0.0.9（M2.5）。
+- 后端改动，不涉及 Swift 壳，未出 ipa。
+
 ## [0.0.7-b4] 2026-12-02
 
 签发：总裁 2026-12-02 00:23 会话令「直接推 b4，简化流程一步上线」；02-版本与发布执行；04 先以 `5c0780a` 将 CarPlay 全部回退到 `0.0.7-b1` 封版状态。

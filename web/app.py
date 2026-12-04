@@ -3330,7 +3330,8 @@ def edit_note(nid: int, payload: dict = Body(...), _: None = Depends(require_aut
 
 @app.delete("/api/v1/notes/{nid}")
 def rm_note(nid: int, _: None = Depends(require_auth)):
-    store.delete_note(nid)
+    if not store.delete_note(nid):
+        raise HTTPException(404, "笔记不存在")
     return {"ok": True}
 
 
