@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 import requests
 
+import authmu
 import board as board_mod
 import brief
 import chip
@@ -46,6 +47,9 @@ import urllib.request
 import urllib.error
 
 BASE = Path(__file__).resolve().parent
+# 版本号唯一真源：stock-site/VERSION。发布时只改那一个文件，health 与部署打印都读它。
+VERSION = ((BASE / "VERSION").read_text(encoding="utf-8").strip()
+           if (BASE / "VERSION").exists() else "")
 DATA = BASE / "data"
 STATIC = BASE / "static"
 SESSION_TTL = 24 * 3600
@@ -139,8 +143,13 @@ def is_authed(request: Request) -> bool:
 
     以前只有 require_app 认 X-App-Key，于是同一个 key 打 health 能过、打 quotes 就 401，
     脚本要记两套写法。这里统一收口。
+
+    多用户会话 mu.<token> 由中间件解析后写进 request.state.uid，这里必须认它；
+    否则新登录会话会被下面 100 多个 require_auth 路由一律拒成 401。
     """
-    if _verify(request.cookies.get("sk")):
+    if getattr(request.state, "uid", None):
+        return True
+    if _verify(request.cookies.get(COOKIE_NAME)):
         return True
     k = (request.headers.get("x-app-key") or "").strip()
     if k and hmac.compare_digest(k, APP_KEY):
@@ -190,12 +199,28 @@ def _warm_hot():
         log.warning("hot warmup failed: %s", e)
 
 
+def _for_each_user(fn, name: str = "job") -> None:
+    """后台任务按账号扇出：每个 uid 单独跑一遍，单个账号出错不影响其他账号。"""
+    for u in authmu.active_uids():
+        store.set_uid(u)
+        try:
+            fn()
+        except Exception as e:
+            log.warning("%s failed for %s: %s", name, u, e)
+    store.set_uid(authmu.OWNER_UID)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store.init()
-    store.sync_reports()
-    store.purge_trash()
-    store.prune_digests()
+    authmu.init()
+    # 旧单口令账号登记为 u0001(owner)：老密码继续可登录，uid 从此稳定
+    try:
+        authmu.ensure_owner(SALT.hex(), PASS_HASH.hex())
+    except Exception as e:
+        log.warning("owner bootstrap failed: %s", e)
+    _for_each_user(store.sync_reports, "report sync")
+    _for_each_user(store.purge_trash, "purge trash")
+    _for_each_user(store.prune_digests, "prune digests")
     digest_tts.prune()
     threading.Thread(target=_warm_hot, daemon=True).start()
     # 手表快照预热：进程启动 3 秒后在后台算一次，首个请求直接命中
@@ -207,11 +232,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("异动监控没起来：%s", e)
 
+
+
     async def sync_loop():
         while True:
             await asyncio.sleep(300)
             try:
-                store.sync_reports()
+                await asyncio.to_thread(_for_each_user, store.sync_reports, "report sync")
             except Exception as e:
                 log.warning("report sync failed: %s", e)
 
@@ -228,7 +255,8 @@ async def lifespan(app: FastAPI):
         """个股详情「公司 · 消息」只看近 2h 实时新闻：每小时整点后匹配一次。"""
         while True:
             try:
-                await asyncio.to_thread(store.sync_live_news, 2)
+                await asyncio.to_thread(_for_each_user, lambda: store.sync_live_news(2),
+                                        "stock live news sync")
             except Exception as e:
                 log.warning("stock live news sync failed: %s", e)
             now = datetime.now(store.BJ)
@@ -248,44 +276,132 @@ app = FastAPI(title="A股日刊", docs_url=None, redoc_url=None, openapi_url=Non
 
 
 # ---------------- auth ----------------
+COOKIE_NAME = "sk"
+COOKIE_PATH = "/stocks"
+
+
 def _cookie_response(payload: dict, ttl: int) -> JSONResponse:
+    """旧版签名 cookie（兼容保留）：只在内部老流程用到。"""
     exp = int(time.time()) + ttl
     r = JSONResponse(dict(payload, ok=True, expires_at=exp))
-    r.set_cookie("sk", _sign(exp), max_age=ttl, httponly=True, samesite="lax", path="/stocks")
+    r.set_cookie(COOKIE_NAME, _sign(exp), max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
     return r
 
 
+def _session_response(uid: str, request: Request, ttl: int = SESSION_TTL,
+                      payload: dict | None = None) -> JSONResponse:
+    """新版会话：服务端 sessions 表 + cookie 值 mu.<token>，可单点撤销。"""
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    token, exp = authmu.issue_session(uid, ip, ua, ttl)
+    body = dict(payload or {})
+    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp)
+    r = JSONResponse(body)
+    r.set_cookie(COOKIE_NAME, "mu." + token, max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
+    return r
+
+
+def _raw_token(request: Request) -> str | None:
+    v = request.cookies.get(COOKIE_NAME) or ""
+    if v.startswith("mu."):
+        return v[3:]
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        t = auth[7:].strip()
+        if t.startswith("mu."):
+            return t[3:]
+    return None
+
+
+def current_uid(request: Request) -> str:
+    uid = getattr(request.state, "uid", None)
+    if not uid:
+        raise HTTPException(status_code=401, detail="未登录")
+    return uid
+
+
+def require_admin(request: Request) -> None:
+    uid = current_uid(request)
+    if authmu.role_of(uid) != "admin":
+        raise HTTPException(status_code=403, detail="需要管理员")
+
+
+@app.middleware("http")
+async def _uid_middleware(request: Request, call_next):
+    """把请求解析成 uid：新会话优先，旧 cookie / 旧 Bearer / appkey 一律映射 owner。"""
+    request.state.uid = None
+    tok = _raw_token(request)
+    if tok:
+        request.state.uid = authmu.resolve(tok)
+    if not request.state.uid:
+        auth = request.headers.get("authorization", "")
+        if _verify(request.cookies.get(COOKIE_NAME)) or (
+            auth.lower().startswith("bearer ") and _verify(auth[7:].strip())
+        ):
+            request.state.uid = authmu.OWNER_UID
+        else:
+            k = (request.headers.get("x-app-key") or request.query_params.get("k") or "").strip()
+            if k and hmac.compare_digest(k, APP_KEY):
+                request.state.uid = authmu.OWNER_UID
+    # 把身份写进 store 的 contextvar，SQL 层统一按它过滤
+    store.set_uid(request.state.uid or authmu.OWNER_UID)
+    return await call_next(request)
+
+
 @app.post("/api/v1/login")
-def login(password: str = Body(..., embed=True)):
+def login(request: Request, password: str = Body(..., embed=True),
+          username: str | None = Body(None, embed=True)):
+    """带 username 走多用户；不带则沿用 owner 单口令，老客户端不受影响。"""
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    if username:
+        uid = authmu.verify(username, password, ip, ua)
+        if not uid:
+            raise HTTPException(status_code=401, detail="用户名或密码不正确")
+        return _session_response(uid, request)
     if not check_password(password):
+        authmu.audit(authmu.OWNER_UID, "owner", "login", False, ip, ua, "legacy_bad_password")
         raise HTTPException(status_code=401, detail="密码不正确")
-    return _cookie_response({}, SESSION_TTL)
+    return _session_response(authmu.OWNER_UID, request)
 
 
 @app.post("/api/v1/logout")
-def logout():
+def logout(request: Request):
+    tok = _raw_token(request)
+    authmu.revoke(tok)
     r = JSONResponse({"ok": True})
-    r.delete_cookie("sk", path="/stocks")
+    r.delete_cookie(COOKIE_NAME, path=COOKIE_PATH)
     return r
 
 
 @app.get("/api/v1/session")
 def session(request: Request):
-    return {"authed": is_authed(request)}
+    uid = getattr(request.state, "uid", None)
+    return {"authed": bool(uid), "uid": uid, "username": authmu.username_of(uid) if uid else None}
 
 
 @app.post("/api/v1/token")
-def issue_token(password: str = Body(..., embed=True)):
-    """给安卓 APK / 第三方客户端用的长期令牌（30 天）。"""
+def issue_token(request: Request, password: str = Body(..., embed=True),
+                username: str | None = Body(None, embed=True)):
+    """给安卓 APK / 第三方客户端用的长期令牌（30 天）。带 username 走多用户。"""
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    if username:
+        uid = authmu.verify(username, password, ip, ua)
+        if not uid:
+            raise HTTPException(status_code=401, detail="用户名或密码不正确")
+        tok, exp = authmu.issue_session(uid, ip, ua, TOKEN_TTL)
+        return {"token": "mu." + tok, "uid": uid, "expires_at": exp}
     if not check_password(password):
         raise HTTPException(status_code=401, detail="密码不正确")
-    exp = int(time.time()) + TOKEN_TTL
-    return {"token": _sign(exp), "expires_at": exp}
+    tok, exp = authmu.issue_session(authmu.OWNER_UID, ip, ua, TOKEN_TTL)
+    return {"token": "mu." + tok, "uid": authmu.OWNER_UID, "expires_at": exp}
 
 
 @app.post("/api/v1/password")
-def change_password(payload: dict = Body(...), _: None = Depends(require_auth)):
-    """修改访问密码：必须先验证原密码，新密码至少 8 位。"""
+def change_password(request: Request, payload: dict = Body(...),
+                    _: None = Depends(require_auth)):
+    """修改 owner 口令：auth.json 与 users 表同步更新，旧会话全部作废。"""
     old = str(payload.get("old") or "")
     new = str(payload.get("new") or "")
     if not check_password(old):
@@ -297,8 +413,39 @@ def change_password(payload: dict = Body(...), _: None = Depends(require_auth)):
     if hmac.compare_digest(old.encode(), new.encode()):
         raise HTTPException(status_code=400, detail="新密码不能和原密码相同")
     save_password(new)
-    # 当前会话继续有效，顺手把 cookie 续到完整 24 小时，改完不用重新登录
-    return _cookie_response({}, SESSION_TTL)
+    authmu.set_password(authmu.OWNER_UID, new)
+    return _session_response(authmu.OWNER_UID, request)
+
+
+# ---------------- users (admin) ----------------
+@app.get("/api/v1/users")
+def api_users(_: None = Depends(require_admin)):
+    return {"users": authmu.list_users()}
+
+
+@app.post("/api/v1/users")
+def api_create_user(payload: dict = Body(...), _: None = Depends(require_admin)):
+    try:
+        u = authmu.create_user(str(payload.get("username") or ""),
+                               str(payload.get("password") or ""),
+                               "admin" if payload.get("role") == "admin" else "member")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **u}
+
+
+@app.post("/api/v1/users/{uid}/password")
+def api_set_user_password(uid: str, payload: dict = Body(...), _: None = Depends(require_admin)):
+    try:
+        authmu.set_password(uid, str(payload.get("password") or ""), bool(payload.get("must_change")))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "uid": uid}
+
+
+@app.get("/api/v1/me/sessions")
+def api_my_sessions(request: Request, _: None = Depends(require_auth)):
+    return {"sessions": authmu.sessions_of(current_uid(request))}
 
 
 # ---------------- quotes ----------------
@@ -350,6 +497,7 @@ def health(_: None = Depends(require_app)):
     m = quotes.market_status()
     return {
         "ok": True,
+        "ver": VERSION,
         "time": m["server_time"],
         "market": m,
         "quotes": quotes.cache_info(),
@@ -2491,7 +2639,8 @@ def read_report(rid: int, _: None = Depends(require_auth)):
 @app.delete("/api/v1/reports/{rid}/read")
 def unread_report(rid: int, _: None = Depends(require_auth)):
     with store.conn() as c:
-        c.execute("DELETE FROM report_reads WHERE report_id=?", (rid,))
+        c.execute("DELETE FROM report_reads WHERE report_id=? AND user_id=?",
+                  (rid, current_uid(_)))
     return {"ok": True}
 
 
@@ -3185,7 +3334,8 @@ def edit_note(nid: int, payload: dict = Body(...), _: None = Depends(require_aut
 
 @app.delete("/api/v1/notes/{nid}")
 def rm_note(nid: int, _: None = Depends(require_auth)):
-    store.delete_note(nid)
+    if not store.delete_note(nid):
+        raise HTTPException(404, "笔记不存在")
     return {"ok": True}
 
 

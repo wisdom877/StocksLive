@@ -72,10 +72,14 @@ def due_tasks(now: datetime, horizon_min: int) -> list[dict]:
     c = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=5)
     c.row_factory = sqlite3.Row
     try:
+        # 窗口要按「这次实际该响的时刻」算：推迟过的任务（snooze_at 晚于 due_at）
+        # 若只拿 due_at 过滤，推迟后的时刻就落不进窗口，等于推迟失效
+        eff = ("CASE WHEN snooze_at IS NOT NULL AND snooze_at > due_at"
+               " THEN snooze_at ELSE due_at END")
         rows = c.execute(
             "SELECT id, title, note, due_at, snooze_at, done FROM work_tasks "
-            "WHERE done = 0 AND due_at >= ? AND due_at <= ? ORDER BY due_at",
-            (lo, hi),
+            f"WHERE done = 0 AND user_id=? AND {eff} >= ? AND {eff} <= ? ORDER BY due_at",
+            (store.uid(), lo, hi),
         ).fetchall()
     except sqlite3.Error as e:
         log.warning("读任务失败：%s", e)
@@ -257,8 +261,9 @@ def _mark_notified(task_id: int, when: str) -> None:
     """
     try:
         c = sqlite3.connect(DB_PATH, timeout=5)
-        c.execute("UPDATE work_tasks SET notified_at=? WHERE id=? "
-                  "AND (notified_at IS NULL OR notified_at='')", (when, task_id))
+        c.execute("UPDATE work_tasks SET notified_at=? WHERE id=? AND user_id=? "
+                  "AND (notified_at IS NULL OR notified_at='')",
+                  (when, task_id, store.uid()))
         c.commit()
         c.close()
     except sqlite3.Error as e:

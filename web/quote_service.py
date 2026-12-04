@@ -16,7 +16,13 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
+
+import quotes
+
+BJ = ZoneInfo("Asia/Shanghai")
 
 import logging
 
@@ -226,7 +232,10 @@ def quotes_snapshot(codes: list[str]) -> dict:
     """
     want = sorted({str(c) for c in codes if c})
     if not want:
-        return _tag({}, True, -1.0)
+        # 空账户（新用户还没加自选）也要给出完整骨架，board 直接取 server_time/market
+        return {"server_time": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S"),
+                "market": quotes.market_status(), "quotes": {},
+                "stale": True, "age": -1.0}
     try:
         fc = quotes.fund_codes()
     except Exception:
