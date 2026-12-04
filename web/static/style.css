@@ -5036,3 +5036,13 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
 /* 工作页吸顶分段条铺一层页面底色：原来只有玻璃底，滚动时下面月历的日期/班次数字会从缝里
    透上来，视觉上就像两张卡叠住了。这里不另造材质，只铺与页面同色的底，底部 8px 渐隐过渡 */
 .seg-stick:has(> .wk-seg){background:linear-gradient(180deg,var(--bg) 0,var(--bg) calc(100% - 8px),transparent 100%)}
+
+/* ---------- 账号管理面板（多用户）---------- */
+.acc-btn{font-family:inherit;font-size:13px;line-height:1;padding:8px 14px;border-radius:999px;
+  border:1px solid rgba(127,127,127,.38);background:transparent;color:var(--text);
+  -webkit-tap-highlight-color:transparent;cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s}
+.acc-btn:active{background:rgba(127,127,127,.14)}
+.acc-btn.armed{border-color:rgba(229,50,45,.55);background:rgba(229,50,45,.12);color:#e5322d}
+.acc-row b{font-weight:600;font-size:15px}
+.acc-row .more-sub{opacity:.62;font-size:12px;margin-left:0}

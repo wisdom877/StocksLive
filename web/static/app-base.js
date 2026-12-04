@@ -4356,8 +4356,8 @@ async function openAccounts() {
   const html = `<div class="acc-wrap" style="padding:4px 2px 8px">
     <div id="acc-list" style="display:flex;flex-direction:column;gap:8px"></div>
     <form id="acc-add" class="pw-form" style="margin-top:14px;display:flex;flex-direction:column;gap:8px" autocomplete="off">
-      <input id="acc-name" class="auth-input" type="text" placeholder="新账号（英文或数字）" autocapitalize="off" autocorrect="off" spellcheck="false" required>
-      <input id="acc-pw" class="auth-input" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password" required>
+      <input id="acc-name" class="auth-input" type="text" placeholder="新账号（英文或数字）" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <input id="acc-pw" class="auth-input" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password">
       <button class="auth-btn" type="submit">新建账号</button>
       <p id="acc-err" class="err"></p>
     </form>
@@ -4393,7 +4393,8 @@ async function openAccounts() {
           if (b.dataset.act === "toggle") {
             await api(`users/${uid}`, { method: "PATCH", body: { active: b.dataset.active === "1" ? 0 : 1 } });
           } else if (b.dataset.act === "del") {
-            if (!confirm(`删除账号「${b.dataset.name}」？该账号的数据会留在库里但不再可见。`)) return;
+            // App 内置浏览器会静默拦掉原生 confirm，删数据一律走两段式按钮确认
+            if (!armAsk(b, "确认删除")) return;
             await api(`users/${uid}`, { method: "DELETE" });
           }
           await paint();
@@ -4404,8 +4405,11 @@ async function openAccounts() {
   $("#acc-add").addEventListener("submit", async (e) => {
     e.preventDefault();
     err("");
+    const un = ($("#acc-name").value || "").trim(), pw0 = $("#acc-pw").value || "";
+    if (!/^[A-Za-z0-9_.-]{2,24}$/.test(un)) return err("账号 2-24 位，只用英文、数字或 _ . -");
+    if (pw0.length < 8) return err("初始密码至少 8 位");
     try {
-      await api("users", { method: "POST", body: { username: $("#acc-name").value.trim(), password: $("#acc-pw").value } });
+      await api("users", { method: "POST", body: { username: un, password: pw0 } });
       $("#acc-name").value = ""; $("#acc-pw").value = "";
       await paint();
     } catch (e2) { err(e2.message); }
