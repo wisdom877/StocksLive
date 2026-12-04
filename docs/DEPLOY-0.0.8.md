@@ -22,7 +22,7 @@
 |---|---|
 | app.py | `6eb91f6bddb476a938a6f6b2f4bd850b` |
 | store.py | `ca9bb344d7da38e22a36cadbd070bbe3`（20:20 热修：删资讯只删本人笔记） |
-| notify.py | 见文末热修（推迟窗口按 eff 过滤） |
+| notify.py | `1406e9970e14576911c88ce886e9b80f`（20:26 热修：推迟窗口按有效时间） |
 | brief.py | `de1ba4731e609e28ad09e61a17bb9a3a` |
 | qdi.py | `753f7a56a085f06b9ff9198c907be961` |
 | quote_service.py | `746be21776236995464e008cad970a52` |
@@ -73,3 +73,10 @@ systemctl start stock-site
 - `feat/16-multiuser` 已推 origin（`9ecdee9`），尚未并 main，出包仍走 02 席流程。
 - 线上直改的 `release` 端点与 snooze 口径已随本次合并回灌仓库，此后线上不应再直改。
 - root 口令曾明文出现，待轮换。
+
+## 八、上线后热修与合流
+
+- 20:20 热修 `store.py` → `ca9bb344d7da38e22a36cadbd070bbe3`：删除资讯不再连带删别人的收藏笔记。
+- 20:26 热修 `notify.py` → `1406e9970e14576911c88ce886e9b80f`：通知窗口改按 `CASE WHEN snooze_at > due_at …` 过滤，恢复「晚点提醒」口径（旧口径实测命中 0、新口径命中 1）。
+- 20:31 `feat/16-multiuser` 以 `--no-ff` 并入 `origin/main`，合并提交 `e748d84`（零冲突），main 顶即 0.0.8；分支顶 `42138db`。
+- 20:30 手动触发一次 `livefeed.refresh` 验证抓取链：`{'added': 1, 'fetched': 1, 'error': None}`，`live_at` 前进到 20:21:57；此前 20:18–20:21 的空档是上游代理断连，非代码问题。
