@@ -295,7 +295,8 @@ def _session_response(uid: str, request: Request, ttl: int = SESSION_TTL,
     ua = request.headers.get("user-agent")
     token, exp = authmu.issue_session(uid, ip, ua, ttl)
     body = dict(payload or {})
-    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp)
+    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp,
+                must_change=authmu.must_change(uid))
     r = JSONResponse(body)
     r.set_cookie(COOKIE_NAME, "mu." + token, max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
     return r

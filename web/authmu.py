@@ -311,3 +311,9 @@ def delete_user(uid: str) -> dict:
         c.execute("DELETE FROM auth_fail WHERE username=?", (u["username"],))
     audit(uid, u["username"], "delete_user", True)
     return {"uid": uid, "deleted": True}
+
+def must_change(uid: str) -> int:
+    """该账号是否被要求首次登录改密（1/0）。"""
+    with store.conn() as c:
+        r = c.execute("SELECT must_change FROM users WHERE uid=?", (uid,)).fetchone()
+        return int(r["must_change"] or 0) if r else 0
