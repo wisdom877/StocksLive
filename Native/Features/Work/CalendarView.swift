@@ -128,8 +128,8 @@ struct CalendarView: View {
 
     private var shownEvents: [CalendarEvent] {
         let items = selectedDay.map { d in store.events.filter { $0.day == d } } ?? store.events
-        guard selectedDay == nil, !expandedFuture, let today = store.today,
-              let end = CalendarDay.add(today, 6) else { return items }
+        guard selectedDay == nil, !expandedFuture,
+              let end = CalendarDay.add(store.today, 6) else { return items }
         return items.filter { $0.day <= end }
     }
 
