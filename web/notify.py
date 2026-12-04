@@ -74,8 +74,8 @@ def due_tasks(now: datetime, horizon_min: int) -> list[dict]:
     try:
         rows = c.execute(
             "SELECT id, title, note, due_at, snooze_at, done FROM work_tasks "
-            "WHERE done = 0 AND due_at >= ? AND due_at <= ? ORDER BY due_at",
-            (lo, hi),
+            "WHERE done = 0 AND due_at >= ? AND due_at <= ? AND user_id=? ORDER BY due_at",
+            (lo, hi, store.uid()),
         ).fetchall()
     except sqlite3.Error as e:
         log.warning("读任务失败：%s", e)
@@ -257,8 +257,9 @@ def _mark_notified(task_id: int, when: str) -> None:
     """
     try:
         c = sqlite3.connect(DB_PATH, timeout=5)
-        c.execute("UPDATE work_tasks SET notified_at=? WHERE id=? "
-                  "AND (notified_at IS NULL OR notified_at='')", (when, task_id))
+        c.execute("UPDATE work_tasks SET notified_at=? WHERE id=? AND user_id=? "
+                  "AND (notified_at IS NULL OR notified_at='')",
+                  (when, task_id, store.uid()))
         c.commit()
         c.close()
     except sqlite3.Error as e:

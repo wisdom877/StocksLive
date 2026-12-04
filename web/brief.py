@@ -274,9 +274,11 @@ def _save(day: str, market_text: str, macro_text: str) -> None:
                                      ("macro", "宏观政策分析", macro_text)):
             c.execute(
                 "INSERT OR REPLACE INTO report_sections"
-                "(report_id,section,stock_code,day,kind,title,content,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (REPORT_ID, section, "", day, KIND, title, body, ts))
+                "(report_id,section,stock_code,day,kind,title,content,created_at,user_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(user_id,report_id,section,stock_code) DO UPDATE SET"
+                " content=excluded.content, created_at=excluded.created_at",
+                (REPORT_ID, section, "", day, KIND, title, body, ts, store.uid()))
 
 
 def ensure() -> None:

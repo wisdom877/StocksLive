@@ -2635,7 +2635,8 @@ def read_report(rid: int, _: None = Depends(require_auth)):
 @app.delete("/api/v1/reports/{rid}/read")
 def unread_report(rid: int, _: None = Depends(require_auth)):
     with store.conn() as c:
-        c.execute("DELETE FROM report_reads WHERE report_id=?", (rid,))
+        c.execute("DELETE FROM report_reads WHERE report_id=? AND user_id=?",
+                  (rid, current_uid(_)))
     return {"ok": True}
 
 

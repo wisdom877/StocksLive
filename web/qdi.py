@@ -18,7 +18,8 @@ def snapshot() -> dict:
     try:
         with store.conn() as c:
             rows = [dict(x) for x in c.execute(
-                "SELECT code, name, cost, shares FROM stocks WHERE bucket='hold'")]
+                "SELECT code, name, cost, shares FROM stocks WHERE bucket='hold'"
+                " AND user_id=?", (store.uid(),))]
     except Exception as e:
         log.warning("读取持仓失败：%s", e)
         return {}
