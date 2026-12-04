@@ -61,6 +61,9 @@ public final class Sheet {
         LinearLayout.LayoutParams scp = Ui.lp(-1, -2);
         scp.topMargin = Ui.dp(ctx, 12);
         sc.setLayoutParams(scp);
+        if (content != null && content.getParent() instanceof ViewGroup) {
+            ((ViewGroup) content.getParent()).removeView(content);
+        }
         sc.addView(content, new ViewGroup.LayoutParams(-1, -2));
         root.addView(sc);
         // 内容过高时限高，避免遮住整屏

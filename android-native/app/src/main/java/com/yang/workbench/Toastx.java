@@ -19,8 +19,12 @@ public final class Toastx {
     private static final Handler H = new Handler(Looper.getMainLooper());
     private static final Runnable CLEAR = () -> { count = 1; lastMsg = ""; };
 
-    public static void show(Context c, String msg) {
+    public static void show(final Context c, final String msg) {
         if (msg == null || msg.isEmpty()) return;
+        if (Looper.myLooper() == null) {          // 后台线程直接 toast 会抛「no Looper」
+            H.post(() -> show(c, msg));
+            return;
+        }
         final Context app = c.getApplicationContext();
         long now = System.currentTimeMillis();
         if (msg.equals(lastMsg) && now - lastAt < 4000) count++;

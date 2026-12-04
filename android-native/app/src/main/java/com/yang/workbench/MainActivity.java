@@ -26,8 +26,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        Crash.install(this);
-        Window w = getWindow();
+        try {
+            Crash.install(this);
+            Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Ui.bg(this));
         if (Build.VERSION.SDK_INT >= 30) {
@@ -36,11 +37,47 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 23) {
             w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         }
-        setContentView(buildUi());
-        Alarm.ensureChannel(this);
-        Alarm.reschedule(this);
-        askNotifications();
-        guideExactAlarm();
+            setContentView(buildUi());
+        } catch (Throwable t) {
+            // 界面初始化就崩的话绝不能再让进程死掉（否则崩溃兜底会把 App 重启成死循环）
+            Crash.log(this, "MainActivity.onCreate", t);
+            setContentView(bootFail(t));
+            return;
+        }
+        try { Alarm.ensureChannel(this); } catch (Throwable t) { Crash.log(this, "Alarm.ensureChannel", t); }
+        try { Alarm.reschedule(this); } catch (Throwable t) { Crash.log(this, "Alarm.reschedule", t); }
+        try { askNotifications(); } catch (Throwable t) { Crash.log(this, "askNotifications", t); }
+        try { guideExactAlarm(); } catch (Throwable t) { Crash.log(this, "guideExactAlarm", t); }
+    }
+
+    /** 启动失败降级页：只依赖最基础 View，不再调 Ui，避免二次崩。 */
+    private View bootFail(Throwable t) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(0xFF000000);
+        int p = (int) (getResources().getDisplayMetrics().density * 20);
+        box.setPadding(p, p * 3, p, p);
+        TextView h = new TextView(this);
+        h.setText("界面启动失败");
+        h.setTextColor(0xFFF5F5F7);
+        h.setTextSize(20);
+        box.addView(h);
+        TextView m = new TextView(this);
+        m.setText(Crash.shortMsg(t) + "\n\n这条信息请复制发给维护人。");
+        m.setTextColor(0xFF98989D);
+        m.setTextSize(13);
+        m.setPadding(0, p, 0, 0);
+        box.addView(m);
+        TextView b = new TextView(this);
+        b.setText("重试");
+        b.setTextColor(0xFF1D1D1F);
+        b.setTextSize(15);
+        b.setPadding(p, p, p, p);
+        b.setOnClickListener(v -> recreate());
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, -2);
+        blp.topMargin = p * 2;
+        box.addView(b, blp);
+        return box;
     }
 
     private View buildUi() {
@@ -67,7 +104,7 @@ public class MainActivity extends Activity {
         nav.setPadding(ph, ph, ph, ph);
         nav.setBackground(Ui.glass(this, 26));
 
-        pages = new Page[]{ new QuotePage(this), new WorkPage(this), new NewsPage(this) };
+        pages = new Page[]{ safePage(0), safePage(1), safePage(2) };
         navItems = new TextView[pages.length];
         String[] names = {"行情", "工作", "新闻"};
         for (int i = 0; i < names.length; i++) {
@@ -97,6 +134,18 @@ public class MainActivity extends Activity {
         return root;
     }
 
+    /** 单页构造失败只降级这一页，不拖垮整个 App（原来三页在 onCreate 里 new，任一页抛异常就整屏起不来）。 */
+    private Page safePage(int i) {
+        try {
+            if (i == 0) return new QuotePage(this);
+            if (i == 1) return new WorkPage(this);
+            return new NewsPage(this);
+        } catch (Throwable t) {
+            Crash.log(this, "Page#" + i, t);
+            return new BrokenPage(this, t);
+        }
+    }
+
     /** 上次崩溃横幅：直接显示错误行并可一键复制，便于回传定位。 */
     private View crashBanner() {
         String last = Crash.last(this);
@@ -120,7 +169,13 @@ public class MainActivity extends Activity {
     private void select(int i) {
         index = i;
         content.removeAllViews();
-        View v = pages[i].view();
+        View v;
+        try {
+            v = pages[i].view();
+        } catch (Throwable t) {
+            Crash.log(this, "select/" + i, t);
+            v = bootFail(t);
+        }
         content.addView(v, new FrameLayout.LayoutParams(-1, -1));
         // 底部给胶囊留出空间
         v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), Ui.dp(this, Tokens.NAV_H + 24));
@@ -131,7 +186,7 @@ public class MainActivity extends Activity {
                     ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL));
             navItems[j].setBackground(on ? Ui.round(this, Ui.dark(this) ? 0xFFF5F5F7 : 0xFF1D1D1F, 20) : null);
         }
-        pages[i].load();
+        try { pages[i].load(); } catch (Throwable t) { Crash.log(this, "load/" + i, t); }
     }
 
     /** API 33+ 需运行时授权，否则到点通知静默丢弃。 */
@@ -163,7 +218,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (pages != null && pages[index] != null) pages[index].load();
+        try {
+            if (pages != null && pages[index] != null) pages[index].load();
+        } catch (Throwable t) {
+            Crash.log(this, "onResume", t);
+        }
     }
 
     @Override

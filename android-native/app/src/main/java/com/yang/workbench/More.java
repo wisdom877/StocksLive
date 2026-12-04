@@ -15,6 +15,10 @@ public final class More {
                 c.startActivity(new Intent(c, SettingsActivity.class))));
         box.addView(item(c, "待机面板", "常亮、降亮、双击退出", v ->
                 c.startActivity(new Intent(c, StandbyActivity.class))));
+        box.addView(item(c, "页面自检", "逐页构建并报告异常，排查「点哪页闪退」", v -> {
+            if (c instanceof android.app.Activity) SelfCheck.show((android.app.Activity) c);
+            else Toastx.show(c, "请在主界面使用");
+        }));
         box.addView(item(c, "刷新数据", "清本机快照后重新拉取", v -> {
             Store.setSnap(c, "board", "");
             Store.setSnap(c, "feed", "");

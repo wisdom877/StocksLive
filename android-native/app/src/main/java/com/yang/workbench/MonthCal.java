@@ -87,59 +87,64 @@ public class MonthCal extends View {
         return c;
     }
 
-    @Override protected void onDraw(Canvas cv) {
-        float d = getResources().getDisplayMetrics().density;
-        pDim.setColor(Ui.muted(getContext()));
-        pDim.setTextSize(11 * d);
-        pDim.setTextAlign(Paint.Align.CENTER);
-        for (int i = 0; i < 7; i++) {
-            cv.drawText(WD[i], cellW * i + cellW / 2f, headH - 6 * d, pDim);
-        }
+    @Override protected void onDraw(Canvas cv) {try {
 
-        Calendar f = first();
-        int firstCol = (f.get(Calendar.DAY_OF_WEEK) + 5) % 7;   // 周一=0
-        Calendar nc = (Calendar) f.clone();
-        nc.add(Calendar.MONTH, 1);
-        nc.add(Calendar.DAY_OF_MONTH, -1);
-        int dim = nc.get(Calendar.DAY_OF_MONTH);
-
-        Calendar today = Calendar.getInstance();
-        String tk = key(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1,
-                today.get(Calendar.DAY_OF_MONTH));
-
-        pText.setTextSize(15 * d);
-        pText.setTextAlign(Paint.Align.CENTER);
-        for (int day = 1; day <= dim; day++) {
-            int idx = firstCol + day - 1;
-            int col = idx % 7, row = idx / 7;
-            if (row > 5) break;
-            float cx = cellW * col + cellW / 2f;
-            float cy = headH + cellH * row + cellH / 2f - 2 * d;
-            String k = key(year, month, day);
-            boolean sel = k.equals(selected);
-            boolean isToday = k.equals(tk);
-
-            if (sel) {
-                pFill.setColor(Ui.dark(getContext()) ? 0xFFF5F5F7 : 0xFF1D1D1F);
-                cv.drawCircle(cx, cy, 15 * d, pFill);
-            } else if (isToday) {
-                pStroke.setColor(Ui.muted(getContext()));
-                pStroke.setStyle(Paint.Style.STROKE);
-                pStroke.setStrokeWidth(Math.max(1, 1 * d));
-                cv.drawCircle(cx, cy, 15 * d, pStroke);
+            float d = getResources().getDisplayMetrics().density;
+            pDim.setColor(Ui.muted(getContext()));
+            pDim.setTextSize(11 * d);
+            pDim.setTextAlign(Paint.Align.CENTER);
+            for (int i = 0; i < 7; i++) {
+                cv.drawText(WD[i], cellW * i + cellW / 2f, headH - 6 * d, pDim);
             }
 
-            pText.setColor(sel ? (Ui.dark(getContext()) ? 0xFF000000 : 0xFFFFFFFF) : Ui.text(getContext()));
-            Paint.FontMetrics fm = pText.getFontMetrics();
-            cv.drawText(String.valueOf(day), cx, cy - (fm.ascent + fm.descent) / 2f, pText);
+            Calendar f = first();
+            int firstCol = (f.get(Calendar.DAY_OF_WEEK) + 5) % 7;   // 周一=0
+            Calendar nc = (Calendar) f.clone();
+            nc.add(Calendar.MONTH, 1);
+            nc.add(Calendar.DAY_OF_MONTH, -1);
+            int dim = nc.get(Calendar.DAY_OF_MONTH);
 
-            Integer dot = dots.get(k);
-            if (dot != null) {
-                pFill.setColor(dot);
-                cv.drawCircle(cx, cy + 19 * d, 2.2f * d, pFill);
+            Calendar today = Calendar.getInstance();
+            String tk = key(today.get(Calendar.YEAR), today.get(Calendar.MONTH) + 1,
+                    today.get(Calendar.DAY_OF_MONTH));
+
+            pText.setTextSize(15 * d);
+            pText.setTextAlign(Paint.Align.CENTER);
+            for (int day = 1; day <= dim; day++) {
+                int idx = firstCol + day - 1;
+                int col = idx % 7, row = idx / 7;
+                if (row > 5) break;
+                float cx = cellW * col + cellW / 2f;
+                float cy = headH + cellH * row + cellH / 2f - 2 * d;
+                String k = key(year, month, day);
+                boolean sel = k.equals(selected);
+                boolean isToday = k.equals(tk);
+
+                if (sel) {
+                    pFill.setColor(Ui.dark(getContext()) ? 0xFFF5F5F7 : 0xFF1D1D1F);
+                    cv.drawCircle(cx, cy, 15 * d, pFill);
+                } else if (isToday) {
+                    pStroke.setColor(Ui.muted(getContext()));
+                    pStroke.setStyle(Paint.Style.STROKE);
+                    pStroke.setStrokeWidth(Math.max(1, 1 * d));
+                    cv.drawCircle(cx, cy, 15 * d, pStroke);
+                }
+
+                pText.setColor(sel ? (Ui.dark(getContext()) ? 0xFF000000 : 0xFFFFFFFF) : Ui.text(getContext()));
+                Paint.FontMetrics fm = pText.getFontMetrics();
+                cv.drawText(String.valueOf(day), cx, cy - (fm.ascent + fm.descent) / 2f, pText);
+
+                Integer dot = dots.get(k);
+                if (dot != null) {
+                    pFill.setColor(dot);
+                    cv.drawCircle(cx, cy + 19 * d, 2.2f * d, pFill);
+                }
             }
+        } catch (Throwable t) {
+            Crash.log(getContext(), "MonthCal.onDraw", t);
         }
     }
+
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         if (e.getAction() == MotionEvent.ACTION_UP) {

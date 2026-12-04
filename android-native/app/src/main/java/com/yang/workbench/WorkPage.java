@@ -111,7 +111,6 @@ public class WorkPage extends Page {
             body.addView(taskCard());
         }
         setState(dayLoading ? "读取 " + selectedDay + " …" : "");
-        setState(dayLoading ? "读取 " + selectedDay + " …" : "");
     }
 
     /** 近 7 天一行汇总（原「复盘/总览」的正文形态，不单独开页）。 */

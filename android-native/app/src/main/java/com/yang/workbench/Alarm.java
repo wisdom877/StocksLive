@@ -79,6 +79,10 @@ public final class Alarm {
     /** 同分钟合并的通知：标题给出条数，正文列前 3 项。 */
     public static class AlarmReceiver extends BroadcastReceiver {
         @Override public void onReceive(Context c, Intent it) {
+            try { fire(c, it); } catch (Throwable t) { Crash.log(c, "AlarmReceiver", t); }
+        }
+
+        private void fire(Context c, Intent it) {
             ensureChannel(c);
             int count = it.getIntExtra("count", 1);
             String title0 = it.getStringExtra("title");
@@ -90,7 +94,11 @@ public final class Alarm {
             open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent pi = PendingIntent.getActivity(c, 0, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            android.app.Notification n = new android.app.Notification.Builder(c, CH)
+            // API 24/25 没有带 channel 的构造器，直接调会 NoSuchMethodError
+            android.app.Notification.Builder nb = Build.VERSION.SDK_INT >= 26
+                    ? new android.app.Notification.Builder(c, CH)
+                    : new android.app.Notification.Builder(c);
+            android.app.Notification n = nb
                     .setSmallIcon(android.R.drawable.ic_popup_reminder)
                     .setContentTitle(text)
                     .setContentText(title)

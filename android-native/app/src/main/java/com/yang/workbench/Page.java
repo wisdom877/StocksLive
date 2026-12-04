@@ -19,6 +19,8 @@ public abstract class Page {
     private ScrollView scroll;
     private TextView titleView;
     private TextView state;
+    /** 最近一次渲染/建视图的异常，供「页面自检」读取（正常为 null）。 */
+    Throwable lastError;
 
     Page(Activity a) { this.a = a; this.c = a; }
 
@@ -30,6 +32,7 @@ public abstract class Page {
         try {
             render();
         } catch (Throwable t) {
+            lastError = t;
             Crash.log(c, "render/" + getClass().getSimpleName(), t);
             try { showCrash(t); } catch (Throwable ignored) { }
         }
@@ -51,6 +54,34 @@ public abstract class Page {
 
     View view() {
         if (scroll != null) return scroll;
+        try {
+            return buildView();
+        } catch (Throwable t) {
+            lastError = t;
+            Crash.log(c, "view/" + getClass().getSimpleName(), t);
+            return brokenView(t);
+        }
+    }
+
+    /** 连骨架都建不起来时的最小可显示视图（不经过任何页面自定义代码）。 */
+    private View brokenView(Throwable t) {
+        ScrollView sv = new ScrollView(c);
+        sv.setBackgroundColor(Ui.bg(c));
+        LinearLayout box = new LinearLayout(c);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = Ui.dp(c, Tokens.PAD);
+        box.setPadding(p, p, p, p);
+        box.addView(Ui.head(c, "这一屏起不来"));
+        box.addView(Ui.sub(c, Crash.shortMsg(t)));
+        TextView again = Ui.tv(c, "重试", Tokens.FS_SUB, Ui.text(c), true);
+        again.setPadding(0, Ui.dp(c, 10), 0, 0);
+        again.setOnClickListener(v -> { scroll = null; a.recreate(); });
+        box.addView(again);
+        sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
+        return sv;
+    }
+
+    private View buildView() {
         scroll = new ScrollView(c);
         scroll.setBackgroundColor(Ui.bg(c));
         scroll.setFillViewport(true);

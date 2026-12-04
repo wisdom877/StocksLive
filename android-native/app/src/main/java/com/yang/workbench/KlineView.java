@@ -113,129 +113,134 @@ public class KlineView extends View {
 
     private int start() { return Math.max(0, end - window); }
 
-    @Override protected void onDraw(Canvas cv) {
-        super.onDraw(cv);
-        int w = getWidth(), h = getHeight();
-        if (bars.isEmpty() || w == 0) return;
-        float rightPad = dp(44), top = dp(8), bottom = dp(15);
-        float total = h - top - bottom;
-        float priceH = total * 0.56f;
-        float volH = total * 0.14f;
-        float macdH = total - priceH - volH - dp(18);
-        float volTop = top + priceH + dp(8);
-        float macdTop = volTop + volH + dp(10);
-        float plotW = w - rightPad;
+    @Override protected void onDraw(Canvas cv) {try {
 
-        int s = start(), e = Math.min(end, bars.size());
-        int n = Math.max(1, e - s);
-        float step = plotW / n;
-        float bw = Math.max(dp(1.2f), step * 0.62f);
+            super.onDraw(cv);
+            int w = getWidth(), h = getHeight();
+            if (bars.isEmpty() || w == 0) return;
+            float rightPad = dp(44), top = dp(8), bottom = dp(15);
+            float total = h - top - bottom;
+            float priceH = total * 0.56f;
+            float volH = total * 0.14f;
+            float macdH = total - priceH - volH - dp(18);
+            float volTop = top + priceH + dp(8);
+            float macdTop = volTop + volH + dp(10);
+            float plotW = w - rightPad;
 
-        float hi = -1e9f, lo = 1e9f, vmax = 1f;
-        for (int i = s; i < e; i++) {
-            Bar b = bars.get(i);
-            hi = Math.max(hi, b.h);
-            lo = Math.min(lo, b.l);
-            vmax = Math.max(vmax, b.v);
-        }
-        for (int i = s; i < e; i++) {
-            hi = Math.max(hi, Math.max(dif[i], dea[i]));
-            lo = Math.min(lo, Math.min(dif[i], dea[i]));
-        }
-        float pad = (hi - lo) * 0.08f + 0.01f;
-        float hiP = hi + pad, loP = lo - pad;
+            int s = start(), e = Math.min(end, bars.size());
+            int n = Math.max(1, e - s);
+            float step = plotW / n;
+            float bw = Math.max(dp(1.2f), step * 0.62f);
 
-        for (int g = 0; g <= 4; g++) {
-            float y = top + priceH * g / 4f;
-            cv.drawLine(0, y, plotW, y, pGrid);
-            cv.drawText(Fmt.price(hiP - (hiP - loP) * g / 4f), plotW + dp(4), y + dp(3), pText);
-        }
-        // 量副图与 MACD 分隔
-        cv.drawLine(0, volTop - dp(4), plotW, volTop - dp(4), pGrid);
-        cv.drawLine(0, macdTop - dp(5), plotW, macdTop - dp(5), pGrid);
-        pText.setColor(0xFF6E6E73);
-        cv.drawText("VOL", dp(2), volTop + dp(8), pText);
-        cv.drawText("MACD(12,26,9)", dp(2), macdTop + dp(8), pText);
-        pText.setColor(0xFF98989D);
-
-        for (int i = s; i < e; i++) {
-            Bar b = bars.get(i);
-            float cx = (i - s) * step + step / 2f;
-            float yo = yOf(b.o, hiP, loP, top, priceH);
-            float yc = yOf(b.c, hiP, loP, top, priceH);
-            float yh = yOf(b.h, hiP, loP, top, priceH);
-            float yl = yOf(b.l, hiP, loP, top, priceH);
-            int color = b.c >= b.o ? Tokens.UP : Tokens.DOWN;
-            pWick.setColor(color);
-            cv.drawLine(cx, yh, cx, yl, pWick);
-            pCandle.setColor(color);
-            float topY = Math.min(yo, yc), botY = Math.max(yo, yc);
-            if (botY - topY < dp(1f)) botY = topY + dp(1f);
-            cv.drawRect(cx - bw / 2f, topY, cx + bw / 2f, botY, pCandle);
-
-            pVol.setColor(b.c >= b.o ? 0x99E5322D : 0x9912A150);
-            float vh = Math.max(dp(0.6f), volH * (b.v / vmax));
-            cv.drawRect(cx - bw / 2f, volTop + volH - vh, cx + bw / 2f, volTop + volH, pVol);
-        }
-
-        drawMa(cv, 5, 0xFFFFC24B, s, e, step, hiP, loP, top, priceH);
-        drawMa(cv, 10, 0xFF5AA9FF, s, e, step, hiP, loP, top, priceH);
-        drawMa(cv, 20, 0xFFC48BFF, s, e, step, hiP, loP, top, priceH);
-
-        // MACD：正负分别按上下半区缩放，柱体居中
-        float mmax = 0.0001f;
-        for (int i = s; i < e; i++) mmax = Math.max(mmax, Math.max(Math.abs(macd[i]), Math.max(Math.abs(dif[i]), Math.abs(dea[i]))));
-        float zeroY = macdTop + macdH / 2f;
-        cv.drawLine(0, zeroY, plotW, zeroY, pGrid);
-        pLine.setColor(0xFFFFC24B);
-        path.reset();
-        boolean first = true;
-        for (int i = s; i < e; i++) {
-            float x = (i - s) * step + step / 2f;
-            float y = zeroY - (dif[i] / mmax) * (macdH / 2f - dp(2));
-            if (first) { path.moveTo(x, y); first = false; } else path.lineTo(x, y);
-        }
-        if (!first) cv.drawPath(path, pLine);
-        pLine.setColor(0xFF5AA9FF);
-        path.reset();
-        first = true;
-        for (int i = s; i < e; i++) {
-            float x = (i - s) * step + step / 2f;
-            float y = zeroY - (dea[i] / mmax) * (macdH / 2f - dp(2));
-            if (first) { path.moveTo(x, y); first = false; } else path.lineTo(x, y);
-        }
-        if (!first) cv.drawPath(path, pLine);
-        for (int i = s; i < e; i++) {
-            float x = (i - s) * step + step / 2f;
-            float y = zeroY - (macd[i] / mmax) * (macdH / 2f - dp(2));
-            pCandle.setColor(macd[i] >= 0 ? 0xCCE5322D : 0xCC12A150);
-            cv.drawRect(x - bw / 2f, Math.min(zeroY, y), x + bw / 2f, Math.max(zeroY, y) + (Math.abs(y - zeroY) < dp(0.8f) ? dp(0.8f) : 0), pCandle);
-        }
-
-        if (cross) {
-            cv.drawLine(crossX, top, crossX, macdTop + macdH, pCross);
-            cv.drawLine(0, crossY, plotW, crossY, pCross);
-            int idx = s + (int) Math.floor(crossX / step);
-            if (idx >= 0 && idx < bars.size()) {
-                Bar b = bars.get(idx);
-                String s1 = b.t + "  开" + Fmt.price(b.o) + " 高" + Fmt.price(b.h)
-                        + " 低" + Fmt.price(b.l) + " 收" + Fmt.price(b.c);
-                String s2 = "DIF " + String.format(java.util.Locale.CHINA, "%.3f", dif[idx])
-                        + "  DEA " + String.format(java.util.Locale.CHINA, "%.3f", dea[idx])
-                        + "  MACD " + String.format(java.util.Locale.CHINA, "%.3f", macd[idx]);
-                pText.setColor(0xFFE8E8ED);
-                cv.drawText(s1, dp(6), top + dp(10), pText);
-                pText.setColor(0xFF98989D);
-                cv.drawText(s2, dp(6), macdTop + dp(10), pText);
+            float hi = -1e9f, lo = 1e9f, vmax = 1f;
+            for (int i = s; i < e; i++) {
+                Bar b = bars.get(i);
+                hi = Math.max(hi, b.h);
+                lo = Math.min(lo, b.l);
+                vmax = Math.max(vmax, b.v);
             }
-        }
+            for (int i = s; i < e; i++) {
+                hi = Math.max(hi, Math.max(dif[i], dea[i]));
+                lo = Math.min(lo, Math.min(dif[i], dea[i]));
+            }
+            float pad = (hi - lo) * 0.08f + 0.01f;
+            float hiP = hi + pad, loP = lo - pad;
 
-        if (n > 1) {
-            cv.drawText(bars.get(s).t, 0, h - dp(3), pText);
-            String r = bars.get(e - 1).t;
-            cv.drawText(r, plotW - pText.measureText(r), h - dp(3), pText);
+            for (int g = 0; g <= 4; g++) {
+                float y = top + priceH * g / 4f;
+                cv.drawLine(0, y, plotW, y, pGrid);
+                cv.drawText(Fmt.price(hiP - (hiP - loP) * g / 4f), plotW + dp(4), y + dp(3), pText);
+            }
+            // 量副图与 MACD 分隔
+            cv.drawLine(0, volTop - dp(4), plotW, volTop - dp(4), pGrid);
+            cv.drawLine(0, macdTop - dp(5), plotW, macdTop - dp(5), pGrid);
+            pText.setColor(0xFF6E6E73);
+            cv.drawText("VOL", dp(2), volTop + dp(8), pText);
+            cv.drawText("MACD(12,26,9)", dp(2), macdTop + dp(8), pText);
+            pText.setColor(0xFF98989D);
+
+            for (int i = s; i < e; i++) {
+                Bar b = bars.get(i);
+                float cx = (i - s) * step + step / 2f;
+                float yo = yOf(b.o, hiP, loP, top, priceH);
+                float yc = yOf(b.c, hiP, loP, top, priceH);
+                float yh = yOf(b.h, hiP, loP, top, priceH);
+                float yl = yOf(b.l, hiP, loP, top, priceH);
+                int color = b.c >= b.o ? Tokens.UP : Tokens.DOWN;
+                pWick.setColor(color);
+                cv.drawLine(cx, yh, cx, yl, pWick);
+                pCandle.setColor(color);
+                float topY = Math.min(yo, yc), botY = Math.max(yo, yc);
+                if (botY - topY < dp(1f)) botY = topY + dp(1f);
+                cv.drawRect(cx - bw / 2f, topY, cx + bw / 2f, botY, pCandle);
+
+                pVol.setColor(b.c >= b.o ? 0x99E5322D : 0x9912A150);
+                float vh = Math.max(dp(0.6f), volH * (b.v / vmax));
+                cv.drawRect(cx - bw / 2f, volTop + volH - vh, cx + bw / 2f, volTop + volH, pVol);
+            }
+
+            drawMa(cv, 5, 0xFFFFC24B, s, e, step, hiP, loP, top, priceH);
+            drawMa(cv, 10, 0xFF5AA9FF, s, e, step, hiP, loP, top, priceH);
+            drawMa(cv, 20, 0xFFC48BFF, s, e, step, hiP, loP, top, priceH);
+
+            // MACD：正负分别按上下半区缩放，柱体居中
+            float mmax = 0.0001f;
+            for (int i = s; i < e; i++) mmax = Math.max(mmax, Math.max(Math.abs(macd[i]), Math.max(Math.abs(dif[i]), Math.abs(dea[i]))));
+            float zeroY = macdTop + macdH / 2f;
+            cv.drawLine(0, zeroY, plotW, zeroY, pGrid);
+            pLine.setColor(0xFFFFC24B);
+            path.reset();
+            boolean first = true;
+            for (int i = s; i < e; i++) {
+                float x = (i - s) * step + step / 2f;
+                float y = zeroY - (dif[i] / mmax) * (macdH / 2f - dp(2));
+                if (first) { path.moveTo(x, y); first = false; } else path.lineTo(x, y);
+            }
+            if (!first) cv.drawPath(path, pLine);
+            pLine.setColor(0xFF5AA9FF);
+            path.reset();
+            first = true;
+            for (int i = s; i < e; i++) {
+                float x = (i - s) * step + step / 2f;
+                float y = zeroY - (dea[i] / mmax) * (macdH / 2f - dp(2));
+                if (first) { path.moveTo(x, y); first = false; } else path.lineTo(x, y);
+            }
+            if (!first) cv.drawPath(path, pLine);
+            for (int i = s; i < e; i++) {
+                float x = (i - s) * step + step / 2f;
+                float y = zeroY - (macd[i] / mmax) * (macdH / 2f - dp(2));
+                pCandle.setColor(macd[i] >= 0 ? 0xCCE5322D : 0xCC12A150);
+                cv.drawRect(x - bw / 2f, Math.min(zeroY, y), x + bw / 2f, Math.max(zeroY, y) + (Math.abs(y - zeroY) < dp(0.8f) ? dp(0.8f) : 0), pCandle);
+            }
+
+            if (cross) {
+                cv.drawLine(crossX, top, crossX, macdTop + macdH, pCross);
+                cv.drawLine(0, crossY, plotW, crossY, pCross);
+                int idx = s + (int) Math.floor(crossX / step);
+                if (idx >= 0 && idx < bars.size()) {
+                    Bar b = bars.get(idx);
+                    String s1 = b.t + "  开" + Fmt.price(b.o) + " 高" + Fmt.price(b.h)
+                            + " 低" + Fmt.price(b.l) + " 收" + Fmt.price(b.c);
+                    String s2 = "DIF " + String.format(java.util.Locale.CHINA, "%.3f", dif[idx])
+                            + "  DEA " + String.format(java.util.Locale.CHINA, "%.3f", dea[idx])
+                            + "  MACD " + String.format(java.util.Locale.CHINA, "%.3f", macd[idx]);
+                    pText.setColor(0xFFE8E8ED);
+                    cv.drawText(s1, dp(6), top + dp(10), pText);
+                    pText.setColor(0xFF98989D);
+                    cv.drawText(s2, dp(6), macdTop + dp(10), pText);
+                }
+            }
+
+            if (n > 1) {
+                cv.drawText(bars.get(s).t, 0, h - dp(3), pText);
+                String r = bars.get(e - 1).t;
+                cv.drawText(r, plotW - pText.measureText(r), h - dp(3), pText);
+            }
+        } catch (Throwable t) {
+            Crash.log(getContext(), "KlineView.onDraw", t);
         }
     }
+
 
     private void drawMa(Canvas cv, int period, int color, int s, int e, float step,
                         float hi, float lo, float top, float chartH) {

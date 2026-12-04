@@ -53,7 +53,19 @@ public final class Crash {
         } catch (Throwable ignored) { }
     }
 
+    /** 60 秒内只自动重启一次；连续崩就停下（否则启动即崩 = 无限重启，用户看到的就是反复闪退）。 */
     private static void restart(Context app) {
+        try {
+            android.content.SharedPreferences sp = app.getSharedPreferences("yang_crash", Context.MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            long last = sp.getLong("last_restart", 0L);
+            int times = sp.getInt("loop_count", 0);
+            if (now - last < 60_000L) {
+                sp.edit().putInt("loop_count", times + 1).apply();
+                return;
+            }
+            sp.edit().putLong("last_restart", now).putInt("loop_count", 0).apply();
+        } catch (Throwable ignored) { }
         Intent it = new Intent(app, MainActivity.class);
         it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         PendingIntent pi = PendingIntent.getActivity(app, 911, it,
