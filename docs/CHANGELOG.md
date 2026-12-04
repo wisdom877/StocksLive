@@ -56,6 +56,12 @@
 - 不涉及 Swift 壳，未出 ipa；三端共用远端 static，部署即生效。
 ## [0.0.11] 2026-12-04
 
+### Native apps
+
+- HD target now launches the shared SwiftUI native app instead of `WKWebView`; it compiles the same Native feature sources as iPhone.
+- iPad uses a native split sidebar for Market, Work, and News. iPhone keeps the three-tab Liquid Glass navigation.
+- Native notification taps route through `AlarmRouter` without relying on a web view.
+
 签发：总裁「管理面板太窄，要按账号开关行情页/新闻页；别让停用功能把表关联弄断；三端面板重做润色」；16-数据与洞察 施工。
 
 ### Added

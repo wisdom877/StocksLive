@@ -35,7 +35,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "NATIVE_UI"
-        MARKETING_VERSION: "0.0.7"
+        MARKETING_VERSION: "0.0.11"
         CURRENT_PROJECT_VERSION: "4"
     dependencies:
       - target: DndLiveWidget
@@ -55,7 +55,12 @@ targets:
         excludes:
           - Info.plist
           - AppDelegate.swift
+          - WebViewController.swift
+          - BleHeart.swift
+          - HealthBridge.swift
+          - MusicNow.swift
       - path: Shared
+      - path: Native
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.hd
@@ -64,7 +69,8 @@ targets:
         CODE_SIGN_ENTITLEMENTS: App/StocksLive.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "2"
-        MARKETING_VERSION: "0.0.7"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "0.0.11"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "HD_BUILD"
         CURRENT_PROJECT_VERSION: "4"
     dependencies:
@@ -87,7 +93,7 @@ targets:
         SKIP_INSTALL: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        MARKETING_VERSION: "0.0.7"
+        MARKETING_VERSION: "0.0.11"
         CURRENT_PROJECT_VERSION: "4"
 
 schemes:

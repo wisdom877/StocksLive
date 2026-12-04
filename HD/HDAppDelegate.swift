@@ -7,7 +7,6 @@ import UserNotifications
 @main
 final class HDAppDelegate: UIResponder, UIApplicationDelegate, OrientationControlling, UNUserNotificationCenterDelegate {
     var window: UIWindow?
-    private weak var web: WebViewController?
     private var lockLandscape = false
 
     func application(_ application: UIApplication,
@@ -42,12 +41,11 @@ final class HDAppDelegate: UIResponder, UIApplicationDelegate, OrientationContro
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
-        let vc = WebViewController()
+        let vc = NativeHost.make()
         window.rootViewController = vc
         window.backgroundColor = .systemBackground
         window.makeKeyAndVisible()
         self.window = window
-        self.web = vc
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -65,7 +63,7 @@ final class HDAppDelegate: UIResponder, UIApplicationDelegate, OrientationContro
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if let id = response.notification.request.content.userInfo["id"] as? String {
-            DispatchQueue.main.async { self.web?.deliverAlarm(id) }
+            AlarmRouter.shared.deliver(id)
         }
         completionHandler()
     }
