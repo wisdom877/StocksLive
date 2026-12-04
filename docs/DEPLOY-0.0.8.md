@@ -22,7 +22,7 @@
 |---|---|
 | app.py | `6eb91f6bddb476a938a6f6b2f4bd850b` |
 | store.py | `ca9bb344d7da38e22a36cadbd070bbe3`（20:20 热修：删资讯只删本人笔记） |
-| notify.py | `06233b91c31798b40701d8e972a6e74d` |
+| notify.py | 见文末热修（推迟窗口按 eff 过滤） |
 | brief.py | `de1ba4731e609e28ad09e61a17bb9a3a` |
 | qdi.py | `753f7a56a085f06b9ff9198c907be961` |
 | quote_service.py | `746be21776236995464e008cad970a52` |
