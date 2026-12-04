@@ -149,12 +149,12 @@ public class NewsPage extends Page {
         slp.bottomMargin = Ui.dp(c, 10);
         strip.setLayoutParams(slp);
         TextView all = Ui.pill(c, "全部" + (feed.optInt("live_total", 0) > 0 ? " " + feed.optInt("live_total") : ""), cat.isEmpty());
-        all.setOnClickListener(v -> { cat = ""; render(); });
+        all.setOnClickListener(v -> { cat = ""; renderSafe(); });
         strip.addView(all);
         for (Map.Entry<String, Integer> e : cats.entrySet()) {
             final String name = e.getKey();
             TextView t = Ui.pill(c, name + " " + e.getValue(), cat.equals(name));
-            t.setOnClickListener(v -> { cat = name; render(); });
+            t.setOnClickListener(v -> { cat = name; renderSafe(); });
             strip.addView(t);
         }
         hs.addView(strip);
@@ -285,22 +285,22 @@ public class NewsPage extends Page {
         if (loading) return;
         loading = true;
         err = null;
-        render();
+        renderSafe();
         Net.get(c, "/api/v1/feed", new Net.Cb() {
             @Override public void ok(JSONObject o) {
                 loading = false;
                 feed = o;
                 Store.setSnap(c, "feed", o.toString());
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) {
                 loading = false;
                 String snap = Store.snap(c, "feed");
                 if (!snap.isEmpty()) {
-                    try { feed = new JSONObject(snap); render(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
+                    try { feed = new JSONObject(snap); renderSafe(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
                 }
                 err = m;
-                render();
+                renderSafe();
             }
         });
     }

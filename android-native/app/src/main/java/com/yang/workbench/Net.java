@@ -88,7 +88,7 @@ public final class Net {
                         msg = e.optString("error", e.optString("detail", msg));
                     } catch (Exception ignored) { }
                     final String m = msg;
-                    MAIN.post(() -> cb.fail(m));
+                    MAIN.post(() -> safeFail(ctx, method + " " + path, cb, m));
                     return;
                 }
                 final JSONObject o;
@@ -98,15 +98,23 @@ public final class Net {
                 } else {
                     o = new JSONObject(trimmed);
                 }
-                MAIN.post(() -> cb.ok(o));
+                MAIN.post(() -> {
+                    try { cb.ok(o); }
+                    catch (Throwable t) { Crash.log(ctx, method + " " + path + " → 回调", t); try { cb.fail(Crash.shortMsg(t)); } catch (Throwable ignored) { } }
+                });
             } catch (Exception e) {
                 Log.w(TAG, method + " " + path + " → " + e);
                 final String m = e.getMessage() == null ? "网络异常" : e.getMessage();
-                MAIN.post(() -> cb.fail(m));
+                MAIN.post(() -> safeFail(ctx, method + " " + path, cb, m));
             } finally {
                 if (con != null) con.disconnect();
             }
         });
+    }
+
+    private static void safeFail(Context ctx, String where, Cb cb, String m) {
+        try { cb.fail(m); }
+        catch (Throwable t) { Crash.log(ctx, where + " → 失败回调", t); }
     }
 
     private static String read(InputStream is) throws Exception {

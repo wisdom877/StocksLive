@@ -28,6 +28,7 @@ public class NotesPage extends Page {
     private String q = "";
     private String tag = "";
     private int limit = 40;
+    private View searchWrap;   // 只建一次：反复重建会让输入失焦
 
     NotesPage(android.app.Activity a) { super(a); }
 
@@ -41,7 +42,9 @@ public class NotesPage extends Page {
             Store.setDark(c, !Ui.dark(c));
             a.recreate();
         });
-        ((LinearLayout.LayoutParams) add.getLayoutParams()).rightMargin = Ui.dp(c, 8);
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, -2);
+        addLp.rightMargin = Ui.dp(c, 8);
+        add.setLayoutParams(addLp);
         row.addView(add);
         row.addView(theme);
         return row;
@@ -65,7 +68,8 @@ public class NotesPage extends Page {
             return;
         }
 
-        body.addView(searchCard());
+        if (searchWrap == null) searchWrap = searchCard();
+        body.addView(searchWrap);
         body.addView(tagBar());
 
         JSONArray items = notes.optJSONArray("items");
@@ -105,7 +109,7 @@ public class NotesPage extends Page {
             TextView more = Ui.tv(c, "显示更多（还有 " + (shown.size() - n) + " 条）", Tokens.FS_SUB, Ui.text(c), true);
             more.setGravity(Gravity.CENTER);
             more.setPadding(0, Ui.dp(c, 14), 0, Ui.dp(c, 14));
-            more.setOnClickListener(v -> { limit += 40; render(); });
+            more.setOnClickListener(v -> { limit += 40; renderSafe(); });
             body.addView(more);
         }
     }
@@ -143,7 +147,7 @@ public class NotesPage extends Page {
         slp.bottomMargin = Ui.dp(c, 10);
         strip.setLayoutParams(slp);
         TextView all = Ui.pill(c, "全部", tag.isEmpty());
-        all.setOnClickListener(v -> { tag = ""; render(); });
+        all.setOnClickListener(v -> { tag = ""; renderSafe(); });
         strip.addView(all);
         JSONArray tags = notes.optJSONArray("tags");
         if (tags != null) {
@@ -151,7 +155,7 @@ public class NotesPage extends Page {
                 final String name = tags.optString(i);
                 if (TextUtils.isEmpty(name)) continue;
                 TextView t = Ui.pill(c, name, tag.equals(name));
-                t.setOnClickListener(v -> { tag = name; render(); });
+                t.setOnClickListener(v -> { tag = name; renderSafe(); });
                 strip.addView(t);
             }
         }
@@ -284,7 +288,7 @@ public class NotesPage extends Page {
         if (loading) return;
         loading = true;
         err = null;
-        render();
+        renderSafe();
         String path = "/api/v1/notes";
         if (!q.isEmpty()) path += "?q=" + URLEncoder.encode(q);
         Net.get(c, path, new Net.Cb() {
@@ -292,16 +296,16 @@ public class NotesPage extends Page {
                 loading = false;
                 notes = o;
                 Store.setSnap(c, "notes", o.toString());
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) {
                 loading = false;
                 String snap = Store.snap(c, "notes");
                 if (!snap.isEmpty()) {
-                    try { notes = new JSONObject(snap); render(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
+                    try { notes = new JSONObject(snap); renderSafe(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
                 }
                 err = m;
-                render();
+                renderSafe();
             }
         });
     }

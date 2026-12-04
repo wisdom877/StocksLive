@@ -13,4 +13,15 @@ public class NotesActivity extends Activity {
         setContentView(page.view(), new ViewGroup.LayoutParams(-1, -1));
         page.load();
     }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        try {
+            return super.dispatchTouchEvent(ev);
+        } catch (Throwable t) {
+            Crash.log(this, "touch/" + getClass().getSimpleName(), t);
+            Toastx.show(this, "操作出错：" + Crash.shortMsg(t));
+            return true;
+        }
+    }
 }

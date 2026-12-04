@@ -87,4 +87,15 @@ public class StandbyActivity extends Activity {
         lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);
     }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        try {
+            return super.dispatchTouchEvent(ev);
+        } catch (Throwable t) {
+            Crash.log(this, "touch/" + getClass().getSimpleName(), t);
+            Toastx.show(this, "操作出错：" + Crash.shortMsg(t));
+            return true;
+        }
+    }
 }

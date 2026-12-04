@@ -119,7 +119,9 @@ public class DetailActivity extends Activity {
             t.setOnClickListener(v -> {
                 kind[0] = o[1];
                 for (int i = 0; i < row.getChildCount(); i++) {
-                    TextView x = (TextView) row.getChildAt(i);
+                    View cv = row.getChildAt(i);
+                    if (!(cv instanceof TextView)) continue;
+                    TextView x = (TextView) cv;
                     boolean on = x == t;
                     x.setTextColor(on ? (Ui.dark(this) ? Color.BLACK : Color.WHITE) : Ui.text(this));
                     x.setBackground(on ? Ui.round(this, Ui.dark(this) ? 0xFFF5F5F7 : 0xFF1D1D1F, Tokens.RADIUS_PILL)
@@ -149,7 +151,9 @@ public class DetailActivity extends Activity {
 
     private void syncTabs() {
         for (int i = 0; i < tabsRow.getChildCount(); i++) {
-            TextView t = (TextView) tabsRow.getChildAt(i);
+            View cv = tabsRow.getChildAt(i);
+            if (!(cv instanceof TextView)) continue;
+            TextView t = (TextView) cv;
             boolean on = tab.equals(String.valueOf(t.getTag()));
             t.setTextColor(on ? (Ui.dark(this) ? Color.BLACK : Color.WHITE) : Ui.text(this));
             t.setBackground(on ? Ui.round(this, Ui.dark(this) ? 0xFFF5F5F7 : 0xFF1D1D1F, Tokens.RADIUS_PILL)
@@ -219,7 +223,9 @@ public class DetailActivity extends Activity {
 
     private void refreshChips(LinearLayout chips) {
         for (int i = 0; i < chips.getChildCount(); i++) {
-            TextView t = (TextView) chips.getChildAt(i);
+            View cv = chips.getChildAt(i);
+            if (!(cv instanceof TextView)) continue;
+            TextView t = (TextView) cv;
             boolean on = period.equals(String.valueOf(t.getTag()));
             t.setTextColor(on ? Color.BLACK : Ui.text(this));
             t.setBackground(on ? Ui.round(this, 0xFFF5F5F7, 999)
@@ -429,5 +435,16 @@ public class DetailActivity extends Activity {
                 if (state != null) state.setText("K 线读取失败：" + m);
             }
         });
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        try {
+            return super.dispatchTouchEvent(ev);
+        } catch (Throwable t) {
+            Crash.log(this, "touch/" + getClass().getSimpleName(), t);
+            Toastx.show(this, "操作出错：" + Crash.shortMsg(t));
+            return true;
+        }
     }
 }

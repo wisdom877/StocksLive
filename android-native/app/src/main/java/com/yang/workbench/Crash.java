@@ -62,6 +62,29 @@ public final class Crash {
         if (am != null) am.set(AlarmManager.RTC, System.currentTimeMillis() + 500, pi);
     }
 
+    /** 供各处主动记录（渲染/点击/回调），不杀进程。 */
+    public static void log(Context c, String where, Throwable e) {
+        try {
+            Context app = c.getApplicationContext();
+            File f = new File(app.getFilesDir(), "crash.log");
+            if (f.length() > 64 * 1024) f.delete();
+            FileWriter w = new FileWriter(f, true);
+            PrintWriter p = new PrintWriter(w);
+            p.println("==== " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new Date())
+                    + " · " + where);
+            e.printStackTrace(p);
+            p.flush();
+            p.close();
+        } catch (Throwable ignored) { }
+    }
+
+    /** 一行错误：类名: 消息，够用户回传定位。 */
+    public static String shortMsg(Throwable t) {
+        if (t == null) return "未知错误";
+        String m = t.getMessage();
+        return t.getClass().getSimpleName() + (m == null || m.isEmpty() ? "" : ": " + m);
+    }
+
     /** 最近一条崩溃摘要，给设置页显示。 */
     public static String last(Context c) {
         try {

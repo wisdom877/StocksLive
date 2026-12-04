@@ -51,6 +51,16 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-1, -1);
         root.addView(content, clp);
 
+        View banner = crashBanner();
+        if (banner != null) {
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(-1, -2);
+            blp.gravity = Gravity.TOP;
+            blp.topMargin = Ui.dp(this, 44);
+            blp.leftMargin = Ui.dp(this, 12);
+            blp.rightMargin = Ui.dp(this, 12);
+            root.addView(banner, blp);
+        }
+
         nav = Ui.row(this);
         nav.setGravity(Gravity.CENTER);
         int ph = Ui.dp(this, 6);
@@ -83,6 +93,26 @@ public class MainActivity extends Activity {
 
         select(0);
         return root;
+    }
+
+    /** 上次崩溃横幅：直接显示错误行并可一键复制，便于回传定位。 */
+    private View crashBanner() {
+        String last = Crash.last(this);
+        if (last.isEmpty()) return null;
+        TextView t = Ui.tv(this, "上次闪退：" + last + "  点此复制", Tokens.FS_MINI, 0xFFFFE1E0, false);
+        t.setBackground(Ui.round(this, 0xE6C7362F, 12));
+        int p = Ui.dp(this, 10);
+        t.setPadding(p, Ui.dp(this, 8), p, Ui.dp(this, 8));
+        t.setOnClickListener(v -> {
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                        getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", last));
+                Toastx.show(this, "已复制，发我即可定位");
+            } catch (Throwable ignored) { }
+            t.setVisibility(View.GONE);
+        });
+        return t;
     }
 
     private void select(int i) {
@@ -142,5 +172,16 @@ public class MainActivity extends Activity {
 
     public void openStandby() {
         startActivity(new Intent(this, StandbyActivity.class));
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        try {
+            return super.dispatchTouchEvent(ev);
+        } catch (Throwable t) {
+            Crash.log(this, "touch/" + getClass().getSimpleName(), t);
+            Toastx.show(this, "操作出错：" + Crash.shortMsg(t));
+            return true;
+        }
     }
 }

@@ -42,6 +42,7 @@ public class QuotePage extends Page {
 
     private EditText search;
     private LinearLayout hitsHolder;
+    private View searchWrap;   // 只建一次：反复重建会让输入失焦
     private String query = "";
     private JSONArray hits;
     private boolean searching;
@@ -61,7 +62,8 @@ public class QuotePage extends Page {
     @Override
     void render() {
         clearBody();
-        body.addView(searchCard());
+        if (searchWrap == null) searchWrap = searchCard();
+        body.addView(searchWrap);
         body.addView(segRow());
 
         if (bucket.equals("market")) {
@@ -239,7 +241,7 @@ public class QuotePage extends Page {
             final int mode = i;
             TextView t = Ui.tv(c, names[i], Tokens.FS_MINI, sortMode == mode ? Ui.text(c) : Ui.muted(c), sortMode == mode);
             t.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
-            t.setOnClickListener(v -> { sortMode = mode; render(); });
+            t.setOnClickListener(v -> { sortMode = mode; renderSafe(); });
             bar.addView(t);
         }
         return bar;
@@ -320,7 +322,7 @@ public class QuotePage extends Page {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(c, 34), 1f);
         lp.rightMargin = Ui.dp(c, 6);
         t.setLayoutParams(lp);
-        t.setOnClickListener(v -> { bucket = key; if (key.equals("market") && dash == null) loadMarket(); render(); });
+        t.setOnClickListener(v -> { bucket = key; if (key.equals("market") && dash == null) loadMarket(); renderSafe(); });
         return t;
     }
 
@@ -388,9 +390,9 @@ public class QuotePage extends Page {
         LinearLayout.LayoutParams slp = Ui.lp(-1, -2);
         slp.bottomMargin = Ui.dp(c, 10);
         seg.setLayoutParams(slp);
-        seg.addView(subChip("行情", marketTab.equals("quote"), () -> { marketTab = "quote"; render(); }));
-        seg.addView(subChip("板块", marketTab.equals("hot"), () -> { marketTab = "hot"; render(); }));
-        seg.addView(subChip("分析", marketTab.equals("analysis"), () -> { marketTab = "analysis"; render(); }));
+        seg.addView(subChip("行情", marketTab.equals("quote"), () -> { marketTab = "quote"; renderSafe(); }));
+        seg.addView(subChip("板块", marketTab.equals("hot"), () -> { marketTab = "hot"; renderSafe(); }));
+        seg.addView(subChip("分析", marketTab.equals("analysis"), () -> { marketTab = "analysis"; renderSafe(); }));
         body.addView(seg);
 
         if (marketErr != null && dash == null) {
@@ -398,7 +400,7 @@ public class QuotePage extends Page {
             card.addView(Ui.sub(c, "读取失败：" + marketErr));
             TextView retry = Ui.tv(c, "重试", Tokens.FS_SUB, Ui.text(c), true);
             retry.setPadding(0, Ui.dp(c, 10), 0, 0);
-            retry.setOnClickListener(v -> { marketErr = null; loadMarket(); render(); });
+            retry.setOnClickListener(v -> { marketErr = null; loadMarket(); renderSafe(); });
             card.addView(retry);
             body.addView(card);
             return;
@@ -448,7 +450,7 @@ public class QuotePage extends Page {
         String[][] xm = {{"a", "A股"}, {"hk", "港股"}, {"us", "美股"}, {"global", "全球"}};
         for (String[] x : xm) {
             final String key = x[0];
-            xrow.addView(subChip(x[1], xmkt.equals(key), () -> { xmkt = key; render(); }));
+            xrow.addView(subChip(x[1], xmkt.equals(key), () -> { xmkt = key; renderSafe(); }));
         }
         body.addView(xrow);
         body.addView(globalCard());
@@ -459,7 +461,7 @@ public class QuotePage extends Page {
         String[] by = {"涨幅", "成交额", "换手"};
         for (int i = 0; i < by.length; i++) {
             final int k = i;
-            rrow.addView(subChip(by[i], rankBy == k, () -> { rankBy = k; rank = null; loadMarket(); render(); }));
+            rrow.addView(subChip(by[i], rankBy == k, () -> { rankBy = k; rank = null; loadMarket(); renderSafe(); }));
         }
         body.addView(rrow);
         body.addView(rankCard());
@@ -586,19 +588,19 @@ public class QuotePage extends Page {
         if (marketLoading || dash != null) return;
         marketLoading = true;
         Net.get(c, "/api/v1/dashboard", new Net.Cb() {
-            @Override public void ok(JSONObject b) { dash = b; marketLoading = false; if (bucket.equals("market")) render(); }
-            @Override public void fail(String m) { marketLoading = false; marketErr = m; if (bucket.equals("market")) render(); }
+            @Override public void ok(JSONObject b) { dash = b; marketLoading = false; if (bucket.equals("market")) renderSafe(); }
+            @Override public void fail(String m) { marketLoading = false; marketErr = m; if (bucket.equals("market")) renderSafe(); }
         });
         Net.get(c, "/api/v1/global-markets", new Net.Cb() {
-            @Override public void ok(JSONObject b) { global = b; if (bucket.equals("market")) render(); }
+            @Override public void ok(JSONObject b) { global = b; if (bucket.equals("market")) renderSafe(); }
             @Override public void fail(String m) { }
         });
         Net.get(c, rankPath(), new Net.Cb() {
-            @Override public void ok(JSONObject b) { rank = b; if (bucket.equals("market")) render(); }
-            @Override public void fail(String m) { rank = new JSONObject(); if (bucket.equals("market")) render(); }
+            @Override public void ok(JSONObject b) { rank = b; if (bucket.equals("market")) renderSafe(); }
+            @Override public void fail(String m) { rank = new JSONObject(); if (bucket.equals("market")) renderSafe(); }
         });
         Net.get(c, "/api/v1/heat", new Net.Cb() {
-            @Override public void ok(JSONObject b) { heat = b; if (bucket.equals("market")) render(); }
+            @Override public void ok(JSONObject b) { heat = b; if (bucket.equals("market")) renderSafe(); }
             @Override public void fail(String m) { }
         });
     }
@@ -752,22 +754,22 @@ public class QuotePage extends Page {
         if (loading) return;
         loading = true;
         loadErr = null;
-        render();
+        renderSafe();
         Net.get(c, "/api/v1/board", new Net.Cb() {
             @Override public void ok(JSONObject o) {
                 loading = false;
                 board = o;
                 Store.setSnap(c, "board", o.toString());
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) {
                 loading = false;
                 String snap = Store.snap(c, "board");
                 if (!snap.isEmpty()) {
-                    try { board = new JSONObject(snap); render(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
+                    try { board = new JSONObject(snap); renderSafe(); setState("离线快照 · " + m); return; } catch (Exception ignored) { }
                 }
                 loadErr = m;
-                render();
+                renderSafe();
             }
         });
     }

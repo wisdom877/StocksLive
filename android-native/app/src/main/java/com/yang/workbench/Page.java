@@ -25,6 +25,30 @@ public abstract class Page {
     abstract String title();
     abstract void render();
 
+    /** 渲染兜底：任何页面绘制抛异常都不杀进程，落成页内错误卡 + 写 crash.log。 */
+    final void renderSafe() {
+        try {
+            render();
+        } catch (Throwable t) {
+            Crash.log(c, "render/" + getClass().getSimpleName(), t);
+            try { showCrash(t); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void showCrash(Throwable t) {
+        if (body == null) return;
+        body.removeAllViews();
+        LinearLayout card = Ui.cardView(c);
+        card.addView(Ui.head(c, "这一屏出错，已记录"));
+        card.addView(Ui.sub(c, Crash.shortMsg(t)));
+        TextView again = Ui.tv(c, "重试", Tokens.FS_SUB, Ui.text(c), true);
+        again.setPadding(0, Ui.dp(c, 10), 0, 0);
+        again.setOnClickListener(v -> load());
+        card.addView(again);
+        body.addView(card);
+        if (state != null) state.setText("可重试，或到 设置 → 崩溃记录 查看详情");
+    }
+
     View view() {
         if (scroll != null) return scroll;
         scroll = new ScrollView(c);
@@ -40,7 +64,7 @@ public abstract class Page {
         slp.topMargin = Ui.dp(c, 6);
         state.setLayoutParams(slp);
         body.addView(state);
-        render();
+        renderSafe();
         return scroll;
     }
 
@@ -74,8 +98,8 @@ public abstract class Page {
 
     void load() {
         if (scroll == null) return;
-        Alarm.reschedule(a);
-        render();
+        try { Alarm.reschedule(a); } catch (Throwable ignored) { }
+        renderSafe();
     }
 
     /** 内容区清空重建时保留标题与状态行。 */
@@ -90,6 +114,7 @@ public abstract class Page {
         t.setGravity(Gravity.CENTER);
         t.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6));
         t.setBackground(Ui.roundStroke(c, 0x00000000, 999, Ui.line(c), 0.5f));
+        t.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
         t.setOnClickListener(l);
         return t;
     }

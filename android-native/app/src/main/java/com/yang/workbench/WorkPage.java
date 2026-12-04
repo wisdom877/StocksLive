@@ -66,7 +66,9 @@ public class WorkPage extends Page {
         TextView st = actionBtn("待机", v -> {
             if (c instanceof MainActivity) ((MainActivity) c).openStandby();
         });
-        ((LinearLayout.LayoutParams) set.getLayoutParams()).rightMargin = Ui.dp(c, 8);
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(-2, -2);
+        setLp.rightMargin = Ui.dp(c, 8);
+        set.setLayoutParams(setLp);
         row.addView(set);
         row.addView(st);
         return row;
@@ -127,7 +129,7 @@ public class WorkPage extends Page {
                 }
                 best7 = "近7天 · 专注 " + (focusMin / 60) + "h" + (focusMin % 60) + "m · 任务 "
                         + done + "/" + all + " · 值班 " + (shiftMin / 60) + "h";
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) { }
         });
@@ -172,10 +174,10 @@ public class WorkPage extends Page {
         LinearLayout bar = Ui.row(c);
         TextView prev = Ui.tv(c, "‹", 20, Ui.text(c), false);
         prev.setPadding(Ui.dp(c, 8), 0, Ui.dp(c, 12), 0);
-        prev.setOnClickListener(v -> { calM--; if (calM < 1) { calM = 12; calY--; } render(); });
+        prev.setOnClickListener(v -> { calM--; if (calM < 1) { calM = 12; calY--; } renderSafe(); });
         TextView next = Ui.tv(c, "›", 20, Ui.text(c), false);
         next.setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 8), 0);
-        next.setOnClickListener(v -> { calM++; if (calM > 12) { calM = 1; calY++; } render(); });
+        next.setOnClickListener(v -> { calM++; if (calM > 12) { calM = 1; calY++; } renderSafe(); });
         bar.addView(prev);
         bar.addView(Ui.body(c, calY + " 年 " + calM + " 月"), new LinearLayout.LayoutParams(0, -2, 1f));
         bar.addView(next);
@@ -322,7 +324,7 @@ public class WorkPage extends Page {
     private TextView typeChip(String name, int id) {
         boolean on = typeFilter == id;
         TextView t = Ui.pill(c, name, on);
-        t.setOnClickListener(v -> { typeFilter = id; render(); });
+        t.setOnClickListener(v -> { typeFilter = id; renderSafe(); });
         return t;
     }
 
@@ -548,7 +550,7 @@ public class WorkPage extends Page {
             final JSONObject m = modes.optJSONObject(i);
             if (m == null) continue;
             TextView chip = Ui.pill(c, m.optString("name"), focusModeId == m.optInt("id"));
-            chip.setOnClickListener(v -> { focusModeId = m.optInt("id"); render(); });
+            chip.setOnClickListener(v -> { focusModeId = m.optInt("id"); renderSafe(); });
             strip.addView(chip);
         }
         hs.addView(strip);
@@ -674,13 +676,13 @@ public class WorkPage extends Page {
                 focusStartMs = System.currentTimeMillis();
                 focusRunMode = mode.optInt("id");
                 Toastx.show(c, "开始专注");
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) {
                 focusStartMs = System.currentTimeMillis();
                 focusRunMode = mode.optInt("id");
                 Toastx.show(c, "服务端没记上，先本地计时：" + m);
-                render();
+                renderSafe();
             }
         });
     }
@@ -701,7 +703,7 @@ public class WorkPage extends Page {
         } else {
             Toastx.show(c, "已结束");
         }
-        render();
+        renderSafe();
     }
 
     private String nowMinuteAll() {
@@ -721,7 +723,7 @@ public class WorkPage extends Page {
             @Override public void ok(JSONObject o) {
                 String k = modeId + ":" + idx;
                 if (done) doneSteps.add(k); else doneSteps.remove(k);
-                render();
+                renderSafe();
             }
             @Override public void fail(String m) { Toastx.show(c, "写回失败：" + m); }
         });
@@ -827,7 +829,7 @@ public class WorkPage extends Page {
         if (loading) return;
         loading = true;
         err = null;
-        render();
+        renderSafe();
         Net.get(c, "/api/v1/work", new Net.Cb() {
             @Override public void ok(JSONObject o) {
                 loading = false;
@@ -844,14 +846,14 @@ public class WorkPage extends Page {
                     try { work = new JSONObject(snap); loadWeek(); loadDay(); return; } catch (Exception ignored) { }
                 }
                 err = m;
-                render();
+                renderSafe();
             }
         });
     }
 
     private void loadDay() {
         dayLoading = true;
-        render();
+        renderSafe();
         Net.get(c, "/api/v1/work/day?day=" + selectedDay, new Net.Cb() {
             @Override public void ok(JSONObject o) {
                 dayLoading = false;
@@ -861,7 +863,7 @@ public class WorkPage extends Page {
             @Override public void fail(String m) {
                 dayLoading = false;
                 dayTasks = new JSONArray();
-                render();
+                renderSafe();
             }
         });
     }
@@ -877,9 +879,9 @@ public class WorkPage extends Page {
                         if (it != null) doneSteps.add(it.optInt("mode_id") + ":" + it.optInt("step_idx"));
                     }
                 }
-                render();
+                renderSafe();
             }
-            @Override public void fail(String m) { render(); }
+            @Override public void fail(String m) { renderSafe(); }
         });
     }
 }
