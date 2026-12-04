@@ -84,7 +84,6 @@ struct WorkView: View {
                 if store.loading && store.tasks.isEmpty { ProgressView() }
             }
         }
-    }
 
     private func row(_ t: WorkTask) -> some View {
         Button {
