@@ -58,6 +58,7 @@ window.__bootGuard = setTimeout(function () {
   <div class="auth-card">
     <img class="auth-logo" src="static/icon-180.png" width="88" height="88" alt="黄杨">
     <form id="login-form" class="auth-form">
+      <input id="user" class="auth-input" type="text" placeholder="账号（主人留空）" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
       <input id="pw" class="auth-input" type="password" placeholder="访问密码" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
       <button class="auth-btn" type="submit">进入</button>
       <p id="login-err" class="err"></p>
