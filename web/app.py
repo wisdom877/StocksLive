@@ -613,11 +613,6 @@ def release_info(_: None = Depends(require_app)):
         it["path"] = f"/dl/{it.get('token', '')}/{it.get('file', '')}"
         ipa[plat] = it
     out["ipa"] = ipa
-    # 安卓包同样下发带令牌的下载路径（前端按 window.AstockAndroid 取这一项）
-    if isinstance(out.get("android"), dict):
-        a = dict(out["android"])
-        a["path"] = f"/dl/{a.get('token', '')}/{a.get('file', '')}"
-        out["android"] = a
     return {"ok": True, "release": out}
 
 
@@ -627,10 +622,7 @@ def release_download(token: str, name: str):
     if not re.fullmatch(r"[a-f0-9]{32}", token or ""):
         raise HTTPException(status_code=404, detail="not found")
     d = _release_load()
-    items = list((d.get("ipa") or {}).values())
-    if isinstance(d.get("android"), dict):
-        items.append(d["android"])   # 安卓 apk 与 ipa 同一套令牌规则
-    for item in items:
+    for item in (d.get("ipa") or {}).values():
         if not isinstance(item, dict):
             continue
         if item.get("token") != token or item.get("file") != name:
