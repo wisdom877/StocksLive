@@ -50,12 +50,17 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
+        #if NATIVE_UI
+        // 原生根：行情页走 SwiftUI，未原生的页面仍在「网页」页里的 WKWebView 跑。
+        let vc = NativeHost.make()
+        #else
         let vc = WebViewController()
+        #endif
         window.rootViewController = vc
         window.backgroundColor = .systemBackground
         window.makeKeyAndVisible()
         self.window = window
-        self.web = vc
+        self.web = vc as? WebViewController
 
         // 到点提醒走系统通知：锁屏 / App 不在前台也能响，声音用系统提示音
         let center = UNUserNotificationCenter.current()
@@ -77,7 +82,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if let id = response.notification.request.content.userInfo["id"] as? String {
-            DispatchQueue.main.async { self.web?.deliverAlarm(id) }
+            if let w = self.web {
+                DispatchQueue.main.async { w.deliverAlarm(id) }
+            } else {
+                AlarmRouter.shared.deliver(id)
+            }
         }
         completionHandler()
     }
