@@ -2547,7 +2547,8 @@ def delete_news(nid: int) -> bool:
         if not r:
             return False
         _trash_add(c, "news", r)
-        c.execute("DELETE FROM notes WHERE news_id=? AND deleted=0", (nid,))
+        # 只删本人的「新闻记录」，别人收藏的同一条不能跟着消失
+        c.execute("DELETE FROM notes WHERE news_id=? AND deleted=0 AND user_id=?", (nid, uid()))
         if (r["source"] or "") == "live":
             c.execute(
                 "INSERT OR IGNORE INTO news_tomb(hash,title,del_at,user_id) VALUES(?,?,?,?)",
