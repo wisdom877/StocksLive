@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -35,6 +36,7 @@ public final class Net {
     public static void post(Context ctx, String path, JSONObject body, Cb cb) { call(ctx, "POST", path, body, cb); }
     public static void patch(Context ctx, String path, JSONObject body, Cb cb) { call(ctx, "PATCH", path, body, cb); }
     public static void del(Context ctx, String path, Cb cb) { call(ctx, "DELETE", path, null, cb); }
+    public static void putJson(Context ctx, String path, JSONObject body, Cb cb) { call(ctx, "PUT", path, body, cb); }
 
     private static void call(final Context ctx0, final String method, final String path,
                              final JSONObject body, final Cb cb) {
@@ -48,7 +50,7 @@ public final class Net {
                 con.setConnectTimeout(8000);
                 con.setReadTimeout(20000);
                 con.setRequestProperty("Accept", "application/json");
-                con.setRequestProperty("User-Agent", "YangWorkbench-Android/" + Version.NAME);
+                con.setRequestProperty("User-Agent", "YangWorkbench-Android/0.0.7");
                 String k = Store.key(ctx);
                 if (!k.isEmpty()) con.setRequestProperty("X-App-Key", k);
                 String ck = Store.cookie(ctx);
@@ -89,7 +91,13 @@ public final class Net {
                     MAIN.post(() -> cb.fail(m));
                     return;
                 }
-                final JSONObject o = new JSONObject(text);
+                final JSONObject o;
+                String trimmed = text.trim();
+                if (trimmed.startsWith("[")) {          // 顶层数组：/groups /stocks 这类
+                    o = new JSONObject().put("items", new JSONArray(trimmed));
+                } else {
+                    o = new JSONObject(trimmed);
+                }
                 MAIN.post(() -> cb.ok(o));
             } catch (Exception e) {
                 Log.w(TAG, method + " " + path + " → " + e);

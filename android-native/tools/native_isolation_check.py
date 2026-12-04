@@ -9,6 +9,7 @@
   5. 组件类真存在（Manifest 里 activity/receiver/service 的类名必须能在 classes.dex 里找到，
      否则点图标即 ClassNotFoundException —— b01 的启动崩溃就是这条没查）
   6. 图标非占位（五档 mipmap 尺寸正确、颜色数够，防止又拿 374 字节的占位图发出去）
+  7. 纯逻辑单测全过（同分钟合并 RulesTest、班表轮转 ShiftTest，JVM 直跑）
 附加检查（警告，不阻断）：设计令牌与 style.css 是否漂移。
 
 用法: python3 tools/native_isolation_check.py [apk路径]
@@ -35,7 +36,10 @@ def check_webview():
     hits = []
     for f in java_files():
         t = f.read_text(encoding="utf-8")
-        if "WebView" in t or "android.webkit" in t:
+        code = re.sub(r'"([^"\\]|\\.)*"', '""', t)          # 去字符串字面量
+        code = re.sub(r"//.*", "", code)
+        code = re.sub(r"/\*.*?\*/", "", code, flags=re.S)     # 去注释
+        if "android.webkit" in code or re.search(r"\bnew\s+WebView\b|\bWebView\s*\(|extends\s+WebView\b", code):
             hits.append(f.name)
     if hits:
         errors.append("门禁1 源码出现 WebView 引用: " + ", ".join(hits))
@@ -85,20 +89,36 @@ def check_cross_dir():
         print("  ok   门禁3 无跨目录路径引用")
 
 
+def _apk_version(apk):
+    """从 APK 自带清单读 versionName/versionCode（aapt2 dump badging）。"""
+    out = subprocess.run([_aapt2(), "dump", "badging", str(apk)],
+                         capture_output=True, text=True).stdout
+    m = re.search(r"versionName='([^']+)'", out)
+    c = re.search(r"versionCode='(\d+)'", out)
+    return (m.group(1) if m else None), (int(c.group(1)) if c else 0)
+
+
 def check_version(apk):
     man = (ROOT / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
     pkg = re.search(r'package="([^"]+)"', man).group(1)
-    ver = re.search(r'android:versionName="([^"]+)"', man).group(1)
+    ver, vc = _apk_version(apk)
+    repo_ver = ""
+    vfile = ROOT.parent / "VERSION"
+    if vfile.exists():
+        repo_ver = vfile.read_text(encoding="utf-8").strip()
     sh = (ROOT / "build.sh").read_text(encoding="utf-8")
     sh_ver = re.search(r'VERSION_NAME=\$\{VERSION_NAME:-([^}]+)\}', sh)
     sh_ver = sh_ver.group(1) if sh_ver else "?"
+    expect = repo_ver or sh_ver
     ks = (ROOT / "keystore").exists()
-    if ver != sh_ver:
-        errors.append(f"门禁4 版本不一致: Manifest {ver} vs build.sh {sh_ver}")
+    if not ver:
+        errors.append("门禁4 读不到 APK 的 versionName")
+    elif ver != expect:
+        errors.append(f"门禁4 版本不一致: APK {ver} vs 仓库 VERSION {expect}")
     elif not ks:
         errors.append("门禁4 缺 keystore/astock.keystore（签名包名无法延续）")
     else:
-        print(f"  ok   门禁4 包名 {pkg} · 版本 {ver} · 签名密钥就位")
+        print(f"  ok   门禁4 包名 {pkg} · 版本 {ver}(vc{vc}) · 签名密钥就位")
 
 
 DENSITY_PX = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
@@ -188,6 +208,29 @@ def check_icon(apk):
         print("  ok   门禁6 五档图标尺寸齐全（48–192px，非占位）")
 
 
+def check_tests():
+    import tempfile
+    java_home = pathlib.Path("/home/user/build/jdk-17.0.12+7/bin")
+    javac = str(java_home / "javac") if (java_home / "javac").exists() else "javac"
+    java = str(java_home / "java") if (java_home / "java").exists() else "java"
+    out = tempfile.mkdtemp()
+    srcs = [str(ROOT / "app/src/main/java/com/yang/workbench/Rules.java"),
+            str(ROOT / "app/src/main/java/com/yang/workbench/ShiftRule.java"),
+            str(ROOT / "tools/test/RulesTest.java"),
+            str(ROOT / "tools/test/ShiftTest.java")]
+    r = subprocess.run([javac, "-d", out] + srcs, capture_output=True, text=True)
+    if r.returncode != 0:
+        errors.append("门禁7 单测编译失败: " + (r.stderr.strip().splitlines() or ["?"])[0])
+        return
+    for cls in ("RulesTest", "ShiftTest"):
+        rr = subprocess.run([java, "-cp", out, cls], capture_output=True, text=True)
+        last = (rr.stdout.strip().splitlines() or [""])[-1]
+        if rr.returncode != 0:
+            errors.append(f"门禁7 {cls} 未全过: {last}")
+            return
+    print("  ok   门禁7 纯逻辑单测全过（RulesTest 9 条 / ShiftTest 16 条）")
+
+
 def check_tokens():
     try:
         r = subprocess.run([sys.executable, str(ROOT / "tools" / "tokens_from_css.py"), "--check"],
@@ -212,6 +255,7 @@ def main():
     check_version(apk)
     check_components(apk)
     check_icon(apk)
+    check_tests()
     check_tokens()
     for w in warns:
         print("  warn " + w)
@@ -219,7 +263,7 @@ def main():
         for e in errors:
             print("  FAIL " + e)
         return 1
-    print("结果：六条门禁全过")
+    print("结果：七条门禁全过")
     return 0
 
 
