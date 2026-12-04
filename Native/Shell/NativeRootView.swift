@@ -47,6 +47,7 @@ struct NativeRootView: View {
         case .market: MarketView()
         case .work: WorkView()
         case .select: SelectView()
+        case .notes: NotesView()
         case .me: SettingsView()
         }
     }
