@@ -2,8 +2,6 @@
 build/
 DerivedData/
 *.xcarchive
-App/CarPlay/Identity/*
-!App/CarPlay/Identity/.gitkeep
 
 # ---- Web 运行数据与密钥 ----
 web/data/*
@@ -33,3 +31,7 @@ tools/deploy.env
 .DS_Store
 
 !web/data/.gitkeep
+
+# 安卓原生工程
+android-native/build/
+android-native/keystore/

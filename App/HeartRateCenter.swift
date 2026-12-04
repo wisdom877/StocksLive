@@ -1,7 +1,7 @@
 import Foundation
 
 /// 原生层唯一的心率快照：BleHeart / HealthBridge / 快捷指令都会喂进来，
-/// CarPlay 右侧留白里的心率胶囊只读这里，避免各页面自己缓存一份导致数字不一致。
+/// 待机心率卡只读这里，避免各页面自己缓存一份导致数字不一致。
 final class HeartRateCenter {
     static let shared = HeartRateCenter()
     static let didUpdate = Notification.Name("HeartRateCenterDidUpdate")

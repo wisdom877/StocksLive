@@ -246,7 +246,7 @@ html.wk-hd #sb{
   --hd-art:clamp(180px, 28vh, 300px);
 }
 
-/* 所有普通待机页：统一安全区。CarPlay 页仍保持满屏 Hello，不套这个 padding。 */
+/* 所有待机页：统一安全区。 */
 html.wk-hd #sb .sb-p{
   box-sizing:border-box;
   padding:clamp(76px, 7.2vh, 96px) clamp(26px, 3vw, 42px) clamp(52px, 5.5vh, 68px) clamp(74px, 7vw, 104px);
@@ -254,7 +254,6 @@ html.wk-hd #sb .sb-p{
 html.wk-hd #sb .sb-p[data-p="3"]{
   padding:clamp(76px, 7.2vh, 96px) clamp(26px, 3vw, 42px) clamp(52px, 5.5vh, 68px) clamp(74px, 7vw, 104px);
 }
-html.wk-hd #sb .sb-p[data-p="6"]{padding:0}
 html.wk-hd #sb .sb-glass{border-radius:var(--hd-radius)}
 
 /* ---------- 0 日历：日期区 + 整高月历 ---------- */
@@ -462,13 +461,6 @@ html.wk-hd #sb .sb-ag-row{
   flex:1 1 0;
   align-items:center;
   min-height:calc(var(--sb-u) * 46px);
-}
-
-/* ---------- 6 CarPlay：保留极简 Hello，只把字号/提示位置按大屏重算 ---------- */
-html.wk-hd #sb .sb-hello-t{font-size:clamp(54px, 7.6vw, 112px)}
-html.wk-hd #sb .sb-hello-hint{
-  bottom:clamp(74px, 9vh, 108px);
-  font-size:clamp(12px, 1.15vw, 16px);
 }
 
 /* ---------- 竖屏 iPad：两栏一律改成上下两段，内容仍从左侧按钮通道右侧开始 ---------- */
@@ -1322,7 +1314,7 @@ html.wk-hd #sb .sb-batt{
 /* 和歌词层同一个根因：HD 全局给 .sheet-head 上了渐变底 + 整幅 backdrop-filter，
    但这些整屏弹层的头部本来是透明、悬浮的，底下的内容会从胶囊后面穿过去。
    这里一次性覆盖全部整屏弹层，只保留标题/按钮自身的玻璃胶囊。 */
-html.wk-hd #sb :is(.sb-mlyr,.sb-mup,.sb-peek,.sb-set,.sb-due,.sb-cp-sheet) .sheet-head{
+html.wk-hd #sb :is(.sb-mlyr,.sb-mup,.sb-peek,.sb-set,.sb-due{
   background:none !important;
   -webkit-backdrop-filter:none !important;
   backdrop-filter:none !important;
@@ -1407,7 +1399,7 @@ html.wk-hd .wk-next{
   z-index:32;
 }
 
-/* ================= v43：HD CarPlay 页设置键从返回键下方脱开 ================= */
+/* ================= v43：HD 设置键从返回键下方脱开 ================= */
 /* 返回键底部 = --hd-status + 6 + 38u；设置键此前固定 56u，正好压在返回键上。
    这里把设置键放到返回键下方，留出一段明显间距，并和返回键中心对齐。 */
 html.wk-hd #sb .sb-set-btn{
@@ -1415,7 +1407,7 @@ html.wk-hd #sb .sb-set-btn{
   top:calc(var(--hd-status) + 6px + calc(var(--sb-u) * 38px) + calc(var(--sb-u) * 14px));
 }
 
-/* ================= v44：HD CarPlay 页设置键改为返回键右侧并排 ================= */
+/* ================= v44：HD 设置键改为返回键右侧并排 ================= */
 /* 不再做左上竖排：设置键变成和返回键同高的小胶囊，横向排在返回键右侧，
    彻底消除“叠在返回键上/下方”的视觉。 */
 html.wk-hd #sb .sb-set-btn{
@@ -1428,14 +1420,14 @@ html.wk-hd #sb .sb-set-btn{
   letter-spacing:.06em;
 }
 
-/* ================= v45：把 HD CarPlay 设置键与返回键之间的间距真正拉开 ================= */
+/* ================= v45：把 HD 设置键与返回键之间的间距真正拉开 ================= */
 /* 48u 在真机玻璃投影下仍显得贴在一起；改为返回键右侧 28u 的空档。 */
 html.wk-hd #sb .sb-set-btn{
   left:calc(max(env(safe-area-inset-left, 0px), 24px) + calc(var(--sb-u) * 66px));
 }
 
 /* ================= v46：HD 设置面板不再在左上角挂标题 ================= */
-/* 设置页左上角已有返回键 + 设置键，面板自身再浮一枚“CarPlay 设置”标题，
+/* 设置页左上角已有返回键 + 设置键，面板自身再浮一枚“设置”标题，
    正好和两颗键叠在一起。HD 下直接收掉这枚标题，顶部只保留两颗键。 */
 html.wk-hd #sb .sb-set .sheet-head{
   display:none !important;
@@ -1447,148 +1439,10 @@ html.wk-hd #sb .sb-set .sheet-head{
 html.wk-hd #sb .sb-set-scroll{
   padding-top:calc(var(--hd-status) + 6px + calc(var(--sb-u) * 40px) + calc(var(--sb-u) * 40px));
 }
-
-/* ================= v49：HD CarPlay 视频态底部操作条 =================
-   车机画面是 16:9，上下本来就会留出黑边。把返回 / 设置 / 固定 / 翻转
-   全部收进底部黑边，不再压到车机原生画面；四颗键保持同一高度、同一玻璃材质。
-   底部操作条不额外加底板，避免在车机界面下面再出现一层“工具条”的 AI 感。 */
-html.wk-hd #sb.sb-cp-video{
-  --hd-cp-left:max(env(safe-area-inset-left, 0px), 24px);
-  --hd-cp-gap:8px;
-  --hd-cp-bottom:8px;
-  --hd-cp-h:42px;
-}
-html.wk-hd #sb.sb-cp-video .sb-back{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:var(--hd-cp-left);
-  width:var(--hd-cp-h);
-  height:var(--hd-cp-h);
-}
-html.wk-hd #sb.sb-cp-video .sb-set-btn{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 50px);
-  width:64px;
-  height:var(--hd-cp-h);
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-}
-html.wk-hd #sb.sb-cp-video .sb-pin{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 122px);
-  width:56px;
-  height:var(--hd-cp-h);
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-}
-html.wk-hd #sb.sb-cp-video .sb-flip{
-  top:auto;
-  bottom:var(--hd-cp-bottom);
-  left:calc(var(--hd-cp-left) + 186px);
-  right:auto;
-  width:56px;
-  height:var(--hd-cp-h);
-  padding:0;
-  writing-mode:horizontal-tb;
-  text-orientation:mixed;
-  letter-spacing:.04em;
-  font-size:12px;
-  border:.5px solid var(--sb-rim);
-  border-radius:999px;
-  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  color:var(--sb-2);
-  box-shadow:var(--sb-pill-sh);
-  display:inline-flex;
-  align-items:center;
-  justify-content:center;
-}
-/* 视频态不需要页码圆点：底部已经是一条完整的操作行，圆点只会和按钮抢位置。 */
-html.wk-hd #sb.sb-cp-video .sb-dots{
-  display:none;
-}
-/* HD 的心率由原生 HeartRateRailView 浮在画面顶部，这里关掉网页右侧那条旧兜底，
-   避免两个心率入口同时出现。 */
-html.wk-hd #sb.sb-cp-video .sb-cp-hr{
-  display:none !important;
-}
 /* 按钮移到底部后，设置面板顶部不再需要为左上两颗键让出 80u 的空白；
    只留状态栏安全区，面板直接从顶部展开。 */
 html.wk-hd #sb .sb-set-scroll{
   padding-top:calc(var(--hd-status) + 14px);
-}
-
-/* 打开设置时只保留返回和设置；固定/翻转没有意义，也不该压在设置面板下面。 */
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-pin,
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-flip{
-  display:none !important;
-  opacity:0 !important;
-  visibility:hidden !important;
-  pointer-events:none !important;
-}
-
-/* ================= v50：HD CarPlay 底栏——去掉固定键空位，心率条改成网页自绘 =================
-   v49 按「返回 42 + 设置 64 + 固定 56 + 翻转 56」写死 left。可固定键在车机页
-   （sb-cp-nopin）是收起的，位置还留着，设置与翻转之间就空出一格。
-   这里把可见控件实际宽度作为唯一定位源：紧凑态 178，带固定 242，间隔统一 8；
-   心率条起点 = 按钮组右缘 + 12，且改成网页画的胶囊（同一套 --sb-fill/rim/pill-sh），
-   和设置、翻转同材质同透明度，不再出现「一颗亮一颗透」。
-   原生 HeartRateRailView 由网页发 rail show:0 收起，等包恢复时这里删掉两处 show 即可。 */
-/* 兜底：离开车机页后这条胶囊必须彻底不出现。
-   v50 的样式全部挂在 .sb-cp-video 下，一旦 hidden=false 残留（视频态退出时只清了类、
-   没清 hidden），它就退回普通 div 的块级排版，横在待机页最顶部压状态栏——
-   2026-11-29 真机左上角那条「♥ 66 BPM … 64–68」就是这么来的。 */
-html.wk-hd #sb .sb-cp-hband{
-  display:none;
-}
-
-html.wk-hd #sb.sb-cp-video .sb-cp-hband{
-  display:flex;
-  align-items:center;
-  gap:10px;
-  position:absolute;
-  left:calc(var(--hd-cp-left) + 182px);
-  right:max(env(safe-area-inset-right, 0px), 24px);
-  bottom:var(--hd-cp-bottom);
-  height:var(--hd-cp-h);
-  box-sizing:border-box;
-  padding:0 14px;
-  border:.5px solid var(--sb-rim);
-  border-radius:999px;
-  background:linear-gradient(180deg,var(--sb-fill-hi),var(--sb-fill-lo));
-  box-shadow:var(--sb-pill-sh);
-  color:var(--sb-2);
-  z-index:26;
-  -webkit-touch-callout:none;
-  transition:opacity .25s ease,transform .15s ease;
-}
-html.wk-hd #sb.sb-cp-video .sb-cp-hband[hidden]{display:none}
-/* 用户手动固定过（固定键恢复显示）时，按钮组仍是 242，心率条整体右移一格。 */
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-cp-hband{
-  left:calc(var(--hd-cp-left) + 246px);
-}
-html.wk-hd #sb.sb-cp-video .sb-set-btn{
-  width:56px;
-}
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-pin{
-  left:calc(var(--hd-cp-left) + 114px);
-}
-html.wk-hd #sb.sb-cp-video:not(.sb-cp-nopin) .sb-flip{
-  left:calc(var(--hd-cp-left) + 178px);
-}
-html.wk-hd #sb.sb-cp-video.sb-cp-nopin .sb-flip{
-  left:calc(var(--hd-cp-left) + 114px);
-}
-html.wk-hd #sb.sb-land.sb-flip.sb-cp-video .sb-cp-hband{
-  transform:rotate(180deg);
-}
-html.wk-hd #sb.sb-cp-video.sb-set-open .sb-cp-hband{
-  display:none !important;
 }
 /* 条内排版：心率 / 数字 / 单位 / 区间 / 走势 / 本次范围，一条读完，不加分隔线 */
 html.wk-hd #sb .sb-hband-heart{

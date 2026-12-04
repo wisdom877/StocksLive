@@ -126,9 +126,7 @@ html[data-theme="light"] #sb{
 #sb :is(.sb-back,.sb-cap,.sb-focus,.sb-hr,.sb-mlyr-side,.sb-mu-chip,.sb-mu-rail,.sb-mlyr-card,
         .sb-mu-ctl button,.sb-mup-back,.sb-mup-tabs button,.sb-mup-q input,
         .sb-set-btn,.sb-set-seg,.sb-set-step,.sb-set-sw,.sb-set-card,.sb-set-apply,
-        .sb-wo-zone,
-        .sb-cp-btn,.sb-cp-ok,.sb-cp-cancel,.sb-cp-link,.sb-cp-retry,.sb-cp-badge,.sb-cp-tip,
-        .sb-cp-hr,.sb-cp-cap){
+        .sb-wo-zone){
   -webkit-backdrop-filter:var(--sb-gls);
   backdrop-filter:var(--sb-gls);
 }
@@ -168,15 +166,13 @@ html[data-theme="light"] #sb{
 #sb .sb-set .sheet-body,
 #sb .sb-peek .sheet-body,
 #sb .sb-due .sheet-body,
-#sb .sb-mup .sheet-body,
-#sb .sb-cp-sheet .sheet-body{
+#sb .sb-mup .sheet-body{
   background:var(--sb-bg);
 }
 #sb .sb-set .sheet-body::before,
 #sb .sb-peek .sheet-body::before,
 #sb .sb-due .sheet-body::before,
-#sb .sb-mup .sheet-body::before,
-#sb .sb-cp-sheet .sheet-body::before{
+#sb .sb-mup .sheet-body::before{
   content:"";position:absolute;inset:-12%;z-index:0;pointer-events:none;
   background:var(--sb-amb-img,none) center/cover no-repeat;
   filter:blur(28px) saturate(1.15);
@@ -185,16 +181,14 @@ html[data-theme="light"] #sb{
 #sb.sb-amb-on .sb-set .sheet-body::before,
 #sb.sb-amb-on .sb-peek .sheet-body::before,
 #sb.sb-amb-on .sb-due .sheet-body::before,
-#sb.sb-amb-on .sb-mup .sheet-body::before,
-#sb.sb-amb-on .sb-cp-sheet .sheet-body::before{opacity:.30}
+#sb.sb-amb-on .sb-mup .sheet-body::before{opacity:.30}
 html[data-theme="light"] #sb.sb-amb-on .sb-set .sheet-body::before,
 html[data-theme="light"] #sb.sb-amb-on .sb-peek .sheet-body::before,
 html[data-theme="light"] #sb.sb-amb-on .sb-due .sheet-body::before,
-html[data-theme="light"] #sb.sb-amb-on .sb-mup .sheet-body::before,
-html[data-theme="light"] #sb.sb-amb-on .sb-cp-sheet .sheet-body::before{
+html[data-theme="light"] #sb.sb-amb-on .sb-mup .sheet-body::before{
   opacity:.30;filter:blur(28px) saturate(1.2) brightness(1.02);
 }
 @media (prefers-reduced-transparency: reduce){
   #sb .sb-set .sheet-body::before,#sb .sb-peek .sheet-body::before,#sb .sb-due .sheet-body::before,
-  #sb .sb-mup .sheet-body::before,#sb .sb-cp-sheet .sheet-body::before{display:none}
+  #sb .sb-mup .sheet-body::before{display:none}
 }

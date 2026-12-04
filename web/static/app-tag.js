@@ -129,7 +129,7 @@ function setDgTab(tab) {
 function startInboxPoll() {
   stopInboxPoll();
   inbox.poll = setInterval(async () => {
-    if ($("#digest").classList.contains("hidden") || document.hidden || window.__sbSolo) return;   // 车机专用档：资讯未读数也不拉
+    if ($("#digest").classList.contains("hidden") || document.hidden ) return;
     const d = await api(`news/unread-count?max_id=${inbox.maxId || 0}`).catch(() => null);
     if (!d) return;
     paintUnreadCount(Number(d.unread_total || 0));

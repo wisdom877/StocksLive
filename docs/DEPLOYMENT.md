@@ -4,7 +4,7 @@
 
 1. 把 `web/` 行情站点部署到一台 Linux 服务器；
 2. 配置 GitHub Actions，让每次 `main` 更新自动构建未签名 IPA；
-3. 在本机或 CI 里构建、签名、安装 iOS App，并配置 CarPlay。
+3. 在本机或 CI 里构建、签名、安装 iOS App。
 
 所有密码、App Key、MFi 私钥都不进 Git。生产凭据只放在服务器环境变量、本地 `tools/deploy.env` 或 GitHub Secrets 中。
 
@@ -206,7 +206,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://api.wisdomhqq.top/stocks/static
 https://api.wisdomhqq.top/stocks/
 ```
 
-检查登录、持仓、行情、待机页六页、CarPlay 第 7 页。
+检查登录、持仓、行情、待机页六页。
 
 ### 1.9 数据库备份
 
@@ -349,10 +349,9 @@ cd /path/to/StocksLive
 脚本会：
 
 1. 检查 `xcodegen`、`xcodebuild`
-2. 如果存在 `CARPLAY_CERT_B64 / CARPLAY_LEAF_B64 / CARPLAY_KEY_B64`，解码到 `App/CarPlay/Identity/`
-3. 生成 `StocksLive.xcodeproj`
-4. `xcodebuild archive`，关闭签名
-5. 组装 `Payload/`，补齐手表图标，打 IPA
+2. 生成 `StocksLive.xcodeproj`
+3. `xcodebuild archive`，关闭签名
+4. 组装 `Payload/`，补齐手表图标，打 IPA
 
 产物是**未签名**的，不能直接安装。
 
@@ -374,7 +373,6 @@ web-check（Ubuntu，5 秒）
         ↓
 build（macOS 15 Intel，约 2–4 分钟）
   ├─ brew install xcodegen
-  ├─ 注入三个 CarPlay Secret
   ├─ ./build-ipa.sh
   └─ upload-artifact: StocksLive-unsigned-ipa（保留 14 天）
 ```
@@ -385,21 +383,7 @@ build（macOS 15 Intel，约 2–4 分钟）
 GitHub → Actions → 对应 run → Artifacts → StocksLive-unsigned-ipa
 ```
 
-### 3.4 Secrets 配置
-
-仓库 Settings → Secrets and variables → Actions → New repository secret：
-
-```bash
-base64 < App/CarPlay/Identity/certificate.p7b | tr -d '\n'   # CARPLAY_CERT_B64
-base64 < App/CarPlay/Identity/leaf.cer        | tr -d '\n'   # CARPLAY_LEAF_B64
-base64 < App/CarPlay/Identity/private.x963    | tr -d '\n'   # CARPLAY_KEY_B64
-```
-
-三个 Secret 缺一不可；缺了仍能构建，但运行时 CarPlay 会报“配件身份缺失”。
-
-私钥只放在本机密码管理器 + GitHub Secrets。不要写进 README、Issue、聊天记录或 CI 日志。
-
-### 3.5 签名与安装
+### 3.4 签名与安装
 
 未签名 IPA 用以下任一方式重签：
 
@@ -415,75 +399,11 @@ base64 < App/CarPlay/Identity/private.x963    | tr -d '\n'   # CARPLAY_KEY_B64
 
 免费 Apple ID 7 天有效；付费开发者证书 1 年。Widget/锁屏扩展必须一起签，否则锁屏卡片不出现。
 
-### 3.6 签名前置：Access WiFi Information
-
-CarPlay 接收端要读当前 Wi-Fi SSID：
-
-1. Apple Developer → Certificates, Identifiers & Profiles → Identifiers
-2. 选择 `com.example.stocks`
-3. 勾选 **Access WiFi Information**
-4. 重新生成 mobileprovision
-5. 用新描述文件重签
-
-`App/StocksLive.entitlements` 已包含：
-
-```xml
-<key>com.apple.developer.networking.wifi-info</key>
-<true/>
-```
-
-没有这个权限时，App 读不到 SSID，CarPlay 页会退化为手动输入 Wi-Fi。
+---
 
 ---
 
-## 四、CarPlay 接收端
-
-### 4.1 它怎么工作
-
-```text
-iPhone（发送端） ── Wi-Fi ──> 本机 App（接收端）
-                               ├─ CoreAccessories 虚拟配件端点
-                               ├─ iAP2 0xAA00 证书链 / 0xAA05 认证
-                               ├─ RTSP + H.264
-                               └─ AVSampleBufferDisplayLayer + 触控回传
-```
-
-接收端必须有一个可被发送端路由到的局域网 IPv4，并监听 RTSP/媒体端口。因此：
-
-- 可以用路由器、车机 Wi-Fi、另一台手机热点；
-- 网络可以完全没有互联网；
-- **不能**用本机自己开热点替代加入 Wi-Fi；
-- **不能**用蜂窝数据替代；
-- 同一台 iPhone 既当发送端又当接收端，USB 也不行（host/device 角色冲突）。
-
-### 4.2 启动顺序
-
-1. iPhone 加入一个 Wi-Fi；
-2. 打开 App → 待机第 7 页；
-3. 长按 `Hello CarPlay!` 1 秒；
-4. 首次会弹 Wi-Fi 凭据层；已保存则直接启动；
-5. 画面出现后，原生关闭叉号在 CarPlay 圆角界面外侧右上。
-
-### 4.3 验证日志
-
-Xcode Devices → Console，过滤 `[CarPlay]`。正常链路应出现：
-
-```text
-0xAA00 → 0xAA05 → 0x1D02 → 0x4300 → RECORD
-```
-
-只看到 `0xAA00` 就停：检查证书链、私钥、设备时间、Wi-Fi 是否同一网段。
-看到 `RECORD` 但没有画面：检查 H.264 解码、`AVSampleBufferDisplayLayer`、内存压力。
-
-### 4.4 合规边界
-
-- 上游 CarWithin 为 AGPL-3.0-only，核心文件 GPL-3.0-or-later；再分发前确认许可证义务。
-- MFi 证书/私钥只用于本机自签测试，不要公开分发 IPA。
-- App 使用私有 `CoreAccessories` 接口，系统升级可能失效。
-
----
-
-## 五、日常发布流程
+## 四、日常发布流程
 
 ### Web 更新
 
@@ -517,24 +437,21 @@ git push origin main
 - [ ] `web-check` 绿
 - [ ] IPA 构建绿
 - [ ] 新构建号大于已安装版本，或先卸载旧 App
-- [ ] CarPlay 第 7 页长按可启动
 - [ ] 待机六页数据正常
 - [ ] 登录、行情、持仓页面正常
 - [ ] 服务器 `data/` 已备份
-- [ ] 没有把 `Identity/`、`auth.json`、`appkey`、keystore、`deploy.env` 提交进 Git
+- [ ] 没有把 `auth.json`、`appkey`、keystore、`deploy.env` 提交进 Git
 
 ---
 
-## 六、故障速查
+## 五、故障速查
 
 | 问题 | 处理 |
 | --- | --- |
-| Actions 找不到 Secret | Settings → Secrets 检查三个名字完全一致 |
 | `xcodegen: command not found` | 本地 `brew install xcodegen`；CI 已自动安装 |
 | IPA 安装提示版本更低 | 删除旧 App，或提高 `CURRENT_PROJECT_VERSION` |
 | App 白屏 | 检查 `WebViewController.homeURL`、ATS 例外、HTTPS 证书 |
 | 待机长按没反应 | 强制退出 App 重开；确认最新 JS 已加载；看 Console 报错 |
-| CarPlay 启动失败 | 看第 7 页小字提示；常见是未连 Wi-Fi、缺 Identity、App ID 没开 WiFi 权限 |
 | 服务器 502 | `systemctl status stock-site`；`curl 127.0.0.1:8100` |
 | 数据库锁 | 确认只有一个 uvicorn worker；停服务后备份/恢复 |
 | nginx 静态 404 | `alias` 路径必须指到 `web/static/`，末尾带 `/` |
