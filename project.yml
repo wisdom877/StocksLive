@@ -21,6 +21,9 @@ targets:
     platform: iOS
     sources:
       - path: App
+        excludes:
+          - WebViewController.swift
+          - BootSplashView.swift
       - path: Shared
       - path: Native
     settings:

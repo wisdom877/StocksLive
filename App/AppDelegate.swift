@@ -4,7 +4,9 @@ import UserNotifications
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControlling, UNUserNotificationCenterDelegate {
     var window: UIWindow?
+    #if !NATIVE_UI
     private weak var web: WebViewController?
+    #endif
     /// 默认竖屏；待机页打开时切成横屏，退出待机再切回来
     private var lockLandscape = false
 
@@ -60,7 +62,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         window.backgroundColor = .systemBackground
         window.makeKeyAndVisible()
         self.window = window
+        #if !NATIVE_UI
         self.web = vc as? WebViewController
+        #endif
 
         // 到点提醒走系统通知：锁屏 / App 不在前台也能响，声音用系统提示音
         let center = UNUserNotificationCenter.current()
@@ -82,11 +86,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         if let id = response.notification.request.content.userInfo["id"] as? String {
+            #if NATIVE_UI
+            AlarmRouter.shared.deliver(id)
+            #else
             if let w = self.web {
                 DispatchQueue.main.async { w.deliverAlarm(id) }
             } else {
                 AlarmRouter.shared.deliver(id)
             }
+            #endif
         }
         completionHandler()
     }
