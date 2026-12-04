@@ -21,22 +21,32 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * 行情（对应 web 端首屏）：自选 / 持仓 / 全部 + 组合汇总 + 搜索 + 排序 + 分组。
- * 数据 /api/v1/board，搜索 /api/v1/search。
+ * 行情（对应 iOS / 网页第一页）：
+ *   一级：我的持仓 / 自选 / 市场
+ *   市场：行情（指数 + 跨市场 + 排行） / 板块（今/昨热门） / 分析
+ * 数据：/board、/dashboard、/rank、/heat、/global-markets、/search、/groups、/stocks
  */
 public class QuotePage extends Page {
 
     private JSONObject board;
-    private String bucket = "watch";
+    private String bucket = "mine";        // mine | watch | market
+    private String marketTab = "quote";    // quote | hot
+    private String xmkt = "a";             // a | hk | us | global
+    private int rankBy = 0;                // 0 涨幅 1 成交额 2 换手
     private String loadErr;
     private boolean loading;
+
+    private JSONObject dash, rank, heat, global;
+    private boolean marketLoading;
+    private String marketErr;
 
     private EditText search;
     private LinearLayout hitsHolder;
     private String query = "";
     private JSONArray hits;
     private boolean searching;
-    private int sortMode = 0;   // 0 默认 1 涨幅 2 市值 3 名称
+    private int sortMode = 0;              // 0 默认 1 涨幅 2 市值 3 名称
+    private JSONArray groups;
     private final Handler debounce = new Handler(Looper.getMainLooper());
 
     QuotePage(android.app.Activity a) { super(a); }
@@ -45,39 +55,48 @@ public class QuotePage extends Page {
 
     @Override
     View headerAction() {
-        return actionBtn("刷新", v -> { board = null; load(); });
+        return actionBtn("刷新", v -> { board = null; dash = rank = heat = global = null; load(); });
     }
 
     @Override
     void render() {
         clearBody();
+        body.addView(searchCard());
+        body.addView(segRow());
+
+        if (bucket.equals("market")) {
+            renderMarket();
+            return;
+        }
         if (board == null) {
-            if (loading) { addEmpty("加载中…"); return; }
             if (loadErr != null) {
                 LinearLayout card = Ui.cardView(c);
                 card.addView(Ui.sub(c, "读取失败：" + loadErr));
                 TextView retry = Ui.tv(c, "重试", Tokens.FS_SUB, Ui.text(c), true);
                 retry.setPadding(0, Ui.dp(c, 10), 0, 0);
-                retry.setOnClickListener(v -> load());
+                retry.setOnClickListener(v -> { loadErr = null; load(); });
                 card.addView(retry);
                 body.addView(card);
-                return;
+            } else {
+                addEmpty("加载中…");
+                load();
             }
-            load();
             return;
         }
-
-        body.addView(searchCard());
-
-        LinearLayout seg = Ui.row(c);
-        seg.setPadding(0, 0, 0, Ui.dp(c, 8));
-        seg.addView(pill("自选", "watch"));
-        seg.addView(pill("持仓", "hold"));
-        seg.addView(pill("全部", "all"));
-        body.addView(seg);
-
-        body.addView(summaryCard());
+        if (bucket.equals("mine")) body.addView(summaryCard());
+        if (bucket.equals("watch")) body.addView(watchBar());
         body.addView(listCard());
+    }
+
+    private LinearLayout segRow() {
+        LinearLayout seg = Ui.row(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.bottomMargin = Ui.dp(c, 10);
+        seg.setLayoutParams(lp);
+        seg.addView(pill("我的持仓", "mine", bucket.equals("mine")));
+        seg.addView(pill("自选", "watch", bucket.equals("watch")));
+        seg.addView(pill("市场", "market", bucket.equals("market")));
+        return seg;
     }
 
     // ---------------- 搜索 ----------------
@@ -85,7 +104,7 @@ public class QuotePage extends Page {
     private View searchCard() {
         LinearLayout wrap = Ui.column(c);
         LinearLayout card = Ui.cardView(c);
-        card.setPadding(Ui.dp(c, 12), Ui.dp(c, 8), Ui.dp(c, 12), Ui.dp(c, 8));
+        card.setPadding(Ui.dp(c, 12), Ui.dp(c, 4), Ui.dp(c, 12), Ui.dp(c, 4));
         LinearLayout row = Ui.row(c);
         row.addView(Ui.tv(c, "⌕", 16, Ui.muted(c), false));
         search = new EditText(c);
@@ -96,10 +115,9 @@ public class QuotePage extends Page {
         search.setSingleLine(true);
         search.setInputType(InputType.TYPE_CLASS_TEXT);
         search.setBackground(null);
-        search.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), 0, Ui.dp(c, 6));
+        search.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), 0, Ui.dp(c, 8));
         search.setText(query);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, -2, 1f);
-        search.setLayoutParams(slp);
+        search.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
         search.setOnEditorActionListener((v, a, e) -> { doSearch(query); return true; });
         Sheet.watch(search, text -> {
             query = text;
@@ -109,7 +127,7 @@ public class QuotePage extends Page {
         });
         row.addView(search);
         TextView clr = Ui.tv(c, "清", Tokens.FS_SUB, Ui.muted(c), false);
-        clr.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), 0, Ui.dp(c, 6));
+        clr.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), 0, Ui.dp(c, 8));
         clr.setOnClickListener(v -> { query = ""; search.setText(""); hits = null; searching = false; fillHits(); });
         row.addView(clr);
         card.addView(row);
@@ -120,7 +138,6 @@ public class QuotePage extends Page {
         return wrap;
     }
 
-    /** 只重绘结果区，不动输入框（否则每敲一个字就丢焦点）。 */
     private void fillHits() {
         if (hitsHolder == null) return;
         hitsHolder.removeAllViews();
@@ -133,27 +150,21 @@ public class QuotePage extends Page {
         searching = true;
         fillHits();
         Net.get(c, "/api/v1/search?q=" + URLEncoder.encode(q), new Net.Cb() {
-            @Override public void ok(JSONObject o) {
-                searching = false;
-                hits = o.optJSONArray("items");
-                fillHits();
-            }
-            @Override public void fail(String m) {
-                searching = false;
-                hits = new JSONArray();
-                fillHits();
-            }
+            @Override public void ok(JSONObject o) { searching = false; hits = o.optJSONArray("items"); fillHits(); }
+            @Override public void fail(String m) { searching = false; hits = new JSONArray(); fillHits(); }
         });
     }
 
     private View hitCard() {
         LinearLayout card = Ui.cardView(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(c, 8);
+        card.setLayoutParams(lp);
         if (searching) { card.addView(Ui.sub(c, "搜索中…")); return card; }
         if (hits == null || hits.length() == 0) {
             card.addView(Ui.sub(c, "没有匹配「" + query + "」的标的"));
             return card;
         }
-        card.addView(Ui.mini(c, "命中 " + hits.length() + " 条"));
         for (int i = 0; i < hits.length(); i++) {
             final JSONObject s = hits.optJSONObject(i);
             if (s == null) continue;
@@ -162,40 +173,38 @@ public class QuotePage extends Page {
             r.setPadding(0, Ui.dp(c, 10), 0, Ui.dp(c, 10));
             LinearLayout left = Ui.column(c);
             left.addView(Ui.tv(c, s.optString("name"), Tokens.FS_BODY, Ui.text(c), true));
-            left.addView(Ui.mini(c, s.optString("code") + " · " + s.optString("market", "").toUpperCase()));
+            left.addView(Ui.mini(c, s.optString("code")));
             r.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
-            double pct = s.optDouble("pct", 0);
-            r.addView(Ui.pctChip(c, pct));
+            r.addView(Ui.pctChip(c, s.optDouble("pct", 0)));
             r.setOnClickListener(v -> open(s));
             card.addView(r);
         }
         return card;
     }
 
-    // ---------------- 汇总与列表 ----------------
+    // ---------------- 汇总 / 列表 ----------------
 
     private View summaryCard() {
         LinearLayout card = Ui.cardView(c);
         JSONObject sum = board.optJSONObject("sum");
         JSONObject mkt = board.optJSONObject("market");
         LinearLayout top = Ui.row(c);
-        top.addView(Ui.tv(c, "组合", Tokens.FS_SUB, Ui.muted(c), false), new LinearLayout.LayoutParams(0, -2, 1f));
         String st = mkt == null ? "" : mkt.optString("text", "");
-        TextView chip = Ui.mini(c, st);
-        chip.setBackground(Ui.round(c, Ui.dark(c) ? 0x1AFFFFFF : 0x0F000000, 8));
-        chip.setPadding(Ui.dp(c, 8), Ui.dp(c, 3), Ui.dp(c, 8), Ui.dp(c, 3));
-        top.addView(chip);
+        if (!st.isEmpty()) {
+            TextView chip = Ui.mini(c, st);
+            chip.setBackground(Ui.round(c, Ui.dark(c) ? 0x1AFFFFFF : 0x0F000000, 8));
+            chip.setPadding(Ui.dp(c, 8), Ui.dp(c, 3), Ui.dp(c, 8), Ui.dp(c, 3));
+            top.addView(chip);
+        }
         card.addView(top);
-
         if (sum != null) {
             LinearLayout mv = Ui.row(c);
             LinearLayout.LayoutParams mvlp = Ui.lp(-1, -2);
-            mvlp.topMargin = Ui.dp(c, 12);
+            mvlp.topMargin = st.isEmpty() ? 0 : Ui.dp(c, 12);
             mv.setLayoutParams(mvlp);
             mv.addView(kv("总市值", Fmt.money(sum.optDouble("mv", 0)), Ui.text(c)));
             mv.addView(kv("今日", Fmt.signed(sum.optDouble("today", 0)), pair(sum.optDouble("today", 0))));
-            mv.addView(kv("盈亏", Fmt.signed(sum.optDouble("pnl", 0)) + " / " + Fmt.signed(sum.optDouble("pct", 0)) + "%",
-                    pair(sum.optDouble("pnl", 0))));
+            mv.addView(kv("盈亏", Fmt.signed(sum.optDouble("pnl", 0)), pair(sum.optDouble("pnl", 0))));
             card.addView(mv);
         }
         return card;
@@ -213,70 +222,70 @@ public class QuotePage extends Page {
         return col;
     }
 
-    private View listCard() {
-        LinearLayout wrap = Ui.column(c);
-        LinearLayout sortRow = Ui.row(c);
-        sortRow.setPadding(0, 0, 0, Ui.dp(c, 8));
+    /** 自选顶部：分组 + 排序。 */
+    private View watchBar() {
+        LinearLayout bar = Ui.row(c);
+        LinearLayout.LayoutParams blp = Ui.lp(-1, -2);
+        blp.bottomMargin = Ui.dp(c, 8);
+        bar.setLayoutParams(blp);
+        TextView grp = Ui.tv(c, groupsLabel(), Tokens.FS_SUB, Ui.muted(c), false);
+        grp.setBackground(Ui.roundStroke(c, 0, 999, Ui.line(c), 0.5f));
+        grp.setPadding(Ui.dp(c, 12), Ui.dp(c, 6), Ui.dp(c, 12), Ui.dp(c, 6));
+        grp.setOnClickListener(v -> openGroups());
+        bar.addView(grp);
+        bar.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1f));
         String[] names = {"默认", "涨幅", "市值", "名称"};
         for (int i = 0; i < names.length; i++) {
             final int mode = i;
-            TextView t = Ui.pill(c, names[i], sortMode == mode);
-            t.setMinHeight(Ui.dp(c, 28));
-            t.setTextSize(Tokens.FS_MINI);
+            TextView t = Ui.tv(c, names[i], Tokens.FS_MINI, sortMode == mode ? Ui.text(c) : Ui.muted(c), sortMode == mode);
+            t.setPadding(Ui.dp(c, 8), Ui.dp(c, 6), Ui.dp(c, 8), Ui.dp(c, 6));
             t.setOnClickListener(v -> { sortMode = mode; render(); });
-            sortRow.addView(t);
+            bar.addView(t);
         }
-        wrap.addView(sortRow);
+        return bar;
+    }
 
+    private String groupsLabel() {
+        JSONObject mine = board == null ? null : board.optJSONObject("filters");
+        String g = mine == null ? "" : mine.optString("group_name", "");
+        return g.isEmpty() ? "分组" : g;
+    }
+
+    private View listCard() {
+        LinearLayout wrap = Ui.column(c);
         JSONArray arr = board.optJSONArray("stocks");
         List<JSONObject> rows = new ArrayList<>();
+        String want = bucket.equals("mine") ? "hold" : "watch";
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject s = arr.optJSONObject(i);
                 if (s == null) continue;
-                String bk = s.optString("bucket", "");
-                if (bucket.equals("all") || bk.equals(bucket)) rows.add(s);
+                if (want.equals(s.optString("bucket", ""))) rows.add(s);
             }
         }
         sort(rows);
         if (rows.isEmpty()) {
             LinearLayout card = Ui.cardView(c);
-            card.addView(Ui.sub(c, bucket.equals("hold") ? "还没有持仓" : "还没有自选"));
+            card.addView(Ui.sub(c, bucket.equals("mine") ? "还没有持仓，长按自选可改为持仓" : "自选还是空的，用上面的搜索添加"));
             wrap.addView(card);
             return wrap;
         }
-
-        if (bucket.equals("all")) {
-            String lastBucket = "";
-            LinearLayout card = null;
-            for (int i = 0; i < rows.size(); i++) {
-                JSONObject s = rows.get(i);
-                String bk = s.optString("bucket", "");
-                if (!bk.equals(lastBucket)) {
-                    if (card != null) wrap.addView(card);
-                    TextView h = Ui.mini(c, bk.equals("hold") ? "持仓" : "自选");
-                    h.setPadding(0, Ui.dp(c, 4), 0, Ui.dp(c, 6));
-                    wrap.addView(h);
-                    card = Ui.cardView(c);
-                    card.setPadding(0, Ui.dp(c, 2), 0, Ui.dp(c, 2));
-                    lastBucket = bk;
-                }
-                card.addView(row(s));
-                if (i < rows.size() - 1) {
-                    JSONObject nx = rows.get(i + 1);
-                    if (nx.optString("bucket", "").equals(bk)) card.addView(divider());
-                }
+        LinearLayout card = Ui.cardView(c);
+        card.setPadding(0, Ui.dp(c, 2), 0, Ui.dp(c, 2));
+        String lastGroup = null;
+        for (int i = 0; i < rows.size(); i++) {
+            JSONObject s = rows.get(i);
+            String g = s.optString("group_name", "");
+            if (!g.equals(lastGroup == null ? "" : lastGroup)) {
+                TextView h = Ui.mini(c, g.isEmpty() ? "未分组" : g);
+                h.setPadding(Ui.dp(c, 14), Ui.dp(c, 10), Ui.dp(c, 14), Ui.dp(c, 2));
+                card.addView(h);
+                lastGroup = g;
             }
-            if (card != null) wrap.addView(card);
-        } else {
-            LinearLayout card = Ui.cardView(c);
-            card.setPadding(0, Ui.dp(c, 2), 0, Ui.dp(c, 2));
-            for (int i = 0; i < rows.size(); i++) {
-                card.addView(row(rows.get(i)));
-                if (i < rows.size() - 1) card.addView(divider());
-            }
-            wrap.addView(card);
+            card.addView(row(s));
+            if (i < rows.size() - 1) card.addView(divider());
         }
+        wrap.addView(card);
         setState(rows.size() + " 只");
         return wrap;
     }
@@ -301,18 +310,17 @@ public class QuotePage extends Page {
         return d;
     }
 
-    private TextView pill(String label, String key) {
-        boolean on = bucket.equals(key);
+    private TextView pill(String label, String key, boolean on) {
         TextView t = Ui.tv(c, label, Tokens.FS_SUB, on ? (Ui.dark(c) ? Color.BLACK : Color.WHITE) : Ui.text(c), on);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(Ui.dp(c, 16), 0, Ui.dp(c, 16), 0);
+        t.setPadding(0, 0, 0, 0);
         t.setMinHeight(Ui.dp(c, 34));
         t.setBackground(on ? Ui.round(c, Ui.dark(c) ? 0xFFF5F5F7 : 0xFF1D1D1F, 999)
                 : Ui.roundStroke(c, 0, 999, Ui.line(c), 0.5f));
-        LinearLayout.LayoutParams lp = Ui.lp(-2, Ui.dp(c, 34));
-        lp.rightMargin = Ui.dp(c, 8);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(c, 34), 1f);
+        lp.rightMargin = Ui.dp(c, 6);
         t.setLayoutParams(lp);
-        t.setOnClickListener(v -> { bucket = key; render(); });
+        t.setOnClickListener(v -> { bucket = key; if (key.equals("market") && dash == null) loadMarket(); render(); });
         return t;
     }
 
@@ -362,6 +370,7 @@ public class QuotePage extends Page {
         r.addView(right);
 
         r.setOnClickListener(v -> open(s));
+        r.setOnLongClickListener(v -> { openStockEditor(s); return true; });
         return r;
     }
 
@@ -370,6 +379,372 @@ public class QuotePage extends Page {
         it.putExtra("code", s.optString("code"));
         it.putExtra("name", s.optString("name"));
         c.startActivity(it);
+    }
+
+    // ---------------- 市场 ----------------
+
+    private void renderMarket() {
+        LinearLayout seg = Ui.row(c);
+        LinearLayout.LayoutParams slp = Ui.lp(-1, -2);
+        slp.bottomMargin = Ui.dp(c, 10);
+        seg.setLayoutParams(slp);
+        seg.addView(subChip("行情", marketTab.equals("quote"), () -> { marketTab = "quote"; render(); }));
+        seg.addView(subChip("板块", marketTab.equals("hot"), () -> { marketTab = "hot"; render(); }));
+        seg.addView(subChip("分析", marketTab.equals("analysis"), () -> { marketTab = "analysis"; render(); }));
+        body.addView(seg);
+
+        if (marketErr != null && dash == null) {
+            LinearLayout card = Ui.cardView(c);
+            card.addView(Ui.sub(c, "读取失败：" + marketErr));
+            TextView retry = Ui.tv(c, "重试", Tokens.FS_SUB, Ui.text(c), true);
+            retry.setPadding(0, Ui.dp(c, 10), 0, 0);
+            retry.setOnClickListener(v -> { marketErr = null; loadMarket(); render(); });
+            card.addView(retry);
+            body.addView(card);
+            return;
+        }
+        if (dash == null) { addEmpty("加载中…"); loadMarket(); return; }
+
+        if (marketTab.equals("hot")) { renderHeat(); return; }
+        if (marketTab.equals("analysis")) { renderAnalysis(); return; }
+        renderQuoteMarket();
+    }
+
+    private TextView subChip(String label, boolean on, Runnable r) {
+        TextView t = Ui.tv(c, label, Tokens.FS_MINI, on ? Ui.text(c) : Ui.muted(c), on);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(Ui.dp(c, 14), Ui.dp(c, 7), Ui.dp(c, 14), Ui.dp(c, 7));
+        t.setBackground(on ? Ui.round(c, Ui.dark(c) ? 0x1FFFFFFF : 0x14000000, 999)
+                : Ui.round(c, 0x00000000, 999));
+        LinearLayout.LayoutParams lp = Ui.lp(-2, -2);
+        lp.rightMargin = Ui.dp(c, 8);
+        t.setLayoutParams(lp);
+        t.setOnClickListener(v -> r.run());
+        return t;
+    }
+
+    private void renderQuoteMarket() {
+        JSONArray idx = dash.optJSONArray("idx");
+        if (idx != null) {
+            LinearLayout card = Ui.cardView(c);
+            LinearLayout grid = Ui.row(c);
+            for (int i = 0; i < idx.length(); i++) {
+                JSONObject o = idx.optJSONObject(i);
+                if (o == null) continue;
+                LinearLayout cell = Ui.column(c);
+                cell.addView(Ui.mini(c, o.optString("n")));
+                cell.addView(Ui.num(c, Fmt.price(o.optDouble("v")), 16, Ui.text(c), true));
+                cell.addView(Ui.num(c, Fmt.pct(o.optDouble("p")), Tokens.FS_MINI,
+                        o.optDouble("p") >= 0 ? Tokens.UP : Tokens.DOWN, false));
+                grid.addView(cell, new LinearLayout.LayoutParams(0, -2, 1f));
+            }
+            card.addView(grid);
+            body.addView(card);
+        }
+
+        // 跨市场
+        body.addView(sectionRow("跨市场", null));
+        LinearLayout xrow = Ui.row(c);
+        String[][] xm = {{"a", "A股"}, {"hk", "港股"}, {"us", "美股"}, {"global", "全球"}};
+        for (String[] x : xm) {
+            final String key = x[0];
+            xrow.addView(subChip(x[1], xmkt.equals(key), () -> { xmkt = key; render(); }));
+        }
+        body.addView(xrow);
+        body.addView(globalCard());
+
+        // 排行
+        body.addView(sectionRow("排行", rank == null ? null : rank.optString("date", "")));
+        LinearLayout rrow = Ui.row(c);
+        String[] by = {"涨幅", "成交额", "换手"};
+        for (int i = 0; i < by.length; i++) {
+            final int k = i;
+            rrow.addView(subChip(by[i], rankBy == k, () -> { rankBy = k; rank = null; loadMarket(); render(); }));
+        }
+        body.addView(rrow);
+        body.addView(rankCard());
+    }
+
+    private View sectionRow(String title, String sub) {
+        LinearLayout row = Ui.row(c);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2);
+        lp.topMargin = Ui.dp(c, 16);
+        lp.bottomMargin = Ui.dp(c, 8);
+        row.setLayoutParams(lp);
+        row.addView(Ui.tv(c, title, Tokens.FS_SUB, Ui.muted(c), true), new LinearLayout.LayoutParams(0, -2, 1f));
+        if (sub != null && !sub.isEmpty()) row.addView(Ui.mini(c, sub));
+        return row;
+    }
+
+    private View globalCard() {
+        LinearLayout card = Ui.cardView(c);
+        JSONArray arr = global == null ? null : global.optJSONArray(xmkt);
+        if (arr == null || arr.length() == 0) {
+            card.addView(Ui.mini(c, "暂无数据"));
+            return card;
+        }
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            LinearLayout row = Ui.row(c);
+            row.setPadding(0, Ui.dp(c, 8), 0, Ui.dp(c, 8));
+            row.addView(Ui.body(c, o.optString("name")), new LinearLayout.LayoutParams(0, -2, 1f));
+            row.addView(Ui.num(c, Fmt.price(o.optDouble("price")), Tokens.FS_BODY, Ui.text(c), true));
+            TextView pc = Ui.num(c, " " + Fmt.pct(o.optDouble("pct")), Tokens.FS_MINI,
+                    o.optDouble("pct") >= 0 ? Tokens.UP : Tokens.DOWN, false);
+            pc.setPadding(Ui.dp(c, 10), 0, 0, 0);
+            row.addView(pc);
+            card.addView(row);
+        }
+        return card;
+    }
+
+    private View rankCard() {
+        LinearLayout card = Ui.cardView(c);
+        JSONArray items = rank == null ? null : rank.optJSONArray("items");
+        if (items == null || items.length() == 0) {
+            card.addView(Ui.mini(c, "榜单暂无数据（非交易日或服务端还没跑当日报表）"));
+            return card;
+        }
+        for (int i = 0; i < Math.min(items.length(), 40); i++) {
+            final JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            LinearLayout row = Ui.row(c);
+            row.setPadding(0, Ui.dp(c, 9), 0, Ui.dp(c, 9));
+            TextView no = Ui.num(c, String.valueOf(i + 1), Tokens.FS_MINI, Ui.muted(c), false);
+            no.setLayoutParams(Ui.lp(Ui.dp(c, 24), -2));
+            row.addView(no);
+            LinearLayout left = Ui.column(c);
+            left.addView(Ui.body(c, o.optString("name")));
+            left.addView(Ui.mini(c, o.optString("code")));
+            row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+            double pct = o.optDouble("pct", 0);
+            row.addView(Ui.num(c, Fmt.pct(pct), Tokens.FS_BODY, pct >= 0 ? Tokens.UP : Tokens.DOWN, true));
+            row.setOnClickListener(v -> open(o));
+            card.addView(row);
+        }
+        return card;
+    }
+
+    private void renderHeat() {
+        JSONArray items = heat == null ? null : heat.optJSONArray("items");
+        if (items == null || items.length() == 0) { addEmpty("板块热度暂无数据"); return; }
+        LinearLayout card = Ui.cardView(c);
+        for (int i = 0; i < Math.min(items.length(), 40); i++) {
+            final JSONObject o = items.optJSONObject(i);
+            if (o == null) continue;
+            LinearLayout row = Ui.row(c);
+            row.setPadding(0, Ui.dp(c, 9), 0, Ui.dp(c, 9));
+            TextView no = Ui.num(c, String.valueOf(o.optInt("rank", i + 1)), Tokens.FS_MINI, Ui.muted(c), false);
+            no.setLayoutParams(Ui.lp(Ui.dp(c, 24), -2));
+            row.addView(no);
+            LinearLayout left = Ui.column(c);
+            left.addView(Ui.body(c, o.optString("name")));
+            String tag = o.optString("tag", "");
+            left.addView(Ui.mini(c, o.optString("code") + (tag.isEmpty() ? "" : " · " + (tag.length() > 20 ? tag.substring(0, 20) + "…" : tag))));
+            row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+            double pct = o.optDouble("pct", 0);
+            row.addView(Ui.num(c, Fmt.pct(pct), Tokens.FS_BODY, pct >= 0 ? Tokens.UP : Tokens.DOWN, true));
+            row.setOnClickListener(v -> open(o));
+            card.addView(row);
+        }
+        body.addView(card);
+    }
+
+    private void renderAnalysis() {
+        JSONObject hold = dash.optJSONObject("hold");
+        LinearLayout card = Ui.cardView(c);
+        if (hold == null) { card.addView(Ui.mini(c, "暂无组合数据")); body.addView(card); return; }
+        LinearLayout r = Ui.row(c);
+        r.addView(kv("市值", Fmt.money(hold.optDouble("mv")), Ui.text(c)));
+        r.addView(kv("浮动盈亏", hold.isNull("pnl") ? "—" : Fmt.signed(hold.optDouble("pnl")),
+                pair(hold.optDouble("pnl"))));
+        r.addView(kv("今日", hold.isNull("today") ? "—" : Fmt.pct(hold.optDouble("today")),
+                pair(hold.optDouble("today"))));
+        card.addView(r);
+        card.addView(Ui.mini(c, hold.optInt("n") + " 只 · 成本 " + Fmt.money(hold.optDouble("cost"))));
+        body.addView(card);
+
+        JSONArray todo = dash.optJSONArray("todo");
+        if (todo != null && todo.length() > 0) {
+            body.addView(sectionRow("待处理", null));
+            LinearLayout tc = Ui.cardView(c);
+            for (int i = 0; i < todo.length(); i++) {
+                JSONObject o = todo.optJSONObject(i);
+                if (o == null) continue;
+                LinearLayout row = Ui.row(c);
+                row.setPadding(0, Ui.dp(c, 8), 0, Ui.dp(c, 8));
+                row.addView(Ui.body(c, o.optString("t")), new LinearLayout.LayoutParams(0, -2, 1f));
+                row.addView(Ui.mini(c, o.optString("sub")));
+                tc.addView(row);
+            }
+            body.addView(tc);
+        }
+    }
+
+    private void loadMarket() {
+        if (marketLoading || dash != null) return;
+        marketLoading = true;
+        Net.get(c, "/api/v1/dashboard", new Net.Cb() {
+            @Override public void ok(JSONObject b) { dash = b; marketLoading = false; if (bucket.equals("market")) render(); }
+            @Override public void fail(String m) { marketLoading = false; marketErr = m; if (bucket.equals("market")) render(); }
+        });
+        Net.get(c, "/api/v1/global-markets", new Net.Cb() {
+            @Override public void ok(JSONObject b) { global = b; if (bucket.equals("market")) render(); }
+            @Override public void fail(String m) { }
+        });
+        Net.get(c, rankPath(), new Net.Cb() {
+            @Override public void ok(JSONObject b) { rank = b; if (bucket.equals("market")) render(); }
+            @Override public void fail(String m) { rank = new JSONObject(); if (bucket.equals("market")) render(); }
+        });
+        Net.get(c, "/api/v1/heat", new Net.Cb() {
+            @Override public void ok(JSONObject b) { heat = b; if (bucket.equals("market")) render(); }
+            @Override public void fail(String m) { }
+        });
+    }
+
+    private String rankPath() {
+        String by = rankBy == 0 ? "pct" : rankBy == 1 ? "amount" : "turnover";
+        return "/api/v1/rank?by=" + by + "&n=40";
+    }
+
+    // ---------------- 编辑 / 分组 ----------------
+
+    private void openStockEditor(final JSONObject s) {
+        if (groups == null) {
+            Net.get(c, "/api/v1/groups", new Net.Cb() {
+                @Override public void ok(JSONObject b) { groups = b.optJSONArray("items"); openStockEditor(s); }
+                @Override public void fail(String m) { groups = new JSONArray(); openStockEditor(s); }
+            });
+            return;
+        }
+        LinearLayout form = Ui.column(c);
+        form.addView(Ui.mini(c, s.optString("code") + " · " + s.optString("name")));
+        EditText shares = Sheet.field(c, form, "持股数", "0 表示只观察", trimNum(s.optDouble("shares", 0)), false);
+        shares.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText cost = Sheet.field(c, form, "成本价", "可留空", s.isNull("cost") ? "" : trimNum(s.optDouble("cost")), false);
+        cost.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText note = Sheet.field(c, form, "备注", "一句话", s.optString("note", ""), true);
+
+        form.addView(Ui.mini(c, "分组"));
+        LinearLayout strip = Ui.row(c);
+        final Integer[] pick = {s.isNull("group_id") ? null : s.optInt("group_id")};
+        List<String> labels = new ArrayList<>();
+        final List<Integer> ids = new ArrayList<>();
+        labels.add("未分组"); ids.add(null);
+        if (groups != null) {
+            for (int i = 0; i < groups.length(); i++) {
+                JSONObject g = groups.optJSONObject(i);
+                if (g == null) continue;
+                labels.add(g.optString("name")); ids.add(g.optInt("id"));
+            }
+        }
+        TextView[] chips = new TextView[labels.size()];
+        for (int i = 0; i < labels.size(); i++) {
+            final int idx = i;
+            boolean on = (pick[0] == null && ids.get(i) == null) || (pick[0] != null && pick[0].equals(ids.get(i)));
+            chips[i] = Ui.pill(c, labels.get(i), on);
+            LinearLayout.LayoutParams lp = Ui.lp(-2, -2);
+            lp.rightMargin = Ui.dp(c, 8);
+            lp.topMargin = Ui.dp(c, 8);
+            chips[i].setLayoutParams(lp);
+            chips[i].setOnClickListener(v -> {
+                pick[0] = ids.get(idx);
+                for (int j = 0; j < chips.length; j++)
+                    chips[j].setBackground(Ui.round(c, j == idx ? Ui.text(c) : Ui.line(c), 999));
+            });
+            strip.addView(chips[i]);
+        }
+        form.addView(strip);
+
+        LinearLayout ops = Ui.row(c);
+        ops.setPadding(0, Ui.dp(c, 14), 0, 0);
+        TextView del = Ui.tv(c, "移出自选", Tokens.FS_SUB, Tokens.DOWN, false);
+        del.setOnClickListener(v -> Sheet.show(c, "移出「" + s.optString("name") + "」？", "会连带删除该股备注与标签。",
+                Ui.column(c), "移出", () -> Net.del(c, "/api/v1/stocks/" + s.optString("code"), new Net.Cb() {
+                    @Override public void ok(JSONObject b) { Toastx.show(c, "已移出"); board = null; load(); }
+                    @Override public void fail(String m) { Toastx.show(c, m); }
+                })));
+        ops.addView(del, new LinearLayout.LayoutParams(0, -2, 1f));
+        form.addView(ops);
+
+        Sheet.show(c, "编辑", "改完即时生效", form, "保存", () -> {
+            try {
+                JSONObject body = new JSONObject();
+                String sh = shares.getText().toString().trim();
+                String ct = cost.getText().toString().trim();
+                body.put("shares", sh.isEmpty() ? 0 : Double.parseDouble(sh));
+                body.put("cost", ct.isEmpty() ? JSONObject.NULL : Double.parseDouble(ct));
+                body.put("note", note.getText().toString().trim());
+                body.put("group_id", pick[0] == null ? JSONObject.NULL : pick[0]);
+                Net.patch(c, "/api/v1/stocks/" + s.optString("code"), body, new Net.Cb() {
+                    @Override public void ok(JSONObject b) { Toastx.show(c, "已保存"); board = null; load(); }
+                    @Override public void fail(String m) { Toastx.show(c, m); }
+                });
+            } catch (Exception e) { Toastx.show(c, "数字格式不对"); }
+        });
+    }
+
+    private void openGroups() {
+        if (groups == null) {
+            Net.get(c, "/api/v1/groups", new Net.Cb() {
+                @Override public void ok(JSONObject b) { groups = b.optJSONArray("items"); openGroups(); }
+                @Override public void fail(String m) { Toastx.show(c, m); }
+            });
+            return;
+        }
+        LinearLayout form = Ui.column(c);
+        for (int i = 0; i < groups.length(); i++) {
+            final JSONObject g = groups.optJSONObject(i);
+            if (g == null) continue;
+            LinearLayout row = Ui.row(c);
+            row.setPadding(0, Ui.dp(c, 9), 0, Ui.dp(c, 9));
+            row.addView(Ui.body(c, g.optString("name")), new LinearLayout.LayoutParams(0, -2, 1f));
+            row.addView(Ui.mini(c, g.optInt("count") + " 只"));
+            row.setOnClickListener(v -> Sheet.input(c, "重命名分组", "新组名", g.optString("name"), false, "保存", name -> {
+                if (name.isEmpty()) return;
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("name", name);
+                    Net.patch(c, "/api/v1/groups/" + g.optInt("id"), body, new Net.Cb() {
+                        @Override public void ok(JSONObject b) { groups = null; board = null; load(); Toastx.show(c, "已改名"); }
+                        @Override public void fail(String m) { Toastx.show(c, m); }
+                    });
+                } catch (Exception ignore) { }
+            }));
+            row.setOnLongClickListener(v -> {
+                Sheet.show(c, "删除分组「" + g.optString("name") + "」？", "组内股票回到未分组，不会删股。", Ui.column(c), "删除",
+                        () -> Net.del(c, "/api/v1/groups/" + g.optInt("id"), new Net.Cb() {
+                            @Override public void ok(JSONObject b) { groups = null; board = null; load(); }
+                            @Override public void fail(String m) { Toastx.show(c, m); }
+                        }));
+                return true;
+            });
+            form.addView(row);
+        }
+        form.addView(Ui.mini(c, "长按分组可删除"));
+        LinearLayout add = Ui.row(c);
+        add.setPadding(0, Ui.dp(c, 12), 0, 0);
+        TextView addBtn = Ui.tv(c, "＋ 新建分组", Tokens.FS_SUB, Ui.text(c), true);
+        addBtn.setOnClickListener(v -> Sheet.input(c, "新建分组", "组名，如「液冷」", "", false, "新建", name -> {
+            if (name.isEmpty()) return;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("name", name);
+                Net.post(c, "/api/v1/groups", body, new Net.Cb() {
+                    @Override public void ok(JSONObject b) { groups = null; board = null; load(); Toastx.show(c, "已新建"); }
+                    @Override public void fail(String m) { Toastx.show(c, m); }
+                });
+            } catch (Exception ignore) { }
+        }));
+        add.addView(addBtn);
+        form.addView(add);
+        Sheet.show(c, "分组", "点改名，长按删除", form, null, null);
+    }
+
+    private static String trimNum(double v) {
+        if (v == Math.rint(v)) return String.valueOf((long) v);
+        return String.valueOf(v);
     }
 
     @Override

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.astock.journal"
-    android:versionCode="10000"
-    android:versionName="0.0.10">
+    >
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
@@ -35,6 +34,7 @@
 
         <activity android:name="com.yang.workbench.MainActivity" android:exported="false" />
         <activity android:name="com.yang.workbench.DetailActivity" android:exported="false" />
+        <activity android:name="com.yang.workbench.NotesActivity" android:exported="false" />
         <activity
             android:name="com.yang.workbench.StandbyActivity"
             android:exported="false"

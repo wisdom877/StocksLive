@@ -40,6 +40,7 @@ public class WorkPage extends Page {
     private int calY, calM;
     private int typeFilter = 0;
     private int focusModeId = 0;
+    private String best7 = "";   // 近 7 天汇总：专注 / 任务 / 值班
 
     private boolean loading, dayLoading;
     private String err;
@@ -91,12 +92,45 @@ public class WorkPage extends Page {
             return;
         }
         body.addView(dayHead());
+        body.addView(weekStrip());
         body.addView(calCard());
         body.addView(typeBar());
         body.addView(taskCard());
         body.addView(shiftCard());
         body.addView(focusCard());
         setState(dayLoading ? "读取 " + selectedDay + " …" : "");
+    }
+
+    /** 近 7 天一行汇总（原「复盘/总览」的正文形态，不单独开页）。 */
+    private View weekStrip() {
+        if (best7.isEmpty()) return new View(c);
+        TextView t = Ui.mini(c, best7);
+        t.setPadding(Ui.dp(c, 2), 0, 0, Ui.dp(c, 10));
+        return t;
+    }
+
+    private void loadWeek() {
+        String start = ShiftRule.addDays(ShiftRule.todayBj(), -6);
+        Net.get(c, "/api/v1/work/overview?start=" + start + "&end=" + ShiftRule.todayBj(), new Net.Cb() {
+            @Override public void ok(JSONObject o) {
+                JSONObject days = o.optJSONObject("days");
+                if (days == null) return;
+                int focusMin = 0, done = 0, all = 0, shiftMin = 0;
+                java.util.Iterator<String> it = days.keys();
+                while (it.hasNext()) {
+                    JSONObject d = days.optJSONObject(it.next());
+                    if (d == null) continue;
+                    focusMin += d.optInt("focus_min", 0);
+                    done += d.optInt("task_done", 0);
+                    all += d.optInt("task_all", 0);
+                    shiftMin += d.optInt("shift_min", 0);
+                }
+                best7 = "近7天 · 专注 " + (focusMin / 60) + "h" + (focusMin % 60) + "m · 任务 "
+                        + done + "/" + all + " · 值班 " + (shiftMin / 60) + "h";
+                render();
+            }
+            @Override public void fail(String m) { }
+        });
     }
 
     private View dayHead() {
@@ -799,6 +833,7 @@ public class WorkPage extends Page {
                 loading = false;
                 work = o;
                 Store.setSnap(c, "work", o.toString());
+                loadWeek();
                 loadDay();
                 Alarm.reschedule(c);
             }
@@ -806,7 +841,7 @@ public class WorkPage extends Page {
                 loading = false;
                 String snap = Store.snap(c, "work");
                 if (!snap.isEmpty()) {
-                    try { work = new JSONObject(snap); loadDay(); return; } catch (Exception ignored) { }
+                    try { work = new JSONObject(snap); loadWeek(); loadDay(); return; } catch (Exception ignored) { }
                 }
                 err = m;
                 render();

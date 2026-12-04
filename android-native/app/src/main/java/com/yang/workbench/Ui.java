@@ -56,8 +56,14 @@ public final class Ui {
         return d;
     }
 
-    public static RippleDrawable ripple(Context c, GradientDrawable shape) {
-        return new RippleDrawable(ColorStateList.valueOf(dark(c) ? 0x22FFFFFF : 0x14000000), shape, null);
+    /** 点按水波纹。shape 为 null 时给一层透明底，避免 Ripple 无内容导致绘制异常。 */
+    public static android.graphics.drawable.Drawable ripple(Context c, GradientDrawable shape) {
+        GradientDrawable content = shape;
+        if (content == null) {
+            content = new GradientDrawable();
+            content.setColor(0x00000000);
+        }
+        return new RippleDrawable(ColorStateList.valueOf(dark(c) ? 0x22FFFFFF : 0x14000000), content, null);
     }
 
     // ---- 文字 ----

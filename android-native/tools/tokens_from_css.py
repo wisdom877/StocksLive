@@ -10,9 +10,7 @@ import sys
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-_cands = [ROOT.parent / "stock-site" / "static" / "style.css",
-          ROOT.parent / "web" / "static" / "style.css"]
-CSS = next((c for c in _cands if c.exists()), _cands[0])
+CSS = ROOT.parent / "stock-site" / "static" / "style.css"
 OUT = ROOT / "app" / "src" / "main" / "java" / "com" / "yang" / "workbench" / "TokensCss.java"
 
 VAR = re.compile(r"--([a-z0-9-]+)\s*:\s*([^;}]+)[;}]")

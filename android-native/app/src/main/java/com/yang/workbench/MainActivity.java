@@ -14,7 +14,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** 单 Activity + 六页原生容器（行情 / 市场 / 工作 / 新闻 / 记录 / 我的）。 */
+/** 单 Activity + 三页原生容器（行情 / 工作 / 新闻），与 iOS 底栏一致；记录走顶栏 ✎、更多走 ⋯。 */
 public class MainActivity extends Activity {
 
     private FrameLayout content;
@@ -26,6 +26,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
         Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Ui.bg(this));
@@ -56,15 +57,14 @@ public class MainActivity extends Activity {
         nav.setPadding(ph, ph, ph, ph);
         nav.setBackground(Ui.glass(this, 26));
 
-        pages = new Page[]{ new QuotePage(this), new MarketPage(this), new WorkPage(this),
-                new NewsPage(this), new NotesPage(this), new MorePage(this) };
+        pages = new Page[]{ new QuotePage(this), new WorkPage(this), new NewsPage(this) };
         navItems = new TextView[pages.length];
-        String[] names = {"行情", "市场", "工作", "新闻", "记录", "我的"};
+        String[] names = {"行情", "工作", "新闻"};
         for (int i = 0; i < names.length; i++) {
             final int idx = i;
             TextView t = Ui.tv(this, names[i], Tokens.FS_SUB, Ui.muted(this), false);
             t.setGravity(Gravity.CENTER);
-            t.setPadding(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            t.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
             t.setMinHeight(Ui.dp(this, 44));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
             lp.rightMargin = i == names.length - 1 ? 0 : Ui.dp(this, 4);

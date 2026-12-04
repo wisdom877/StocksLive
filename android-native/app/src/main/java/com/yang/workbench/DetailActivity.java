@@ -32,7 +32,9 @@ public class DetailActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
         code = getIntent().getStringExtra("code");
+        if (code == null || code.trim().isEmpty()) { finish(); return; }
         name = getIntent().getStringExtra("name");
         setContentView(build());
         loadStock();
@@ -54,6 +56,10 @@ public class DetailActivity extends Activity {
         back.setOnClickListener(v -> finish());
         bar.addView(back);
         bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView alert = Ui.tv(this, "提醒", Tokens.FS_SUB, Ui.text(this), false);
+        alert.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        alert.setOnClickListener(v -> addAlert());
+        bar.addView(alert);
         TextView note = Ui.tv(this, "加备注", Tokens.FS_SUB, Ui.text(this), false);
         note.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), 0, Ui.dp(this, 8));
         note.setOnClickListener(v -> editNote());
@@ -100,6 +106,45 @@ public class DetailActivity extends Activity {
         content = Ui.column(this);
         root.addView(content, new LinearLayout.LayoutParams(-1, -2));
         return sc;
+    }
+
+    /** 提醒价：涨破 / 跌破 / 涨幅，落到 /api/v1/price-alerts。 */
+    private void addAlert() {
+        LinearLayout box = Ui.column(this);
+        final String[] kind = {"up"};
+        final String[][] opts = {{"涨破", "up"}, {"跌破", "down"}, {"涨幅", "pct"}};
+        LinearLayout row = Ui.row(this);
+        for (String[] o : opts) {
+            final TextView t = Ui.pill(this, o[0], o[1].equals(kind[0]));
+            t.setOnClickListener(v -> {
+                kind[0] = o[1];
+                for (int i = 0; i < row.getChildCount(); i++) {
+                    TextView x = (TextView) row.getChildAt(i);
+                    boolean on = x == t;
+                    x.setTextColor(on ? (Ui.dark(this) ? Color.BLACK : Color.WHITE) : Ui.text(this));
+                    x.setBackground(on ? Ui.round(this, Ui.dark(this) ? 0xFFF5F5F7 : 0xFF1D1D1F, Tokens.RADIUS_PILL)
+                            : Ui.roundStroke(this, 0, Tokens.RADIUS_PILL, Ui.line(this), 0.5f));
+                }
+            });
+            row.addView(t);
+        }
+        box.addView(row);
+        final EditText val = Sheet.field(this, box, "触发值", "涨破填价格；涨幅填百分比", "", false);
+        Sheet.show(this, "设提醒", code, box, "保存", () -> {
+            String v = val.getText().toString().trim();
+            if (v.isEmpty()) return;
+            try {
+                JSONObject body = new JSONObject();
+                body.put("code", code);
+                body.put("name", name == null ? code : name);
+                body.put("kind", kind[0]);
+                body.put("value", Double.parseDouble(v));
+                Net.post(this, "/api/v1/price-alerts", body, new Net.Cb() {
+                    @Override public void ok(JSONObject o) { Toastx.show(DetailActivity.this, "提醒已设"); }
+                    @Override public void fail(String m) { Toastx.show(DetailActivity.this, m); }
+                });
+            } catch (Exception e) { Toastx.show(this, "数值格式不对"); }
+        });
     }
 
     private void syncTabs() {

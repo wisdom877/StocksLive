@@ -68,6 +68,25 @@ public class SettingsActivity extends Activity {
         look.addView(darkRow);
         body.addView(look);
 
+        // 崩溃记录（兜底日志，便于回传定位闪退）
+        LinearLayout crash = Ui.cardView(this);
+        crash.addView(Ui.head(this, "崩溃记录"));
+        String last = Crash.last(this);
+        TextView cl = Ui.sub(this, last.isEmpty() ? "最近没有崩溃记录" : last);
+        LinearLayout.LayoutParams clp = Ui.lp(-1, -2);
+        clp.topMargin = Ui.dp(this, 8);
+        cl.setLayoutParams(clp);
+        crash.addView(cl);
+        TextView clear = Ui.tv(this, "清空记录", Tokens.FS_SUB, Ui.muted(this), true);
+        clear.setPadding(0, Ui.dp(this, 10), 0, 0);
+        clear.setOnClickListener(v -> {
+            new java.io.File(getFilesDir(), "crash.log").delete();
+            render();
+            Toastx.show(this, "已清空");
+        });
+        crash.addView(clear);
+        body.addView(crash);
+
         // 服务器
         LinearLayout srv = Ui.cardView(this);
         srv.addView(Ui.head(this, "服务器"));
@@ -109,11 +128,14 @@ public class SettingsActivity extends Activity {
         // 关于
         LinearLayout about = Ui.cardView(this);
         about.addView(Ui.head(this, "关于"));
-        String ver = "0.0.7";
+        String ver = "?";
+        long vc = 0;
         try {
-            ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            ver = pi.versionName;
+            vc = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
         } catch (Exception ignored) { }
-        TextView av = Ui.sub(this, "黄杨科技 · 安卓原生版 " + ver);
+        TextView av = Ui.sub(this, "黄杨科技 · 安卓原生版 " + ver + "（vc" + vc + "）");
         LinearLayout.LayoutParams alp = Ui.lp(-1, -2);
         alp.topMargin = Ui.dp(this, 8);
         av.setLayoutParams(alp);

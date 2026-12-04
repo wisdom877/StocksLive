@@ -89,36 +89,30 @@ def check_cross_dir():
         print("  ok   门禁3 无跨目录路径引用")
 
 
-def _apk_version(apk):
-    """从 APK 自带清单读 versionName/versionCode（aapt2 dump badging）。"""
-    out = subprocess.run([_aapt2(), "dump", "badging", str(apk)],
-                         capture_output=True, text=True).stdout
-    m = re.search(r"versionName='([^']+)'", out)
-    c = re.search(r"versionCode='(\d+)'", out)
-    return (m.group(1) if m else None), (int(c.group(1)) if c else 0)
-
-
 def check_version(apk):
-    man = (ROOT / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    pkg = re.search(r'package="([^"]+)"', man).group(1)
-    ver, vc = _apk_version(apk)
-    repo_ver = ""
-    vfile = ROOT.parent / "VERSION"
-    if vfile.exists():
-        repo_ver = vfile.read_text(encoding="utf-8").strip()
-    sh = (ROOT / "build.sh").read_text(encoding="utf-8")
-    sh_ver = re.search(r'VERSION_NAME=\$\{VERSION_NAME:-([^}]+)\}', sh)
-    sh_ver = sh_ver.group(1) if sh_ver else "?"
-    expect = repo_ver or sh_ver
+    """版本以 APK 自带清单为准，对仓库 stock-site/VERSION 与文件名里的构建号校验。"""
     ks = (ROOT / "keystore").exists()
-    if not ver:
-        errors.append("门禁4 读不到 APK 的 versionName")
-    elif ver != expect:
-        errors.append(f"门禁4 版本不一致: APK {ver} vs 仓库 VERSION {expect}")
+    if not apk or not pathlib.Path(apk).exists():
+        warns.append("门禁4 跳过：未提供 APK")
+        return
+    badging = subprocess.run([_aapt2(), "dump", "badging", str(apk)], capture_output=True, text=True).stdout
+    pkg = (re.search(r"package: name='([^']+)'", badging) or [None, "?"])[1]
+    ver = (re.search(r"versionName='([^']+)'", badging) or [None, "?"])[1]
+    vc = (re.search(r"versionCode='(\d+)'", badging) or [None, "0"])[1]
+    repo = ROOT.parent / "stock-site" / "VERSION"
+    want = repo.read_text(encoding="utf-8").strip() if repo.exists() else "?"
+    m = re.search(r"-b(\d+)\.apk$", str(apk))
+    build = int(m.group(1)) if m else -1
+    patch = int(want.split(".")[-1]) if want.count(".") == 2 else -1
+    want_vc = patch * 1000 + build
+    if ver != want:
+        errors.append(f"门禁4 版本与仓库不一致: APK {ver} vs VERSION {want}")
+    elif want_vc != int(vc):
+        errors.append(f"门禁4 versionCode 不符: APK {vc} vs 期望 {want_vc}")
     elif not ks:
         errors.append("门禁4 缺 keystore/astock.keystore（签名包名无法延续）")
     else:
-        print(f"  ok   门禁4 包名 {pkg} · 版本 {ver}(vc{vc}) · 签名密钥就位")
+        print(f"  ok   门禁4 包名 {pkg} · 版本 {ver} · vc {vc} · 签名密钥就位")
 
 
 DENSITY_PX = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}

@@ -49,6 +49,7 @@ public abstract class Page {
         head.setPadding(0, Ui.dp(c, 6), 0, Ui.dp(c, 12));
         titleView = Ui.title(c, title());
         head.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
+        addTopIcons(head);
         View action = headerAction();
         if (action != null) head.addView(action);
         body.addView(head);
@@ -56,6 +57,18 @@ public abstract class Page {
 
     /** 右上角动作，默认无。 */
     View headerAction() { return null; }
+
+    /** 全页统一的两个顶栏入口：记录、更多（对应 iOS 顶栏 ✎ 与 ⋯）。 */
+    private void addTopIcons(LinearLayout head) {
+        TextView notes = Ui.tv(c, "✎", 17, Ui.text(c), false);
+        notes.setPadding(Ui.dp(c, 10), Ui.dp(c, 6), Ui.dp(c, 10), Ui.dp(c, 6));
+        notes.setOnClickListener(v -> a.startActivity(new android.content.Intent(a, NotesActivity.class)));
+        head.addView(notes);
+        TextView more = Ui.tv(c, "⋯", 18, Ui.text(c), false);
+        more.setPadding(Ui.dp(c, 8), Ui.dp(c, 4), Ui.dp(c, 4), Ui.dp(c, 6));
+        more.setOnClickListener(v -> More.show(c));
+        head.addView(more);
+    }
 
     void setState(String s) { if (state != null) state.setText(s == null ? "" : s); }
 

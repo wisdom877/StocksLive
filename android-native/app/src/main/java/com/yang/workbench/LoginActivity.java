@@ -26,6 +26,7 @@ public class LoginActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Crash.install(this);
         if (Store.logged(this)) {
             // 已有凭据：先静默验一次，通过就直接进主界面
             Net.get(this, "/api/v1/boot", new Net.Cb() {
