@@ -49,6 +49,8 @@ REBUILD = {
     "tag_marks": [("PRIMARY KEY(tag, code)", "PRIMARY KEY(user_id, tag, code)")],
     "focus_step_done": [("PRIMARY KEY (day, mode_id, step_idx)",
                          "PRIMARY KEY (user_id, day, mode_id, step_idx)")],
+    "shift_overrides": [("day TEXT PRIMARY KEY", "day TEXT NOT NULL"),
+                        ("__TAIL__", "PRIMARY KEY(user_id, day)")],
 }
 
 
@@ -70,7 +72,8 @@ def build_new_ddl(original: str, table: str, reps: list[tuple[str, str]]) -> str
     import re
     new = re.sub(r'CREATE TABLE (IF NOT EXISTS )?"?%s"?\s*\(' % table,
                  'CREATE TABLE "%s__new" (' % table, original, count=1)
-    new = re.sub(r'("\s*\()', r'\1\n  user_id TEXT NOT NULL DEFAULT \'u0001\',', new, count=1)
+    if "user_id" not in new:
+        new = re.sub(r'("\s*\()', r'\1\n  user_id TEXT NOT NULL DEFAULT \'u0001\',', new, count=1)
     tail = None
     for a, b in reps:
         if a == "__TAIL__":
@@ -107,7 +110,12 @@ def migrate(db: Path, apply: bool) -> int:
     plan = []
     for t in PRIVATE_TABLES:
         cols = columns(con, t)
-        if "user_id" in cols:
+        ddl = con.execute("select sql from sqlite_master where name=? and type='table'",
+                          (t,)).fetchone()[0] or ""
+        if "user_id" in cols and t == "shift_overrides" \
+                and "user_id,day" not in ddl.replace(" ", ""):
+            plan.append((t, "rebuild+user_id"))
+        elif "user_id" in cols:
             plan.append((t, "skip:已有 user_id"))
         elif t in REBUILD:
             plan.append((t, "rebuild+user_id"))

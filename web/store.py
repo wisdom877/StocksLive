@@ -422,7 +422,7 @@ def _migrate_work_v2(c: sqlite3.Connection) -> None:
 def _backfill_shift_modes(c: sqlite3.Connection) -> None:
     """老数据（专注模式里选了「班次」）一次性搬到班次的 modes 上，之后只认班次这一份。"""
     try:
-        rows = c.execute("SELECT id,shifts FROM focus_modes").fetchall()
+        rows = c.execute("SELECT id,shifts FROM focus_modes WHERE user_id=?", (uid(),)).fetchall()
     except Exception:
         return
     per: dict[int, list] = {}
@@ -433,11 +433,12 @@ def _backfill_shift_modes(c: sqlite3.Connection) -> None:
             ids = []
         for sid in ids:
             per.setdefault(sid, []).append(int(r["id"]))
-    for r in c.execute("SELECT id FROM shift_types"):
+    for r in c.execute("SELECT id FROM shift_types WHERE user_id=?", (uid(),)):
         sid = int(r["id"])
         got = per.get(sid)
         if got:
-            c.execute("UPDATE shift_types SET modes=? WHERE id=?", (json.dumps(sorted(got)), sid))
+            c.execute("UPDATE shift_types SET modes=? WHERE id=? AND user_id=?",
+                      (json.dumps(sorted(got)), sid, uid()))
 
 
 def _migrate(c: sqlite3.Connection) -> None:
@@ -573,6 +574,20 @@ USER_TABLES = (
 )
 
 
+USER_INDEXES = (
+    ("idx_notes_user_day", "notes", "user_id, deleted, created_at DESC"),
+    ("idx_stocks_user_sort", "stocks", "user_id, sort"),
+    ("idx_wt_user_due", "work_tasks", "user_id, due_at"),
+    ("idx_fr_user_day", "focus_runs", "user_id, day"),
+)
+
+
+def _ensure_user_indexes(c: sqlite3.Connection) -> None:
+    """私表最热四条读路径的复合索引；老库启动时自动补齐，建索引很便宜（<10 万行）。"""
+    for name, table, cols in USER_INDEXES:
+        c.execute(f"CREATE INDEX IF NOT EXISTS {name} ON {table}({cols})")
+
+
 def _ensure_user_columns(c: sqlite3.Connection) -> None:
     """新库/老库兜底：缺 user_id 的表补一列，默认归 owner。
 
@@ -595,6 +610,7 @@ def init() -> None:
         _migrate(c)
         _migrate_work_v2(c)
         _ensure_user_columns(c)
+        _ensure_user_indexes(c)
         ts = now_bj()
         # 只在第一次初始化时灌入种子数据：用户删除/移动后，重启不能把它们加回来
         seeded = c.execute("SELECT v FROM meta WHERE k='seeded'").fetchone()
@@ -2573,7 +2589,8 @@ def stock_codes_in(text: str) -> list[str]:
     if len(t) < 4:
         return []
     with conn() as c:
-        rows = c.execute("SELECT code,name FROM stocks ORDER BY sort").fetchall()
+        rows = c.execute("SELECT code,name FROM stocks WHERE user_id=? ORDER BY sort",
+                         (uid(),)).fetchall()
     return [r["code"] for r in rows if flag_match(t, r["code"], r["name"])]
 
 
@@ -2644,7 +2661,8 @@ def sync_live_news(hours: int = 2) -> int:
     h = max(1, int(hours or 2))
     since = (datetime.now(BJ) - timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S")
     with conn() as c:
-        stocks = [(r["code"], r["name"] or "") for r in c.execute("SELECT code,name FROM stocks")]
+        stocks = [(r["code"], r["name"] or "") for r in
+                  c.execute("SELECT code,name FROM stocks WHERE user_id=?", (uid(),))]
         rows = c.execute(
             "SELECT id,title,published_at,created_at FROM news"
             " WHERE source='live' AND COALESCE(NULLIF(published_at,''),created_at) >= ?",
@@ -2977,8 +2995,8 @@ def _wk_rep_fill(c, tasks: list) -> None:
     heads = {int(t["head"]) for t in tasks if int(t.get("head") or 0)}
     rules = {}
     if heads:
-        for r in c.execute("SELECT id,days FROM work_tasks WHERE id IN (%s)" % ",".join("?" * len(heads)),
-                           tuple(heads)):
+        for r in c.execute("SELECT id,days FROM work_tasks WHERE user_id=? AND id IN (%s)"
+                           % ",".join("?" * len(heads)), (uid(), *heads)):
             rules[int(r["id"])] = _wk_days(r["days"])
     for t in tasks:
         h = int(t.get("head") or 0)
@@ -3976,7 +3994,9 @@ def ai_sql_exec(script: str) -> dict:
         # 排班不变量：模型喜欢用「改 effective_from」来截断，结果留下 effective_from > end_date 的空壳行。
         # 这种行在页面上不显示，但会让「删干净了吗」变得说不清——直接清掉，让库和用户看到的一致。
         if "shift_rosters" in affects:
-            gone = c.execute("DELETE FROM shift_rosters WHERE end_date IS NOT NULL AND effective_from > end_date").rowcount
+            gone = c.execute("DELETE FROM shift_rosters WHERE user_id=?"
+                             " AND end_date IS NOT NULL AND effective_from > end_date",
+                             (uid(),)).rowcount
             if gone:
                 per_stmt.append(("[系统] 清理 effective_from > end_date 的空区间轮转表", gone))
                 total += gone
@@ -4152,16 +4172,17 @@ def _shift_seed(c: sqlite3.Connection) -> None:
 def _sync_mode_shifts(c: sqlite3.Connection) -> None:
     """班次是唯一真源；把结果镜像回 focus_modes.shifts，仅供页面展示与老逻辑兜底。"""
     per: dict[int, list] = {}
-    for r in c.execute("SELECT id,modes FROM shift_types"):
+    for r in c.execute("SELECT id,modes FROM shift_types WHERE user_id=?", (uid(),)):
         try:
             mids = [int(x) for x in json.loads(r["modes"] or "[]")]
         except Exception:
             mids = []
         for m in mids:
             per.setdefault(m, []).append(int(r["id"]))
-    for r in c.execute("SELECT id FROM focus_modes"):
+    for r in c.execute("SELECT id FROM focus_modes WHERE user_id=?", (uid(),)):
         mid = int(r["id"])
-        c.execute("UPDATE focus_modes SET shifts=? WHERE id=?", (json.dumps(sorted(per.get(mid, []))), mid))
+        c.execute("UPDATE focus_modes SET shifts=? WHERE id=? AND user_id=?",
+                  (json.dumps(sorted(per.get(mid, []))), mid, uid()))
 
 
 def shift_list() -> dict:
@@ -4259,19 +4280,25 @@ def shift_save_type(tid: int | None, payload: dict) -> dict:
         except Exception:
             continue
     with _lock, conn() as c:
-        mids = {int(r["id"]) for r in c.execute("SELECT id FROM focus_modes")}
+        mids = {int(r["id"]) for r in c.execute("SELECT id FROM focus_modes WHERE user_id=?",
+                                                (uid(),))}
         modes = sorted({m for m in modes if m in mids})
         if tid:
-            if not c.execute("SELECT id FROM shift_types WHERE id=?", (tid,)).fetchone():
+            if not c.execute("SELECT id FROM shift_types WHERE id=? AND user_id=?",
+                             (tid, uid())).fetchone():
                 raise ValueError("没有这个班次")
             c.execute("UPDATE shift_types SET name=?,short=?,start=?,end=?,cross_day=?,kind=?,dur_min=?,breaks=?,modes=?"
-                      " WHERE id=?", (name, short, start, end, cross, kind, dur, json.dumps(brks), json.dumps(modes), tid))
+                      " WHERE id=? AND user_id=?",
+                      (name, short, start, end, cross, kind, dur, json.dumps(brks),
+                       json.dumps(modes), tid, uid()))
             rid = tid
         else:
-            base = c.execute("SELECT COALESCE(MAX(sort),0) FROM shift_types").fetchone()[0]
-            c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,kind,dur_min,breaks,sort,modes)"
-                      " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                      (name, short, start, end, cross, kind, dur, json.dumps(brks), base + 1, json.dumps(modes)))
+            base = c.execute("SELECT COALESCE(MAX(sort),0) FROM shift_types WHERE user_id=?",
+                             (uid(),)).fetchone()[0]
+            c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,kind,dur_min,breaks,sort,modes,user_id)"
+                      " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (name, short, start, end, cross, kind, dur, json.dumps(brks),
+                       base + 1, json.dumps(modes), uid()))
             rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         _sync_mode_shifts(c)
     return {"ok": True, "id": rid, "cross_day": cross, "kind": kind, "start": start, "end": end,
@@ -4281,20 +4308,22 @@ def shift_save_type(tid: int | None, payload: dict) -> dict:
 def shift_del_type(tid: int) -> dict:
     """删班次：被轮转表引用的位置替换成「休」。"""
     with _lock, conn() as c:
-        if not c.execute("SELECT id FROM shift_types WHERE id=?", (tid,)).fetchone():
+        if not c.execute("SELECT id FROM shift_types WHERE id=? AND user_id=?",
+                         (tid, uid())).fetchone():
             return {"ok": False, "used": 0}
         used = 0
-        for r in c.execute("SELECT id,pattern FROM shift_rosters"):
+        for r in c.execute("SELECT id,pattern FROM shift_rosters WHERE user_id=?", (uid(),)):
             try:
                 pat = [int(x) for x in json.loads(r["pattern"] or "[]")]
             except Exception:
                 continue
             if tid in pat:
                 used += 1
-                c.execute("UPDATE shift_rosters SET pattern=? WHERE id=?",
-                          (json.dumps([0 if x == tid else x for x in pat]), r["id"]))
-        c.execute("UPDATE shift_overrides SET shift_id=0 WHERE shift_id=?", (tid,))
-        c.execute("DELETE FROM shift_types WHERE id=?", (tid,))
+                c.execute("UPDATE shift_rosters SET pattern=? WHERE id=? AND user_id=?",
+                          (json.dumps([0 if x == tid else x for x in pat]), r["id"], uid()))
+        c.execute("UPDATE shift_overrides SET shift_id=0 WHERE shift_id=? AND user_id=?",
+                  (tid, uid()))
+        c.execute("DELETE FROM shift_types WHERE id=? AND user_id=?", (tid, uid()))
         _sync_mode_shifts(c)
         return {"ok": True, "used": used}
 
@@ -4310,13 +4339,15 @@ def _relayout_rosters(c: sqlite3.Connection, keep_id: int, eff: str, end: str | 
     返回修正后属于这套的 end_date。"""
     cut = _day_before(eff)
     nxt = None
-    for r in c.execute("SELECT id,effective_from,end_date FROM shift_rosters WHERE id<>?", (keep_id,)):
+    for r in c.execute("SELECT id,effective_from,end_date FROM shift_rosters"
+                       " WHERE id<>? AND user_id=?", (keep_id, uid())):
         r_eff = (r["effective_from"] or "")[:10]
         r_end = (r["end_date"] or "")[:10]
         if r_eff < eff:
             # 只给「没写结束日」的旧表补一个截止日；用户自己写过的结束日不动（两套重叠时按生效日新的优先）
             if not r_end:
-                c.execute("UPDATE shift_rosters SET end_date=? WHERE id=?", (cut, r["id"]))
+                c.execute("UPDATE shift_rosters SET end_date=? WHERE id=? AND user_id=?",
+                          (cut, r["id"], uid()))
         elif r_eff > eff:
             if nxt is None or r_eff < nxt:
                 nxt = r_eff
@@ -4359,29 +4390,34 @@ def shift_save_roster(rid: int | None, payload: dict) -> dict:
     if end and end < eff:
         raise ValueError("结束日不能早于生效日")
     with _lock, conn() as c:
-        ids = {r["id"] for r in c.execute("SELECT id FROM shift_types")}
+        ids = {r["id"] for r in c.execute("SELECT id FROM shift_types WHERE user_id=?", (uid(),))}
         if any(x and int(x) not in ids for x in pattern):
             raise ValueError("序列里有不存在的班次")
         if rid:
-            if not c.execute("SELECT id FROM shift_rosters WHERE id=?", (rid,)).fetchone():
+            if not c.execute("SELECT id FROM shift_rosters WHERE id=? AND user_id=?",
+                             (rid, uid())).fetchone():
                 raise ValueError("没有这张轮转表")
             end = _relayout_rosters(c, rid, eff, end)
             c.execute("UPDATE shift_rosters SET name=?,pattern=?,start_date=?,effective_from=?,end_date=?,days=?"
-                      " WHERE id=?", (name, json.dumps(pattern), start_date, eff, end, days_json, rid))
+                      " WHERE id=? AND user_id=?",
+                      (name, json.dumps(pattern), start_date, eff, end, days_json, rid, uid()))
             return {"ok": True, "id": rid, "end_date": end}
-        c.execute("INSERT INTO shift_rosters(name,pattern,start_date,effective_from,end_date,days)"
-                  " VALUES(?,?,?,?,?,?)", (name, json.dumps(pattern), start_date, eff, None, days_json))
+        c.execute("INSERT INTO shift_rosters(name,pattern,start_date,effective_from,end_date,days,user_id)"
+                  " VALUES(?,?,?,?,?,?,?)",
+                  (name, json.dumps(pattern), start_date, eff, None, days_json, uid()))
         new_id = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         end = _relayout_rosters(c, new_id, eff, end)
-        c.execute("UPDATE shift_rosters SET end_date=? WHERE id=?", (end, new_id))
+        c.execute("UPDATE shift_rosters SET end_date=? WHERE id=? AND user_id=?",
+                  (end, new_id, uid()))
     return {"ok": True, "id": new_id, "end_date": end}
 
 
 def shift_del_roster(rid: int) -> bool:
     with _lock, conn() as c:
-        if not c.execute("SELECT id FROM shift_rosters WHERE id=?", (rid,)).fetchone():
+        if not c.execute("SELECT id FROM shift_rosters WHERE id=? AND user_id=?",
+                         (rid, uid())).fetchone():
             return False
-        c.execute("DELETE FROM shift_rosters WHERE id=?", (rid,))
+        c.execute("DELETE FROM shift_rosters WHERE id=? AND user_id=?", (rid, uid()))
         return True
 
 
@@ -4401,7 +4437,8 @@ def shift_clear_overrides(start: str, end: str) -> int:
     if s1 < s0:
         s0, s1 = s1, s0
     with _lock, conn() as c:
-        n = c.execute("DELETE FROM shift_overrides WHERE day>=? AND day<=?", (s0, s1)).rowcount
+        n = c.execute("DELETE FROM shift_overrides WHERE day>=? AND day<=? AND user_id=?",
+                      (s0, s1, uid())).rowcount
     return n
 
 
@@ -4409,11 +4446,13 @@ def shift_set_override(day: str, shift_id) -> dict:
     day = _nice_day(day)
     with _lock, conn() as c:
         if shift_id is None or shift_id == "":
-            c.execute("DELETE FROM shift_overrides WHERE day=?", (day,))
+            c.execute("DELETE FROM shift_overrides WHERE day=? AND user_id=?", (day, uid()))
             return {"ok": True, "day": day, "shift_id": None}
         sid = int(shift_id)
-        if sid and not c.execute("SELECT id FROM shift_types WHERE id=?", (sid,)).fetchone():
+        if sid and not c.execute("SELECT id FROM shift_types WHERE id=? AND user_id=?",
+                                 (sid, uid())).fetchone():
             raise ValueError("没有这个班次")
-        c.execute("INSERT INTO shift_overrides(day,shift_id) VALUES(?,?)"
-                  " ON CONFLICT(day) DO UPDATE SET shift_id=excluded.shift_id", (day, sid))
+        c.execute("INSERT INTO shift_overrides(day,shift_id,user_id) VALUES(?,?,?)"
+                  " ON CONFLICT(user_id,day) DO UPDATE SET shift_id=excluded.shift_id",
+                  (day, sid, uid()))
     return {"ok": True, "day": day, "shift_id": sid}
