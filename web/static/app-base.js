@@ -3110,12 +3110,14 @@ function verPkgLoad(box, act) {
       act.innerHTML = `<div class="wk-tip">还没有登记新包；打包上传后这里会出现下载按钮。</div>`;
       return;
     }
+    // 安卓壳：window.AstockAndroid 由原生注入（与 iOS 的 wkNative 同层），取 release.android
+    const isAndroid = !!(window.AstockAndroid && window.AstockAndroid.platform);
     const isPad = !!window.wkHD;
-    const plat = isPad ? "ipad" : "iphone";
-    const label = isPad ? "iPad" : "iPhone";
-    const item = (rel.ipa || {})[plat];
+    const plat = isAndroid ? "android" : (isPad ? "ipad" : "iphone");
+    const label = isAndroid ? "Android" : (isPad ? "iPad" : "iPhone");
+    const item = isAndroid ? (rel.android || null) : (rel.ipa || {})[plat];
     // 展示名以发布清单里的 label 为准（黄杨科技 / 黄杨科技 HD），缺省时按端兜底
-    const brand = (item && item.label) || (isPad ? "黄杨科技 HD" : "黄杨科技");
+    const brand = (item && item.label) || (isAndroid ? "黄杨科技" : (isPad ? "黄杨科技 HD" : "黄杨科技"));
     const tag = `b${esc(String(rel.build || "—"))}${rel.commit ? ` · ${esc(String(rel.commit).slice(0, 7))}` : ""}`;
     box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(rel.version || "—")} · ${esc(brand)}</b></div>`
       + `<div class="wk-kvr"><span>构建</span><b>${tag}</b></div>`
@@ -3134,6 +3136,14 @@ function verPkgLoad(box, act) {
       const u = location.origin + "/stocks" + String(item.path).split("/").map(encodeURIComponent).join("/");
       const h = wkNativeHandler();
       if (h) { try { h.postMessage({ cmd: "open", url: u }); return; } catch (e) {} }
+      // 安卓壳：直接走系统下载器，下完自动拉安装器
+      if (window.AstockAndroid && window.AstockAndroid.download) {
+        try {
+          const fn = `${brand}-${rel.version || ""}-b${rel.build || ""}.apk`;
+          window.AstockAndroid.download(u, fn);
+          return;
+        } catch (e) {}
+      }
       window.open(u, "_blank");
     };
   }).catch(() => {
