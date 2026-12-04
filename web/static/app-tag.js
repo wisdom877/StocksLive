@@ -773,9 +773,12 @@ function renderNotes() {
     const autoToday = (state.notes || []).filter((n) => (n.tags || []).some((t) => String(t).startsWith("自动"))
       && String(n.created_at || "").slice(0, 10) === today);
     const pages = ["分析", "批注"].filter((p) => autoToday.some((n) => (p === "批注" ? n.kind === "mark" : n.kind === "analysis")));
+    const qOn = !window.__perms || window.__perms.quotes !== 0;
     const autoHint = autoToday.length
       ? `今天已有 ${autoToday.length} 条自动记录${pages.length ? `（${pages.join("、")}页）` : ""}；同一标的同一天只留一条，行情再走也只会更新不会新刷`
-      : "今天还没触发自动记录：盘中大盘与持仓没到异动线（指数 1.5%、个股/ETF 2.5%）；收盘 15:10 会写当日复盘";
+      : qOn
+        ? "今天还没触发自动记录：盘中大盘与持仓没到异动线（指数 1.5%、个股/ETF 2.5%）；收盘 15:10 会写当日复盘"
+        : "这个账号没开行情页，自动记录（异动与收盘复盘）不会产生；手写记录照常可用";
     $("#notes").innerHTML = `<div class="empty-rich">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.6 2.6 0 0 0-3.7-3.7L4 16.4V20z"/><path d="M13.6 7.1l3.3 3.3"/></svg>
         <div class="er-t">${from ? `${from.slice(5)}${to && to !== from ? "~" + to.slice(5) : ""} 没有记录` : "还没有记录"}</div>
@@ -936,7 +939,9 @@ function renderMarkNotes() {
   if (!marks.length && !autoMarks.length && !manualMarks.length) {
     box.innerHTML = `<div class="empty-rich">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.6 2.6 0 0 0-3.7-3.7L4 16.4V20z"/><path d="M13.6 7.1l3.3 3.3"/></svg>
-        <div class="er-t">还没有批注</div><div class="er-d">在新闻总结里选中文字，点「标红 / 下划线 / 批注」</div></div>`;
+        <div class="er-t">还没有批注</div><div class="er-d">${(!window.__perms || window.__perms.news !== 0)
+          ? "在新闻总结里选中文字，点「标红 / 下划线 / 批注」"
+          : "这个账号没开新闻页，划词批注不会产生；可在「记录」里手写一条"}</div></div>`;
     return;
   }
   const label = (style) => style === "red" ? "标红" : style === "underline" ? "下划线" : "批注";
