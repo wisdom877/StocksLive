@@ -3247,6 +3247,7 @@ function wkTickAll() {
 
 function openAiCfg() {
   openSheet("AI · DeepSeek", `<div class="ai-cfg">
+    <p class="ai-mine" id="ai-mine">这个 Key 只属于当前账号 · 用完自己的额度，不再全站共用</p>
     <div class="ai-row">
       <label for="ai-key">Key</label>
       <input id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-…" value="">
@@ -3286,7 +3287,15 @@ function openAiCfg() {
     paintModel();
     applyPrice();
     const kb = $("#ai-key");
-    if (kb) kb.placeholder = d.configured ? `留空 = 保持 ${d.hint}` : "sk-…";
+    if (kb) kb.placeholder = d.configured ? `留空 = 保持 ${d.hint}` : "sk-…（不填就走本地规则）";
+    if (!d.configured) {
+      const bal = $("#ai-bal");
+      if (bal) bal.textContent = "未配 Key";
+    }
+    const mine = $("#ai-mine");
+    if (mine) mine.textContent = d.configured
+      ? `${d.username || "本账号"} 的 Key · ${d.hint} · 只花自己的额度`
+      : `${d.username || "本账号"} 还没配 Key · 不填时「记录」用本地规则提词，AI 对话与改数据需要 Key`;
   }).catch(() => {});
   $$("#ai-model [data-model]").forEach((b) => {
     b.onclick = () => { model = b.dataset.model; paintModel(); applyPrice(); };
@@ -3309,7 +3318,7 @@ function openAiCfg() {
       el.textContent = "查询失败";
     });
   };
-  fillBal();
+  api("ai/config", { noRetry: true }, 10000).then((d) => { if (d && d.configured) fillBal(); }).catch(() => {});
   const ref = $("#ai-bal-ref");
   if (ref) ref.onclick = fillBal;
   // 外链页白屏时给一句话+复制链接，别让用户对着黑屏不知道下一步
@@ -3373,7 +3382,7 @@ function openAiCfg() {
       const body = { model: mdl };
       if (key) body.key = key;              // 留空就只改模型，不碰已存的 Key
       const d = await api("ai/config", { method: "POST", idempotent: true, body }, 15000);
-      toast(d.configured ? `已保存 ${d.hint} · ${modelName(d.model || mdl)}` : "还没配置 Key");
+      toast(d.configured ? `已保存 ${d.hint} · ${modelName(d.model || mdl)}` : "已清空，改用本地规则");
       closeSheet();
     } catch (e) {
       btn.disabled = false; btn.textContent = "保存";

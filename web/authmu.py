@@ -53,6 +53,12 @@ CREATE TABLE IF NOT EXISTS auth_fail (
   ts INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_auth_fail_user ON auth_fail(username, ts);
+CREATE TABLE IF NOT EXISTS ai_keys (
+  uid TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  model TEXT,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS auth_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -140,11 +146,17 @@ def active_uids() -> list[str]:
 def list_users() -> list[dict]:
     with store.conn() as c:
         rows = c.execute(
-            "SELECT uid,username,role,active,must_change,perm_quotes,perm_news,"
-            "created_at,last_login FROM users"
-            " ORDER BY uid"
+            "SELECT u.uid,u.username,u.role,u.active,u.must_change,u.perm_quotes,u.perm_news,"
+            "u.created_at,u.last_login,(k.uid IS NOT NULL) AS ai_has"
+            " FROM users u LEFT JOIN ai_keys k ON k.uid=u.uid"
+            " ORDER BY u.uid"
         ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["ai_has"] = int(d.get("ai_has") or 0)
+        out.append(d)
+    return out
 
 
 def get_user(uid: str) -> dict | None:
@@ -354,3 +366,35 @@ def set_perm(uid: str, key: str, value: bool) -> dict:
         c.execute(f"UPDATE users SET {col}=? WHERE uid=?", (1 if value else 0, uid))
     audit(uid, u["username"], f"perm_{key}", True, detail="1" if value else "0")
     return {"uid": uid, **perms(uid)}
+
+
+# ---------------- AI Key（每个账号自己的 DeepSeek 额度） ----------------
+def ai_key(uid: str) -> dict | None:
+    """返回 {"key","model"}；没配过返回 None。"""
+    with store.conn() as c:
+        r = c.execute("SELECT key,model FROM ai_keys WHERE uid=?", (uid,)).fetchone()
+    return {"key": r["key"], "model": r["model"] or ""} if r else None
+
+
+def set_ai_key(uid: str, key: str, model: str | None = None) -> None:
+    u = get_user(uid)
+    if not u:
+        raise ValueError("用户不存在")
+    with store.conn() as c:
+        c.execute("INSERT INTO ai_keys(uid,key,model,updated_at) VALUES(?,?,?,?)"
+                  " ON CONFLICT(uid) DO UPDATE SET key=excluded.key, model=excluded.model, updated_at=excluded.updated_at",
+                  (uid, key, model or "", _now()))
+    audit(uid, u["username"], "ai_key_set", True, detail=(model or ""))
+
+
+def clear_ai_key(uid: str) -> None:
+    u = get_user(uid)
+    with store.conn() as c:
+        c.execute("DELETE FROM ai_keys WHERE uid=?", (uid,))
+    if u:
+        audit(uid, u["username"], "ai_key_clear", True)
+
+
+def ai_keys_map() -> dict:
+    with store.conn() as c:
+        return {r["uid"]: r["model"] or "" for r in c.execute("SELECT uid,model FROM ai_keys").fetchall()}

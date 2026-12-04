@@ -2765,7 +2765,7 @@ $("#btn-more").addEventListener("click", () => {
   if (aiBtn) aiBtn.onclick = () => { closeSheet(); openAiCfg(); };
   api("ai/config", { noRetry: true }, 8000).then((d) => {
     const sub = $("#more-ai-sub");
-    if (sub && d) sub.textContent = d.configured ? `DeepSeek · 已配置 ${d.hint}` : "DeepSeek · 未配置";
+    if (sub && d) sub.textContent = d.configured ? `DeepSeek · 本账号 ${d.hint}` : "DeepSeek · 未配 · 走本地规则";
   }).catch(() => {});
   const awBtn = $("#more-awake");
   if (awBtn) {
@@ -4459,6 +4459,9 @@ async function openAccountDetail(uid) {
       <div class="acc-line-row"><span>新闻页面</span>${sw("news", u.perm_news)}</div>
     </div>
     <p class="acc-note">${owner ? "主人账号始终全部开放。" : "关掉后该账号看不到对应页签，直接调接口也会被拒绝。"}</p>
+    <div class="acc-card">
+      <div class="acc-line-row"><span>AI 助手</span><i class="acc-meta">${u.ai_has ? "已配自己的 Key" : "未配 · 记录用本地规则"}</i></div>
+    </div>
     <div class="acc-card">
       ${owner ? `<div class="acc-line-row"><span style="color:var(--muted)">当前在用</span></div>`
         : `<button type="button" class="acc-act" id="acc-active">${u.active ? "停用该账号" : "启用该账号"}</button>

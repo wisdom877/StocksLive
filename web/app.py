@@ -218,6 +218,7 @@ async def lifespan(app: FastAPI):
         authmu.ensure_owner(SALT.hex(), PASS_HASH.hex())
     except Exception as e:
         log.warning("owner bootstrap failed: %s", e)
+    _ai_seed_owner()
     _for_each_user(store.sync_reports, "report sync")
     _for_each_user(store.purge_trash, "purge trash")
     _for_each_user(store.prune_digests, "prune digests")
@@ -1714,17 +1715,34 @@ def _ai_cfg() -> dict:
         return {}
 
 
-def _ai_key() -> str:
-    return str(_ai_cfg().get("key") or "").strip()
+def _ai_key(uid: str | None = None) -> str:
+    """每个账号自己的 Key：先查该账号，再没有就空（不再回落到公共 ai.json，避免一人配全员花）。"""
+    uid = uid or authmu.OWNER_UID
+    row = authmu.ai_key(uid)
+    return str((row or {}).get("key") or "").strip()
 
 
 # 可切换的模型：V3 快、便宜、稳；R1 推理强，但慢、贵，而且不支持 JSON 模式
 AI_MODELS = {"deepseek-chat": "V3 · 快", "deepseek-reasoner": "R1 · 推理"}
 
 
-def _ai_model() -> str:
-    m = str(_ai_cfg().get("model") or "").strip()
+def _ai_model(uid: str | None = None) -> str:
+    uid = uid or authmu.OWNER_UID
+    m = str((authmu.ai_key(uid) or {}).get("model") or "").strip()
     return m if m in AI_MODELS else "deepseek-chat"
+
+
+def _ai_seed_owner() -> None:
+    """老库迁移：把以前那份公共 ai.json 的 Key 只划给主人，别继续当全员共享。"""
+    try:
+        if authmu.ai_key(authmu.OWNER_UID):
+            return
+        cfg = _ai_cfg()
+        k = str(cfg.get("key") or "").strip()
+        if k:
+            authmu.set_ai_key(authmu.OWNER_UID, k, _ai_model())
+    except Exception:
+        pass
 
 
 def _ai_mask(key: str) -> str:
@@ -1985,11 +2003,11 @@ def _ai_context(text: str = "") -> str:
     return "\n".join(parts)
 
 
-def _ai_chat(messages: list) -> str:
-    key = _ai_key()
+def _ai_chat(messages: list, uid: str | None = None) -> str:
+    key = _ai_key(uid)
     if not key:
-        raise HTTPException(400, "还没填 DeepSeek API Key：右上角「更多 → AI 助手」里填一下")
-    model = _ai_model()
+        raise HTTPException(400, "这个账号还没配 DeepSeek Key：右上角「更多 → AI 助手」里填自己的 Key")
+    model = _ai_model(uid)
     body = {"model": model, "messages": messages, "max_tokens": 2000}
     # R1 不吃 response_format / temperature，硬塞会 400；只要求它按提示词里的 JSON 格式回
     if model == "deepseek-reasoner":
@@ -2041,17 +2059,19 @@ def _ai_scope(tables) -> list[str]:
 
 
 @app.get("/api/v1/ai/config")
-def ai_config(_: None = Depends(require_auth)):
-    key = _ai_key()
-    return {"configured": bool(key), "hint": _ai_mask(key), "model": _ai_model(),
+def ai_config(request: Request, _: None = Depends(require_auth)):
+    uid = current_uid(request)
+    key = _ai_key(uid)
+    return {"configured": bool(key), "hint": _ai_mask(key), "model": _ai_model(uid),
+            "uid": uid, "username": authmu.username_of(uid) or "",
             "models": [{"id": k, "name": v} for k, v in AI_MODELS.items()]}
 
 
 @app.get("/api/v1/ai/balance")
-def ai_balance(_: None = Depends(require_auth)):
-    key = _ai_key()
+def ai_balance(request: Request, _: None = Depends(require_auth)):
+    key = _ai_key(current_uid(request))
     if not key:
-        raise HTTPException(400, "还没填 DeepSeek API Key")
+        raise HTTPException(400, "这个账号还没配 DeepSeek Key")
     req = urllib.request.Request("https://api.deepseek.com/user/balance",
                                  headers={"Authorization": f"Bearer {key}"})
     try:
@@ -2064,24 +2084,24 @@ def ai_balance(_: None = Depends(require_auth)):
 
 
 @app.post("/api/v1/ai/config")
-def ai_config_save(payload: dict = Body(...), _: None = Depends(require_auth)):
-    cfg = _ai_cfg()
+def ai_config_save(request: Request, payload: dict = Body(...), _: None = Depends(require_auth)):
+    uid = current_uid(request)
+    cur = authmu.ai_key(uid) or {}
     key = str(payload.get("key") or "").strip()
-    # 留空就当「不改 Key」：只切模型的时候不能把已经配好的 Key 顺手清掉
-    if key:
-        cfg["key"] = key
-    elif payload.get("clear"):
-        cfg["key"] = ""
-    # 只认白名单里的模型，别把写错的值存进去
     model = str(payload.get("model") or "").strip()
-    cfg["model"] = model if model in AI_MODELS else _ai_model()
-    AI_CFG.write_text(json.dumps(cfg))
-    try:
-        AI_CFG.chmod(0o600)
-    except Exception:
-        pass
-    return {"ok": True, "configured": bool(cfg.get("key")), "hint": _ai_mask(str(cfg.get("key") or "")),
-            "model": cfg["model"]}
+    model = model if model in AI_MODELS else (cur.get("model") or "deepseek-chat")
+    if key:
+        authmu.set_ai_key(uid, key, model)
+    elif payload.get("clear"):
+        authmu.clear_ai_key(uid)
+    else:
+        # 留空 = 只切模型，不动已有 Key
+        if cur.get("key"):
+            authmu.set_ai_key(uid, cur["key"], model)
+    row = authmu.ai_key(uid) or {}
+    k2 = str(row.get("key") or "")
+    return {"ok": True, "configured": bool(k2), "hint": _ai_mask(k2),
+            "model": _ai_model(uid), "uid": uid}
 
 
 NOTE_SYSTEM = """你是「记录」输入框的整理助手。用户随手写一段，你把它整理成一条能直接保存的记录，只输出 JSON：
@@ -2118,17 +2138,142 @@ def _note_context() -> str:
             f"持仓/关注：{'、'.join(names[:40]) or '空'}。")
 
 
+
+# ---------------- 没配 Key 时的本地规则（不联网、不花钱） ----------------
+_LOCAL_STOP = set("的 了 我 你 他 她 这 那 是 在 有 和 也 都 就 还 要 会 不 没 很 太 把 被 给 让 跟 对 从 到 又 再 才 但 而 或 与 及 等 一些 一个 这个 那个 我们 你们 他们 自己 现在 今天 明天 后天 昨天 下周 上周 之后 之前 时候 东西 事情 感觉 觉得".split())
+
+_STAGE_WORDS = (
+    ("review", ("复盘", "总结", "回顾", "事后", "反省")),
+    ("done", ("做完", "完成", "搞定", "已跑完", "收工", "提交了", "上线了")),
+    ("plan", ("明天", "下周", "待办", "记得", "要盯", "跟进", "回头", "准备", "计划", "要改")),
+)
+
+# 提词时最容易混进来的字：虚词、代词、动词、量词
+_BAD_CHARS = set("的了在我你他她它这那和与也就都还很太把被给让跟对从到又再才但而或及等一些个"
+                 "记看想说做买卖加减盯来去回上下时要会能该可否没不有明今昨前晚早")
+
+
+def _local_stage(text: str) -> str:
+    for st, words in _STAGE_WORDS:
+        if any(w in text for w in words):
+            return st
+    return "idea"
+
+
+def _clean_tag(w: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fa5A-Za-z0-9]", "", w or "")
+
+
+def _local_tags(text: str, limit: int = 3) -> list[str]:
+    """规则版提词：先认 #标签 与常用标签，再认持仓/关注名，最后才退到词组，且过滤虚词。"""
+    score: dict[str, int] = {}
+    for t in re.findall(r"#([^\s#，,。.;；:：]{1,12})", text):
+        t = _clean_tag(t)
+        if t:
+            score[t] = score.get(t, 0) + 9
+    known, names = [], []
+    try:
+        for n in store.list_notes(limit=120):
+            for t in (n.get("tags") or []):
+                t = _clean_tag(str(t))
+                if t and t not in known:
+                    known.append(t)
+    except Exception:
+        pass
+    try:
+        for bucket in ("hold", "watch"):
+            for st in store.list_stocks(bucket)[:60]:
+                nm = _clean_tag(str(st.get("name") or ""))
+                if nm:
+                    names.append(nm)
+    except Exception:
+        pass
+    for t in known:
+        if t in text:
+            score[t] = score.get(t, 0) + 6
+    for nm in names:
+        if nm in text:
+            score[nm] = score.get(nm, 0) + 8
+    # 提不准的词宁可不出：只认 #标签、已有常用标签、持仓/关注名，避免切出「盘追」这种半句
+    return [k for k, _ in sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))][:limit]
+
+
+def _local_stock(text: str) -> str:
+    m = re.search(r"\b(\d{6})\b", text)
+    if m:
+        return m.group(1)
+    try:
+        for bucket in ("hold", "watch"):
+            for st in store.list_stocks(bucket)[:60]:
+                nm = str(st.get("name") or "")
+                if nm and nm in text:
+                    return str(st.get("code") or "")[:12]
+    except Exception:
+        pass
+    return ""
+
+
+def _local_memo(text: str) -> str:
+    for seg in re.split(r"[。；;\n]", text):
+        if any(w in seg for w in ("记得", "要盯", "明天", "下周", "回头", "跟进")):
+            return re.sub(r"#\S+", "", seg).strip()[:60]
+    return ""
+
+
+def _local_note(text: str) -> dict:
+    """规则版整理：只做归类与提词，不改写原意，也不扩写。"""
+    body = re.sub(r"[ \t]+", " ", text).strip()
+    return {"ok": True, "local": True,
+            "content": body[:2000],
+            "stage": _local_stage(text),
+            "tags": _local_tags(text),
+            "stock_code": _local_stock(text),
+            "memo": _local_memo(text)}
+
+
+def _local_filter(text: str) -> dict:
+    """规则版筛选：把一句话拆成 weeks / metric / q，识别不了就沿用当前。"""
+    t = text or ""
+    weeks = 0
+    if any(w in t for w in ("半年", "26")):
+        weeks = 26
+    elif any(w in t for w in ("季度", "十三周", "13周", "3个月", "三个月")):
+        weeks = 13
+    elif any(w in t for w in ("四周", "4周", "一个月", "本月", "这月")):
+        weeks = 4
+    metric = ""
+    if any(w in t for w in ("批注", "笔记")):
+        metric = "mark"
+    elif any(w in t for w in ("分析记录", "分析")):
+        metric = "analysis"
+    elif any(w in t for w in ("工时", "值班")):
+        metric = "shift"
+    elif any(w in t for w in ("场次", "几场")):
+        metric = "runs"
+    elif any(w in t for w in ("任务", "完成率")):
+        metric = "task"
+    elif any(w in t for w in ("专注", "时长", "小时")):
+        metric = "focus"
+    q = ""
+    m = re.search(r"(?:关于|有关|涉及|和|跟)\s*[「“\"']?([\u4e00-\u9fa5A-Za-z0-9]{1,12})", t)
+    if m:
+        q = m.group(1)
+    q = re.sub(r"(的)?(批注|笔记|分析记录|记录)$", "", q).strip()
+    return {"weeks": weeks, "metric": metric, "q": q}
+
+
 @app.post("/api/v1/ai/note")
-def ai_note(payload: dict = Body(...), _: None = Depends(require_auth)):
-    if not _ai_key():
-        raise HTTPException(400, "还没填 DeepSeek API Key")
+def ai_note(request: Request, payload: dict = Body(...), _: None = Depends(require_auth)):
+    uid = current_uid(request)
     text = str(payload.get("text") or "").strip()[:800]
     if not text:
         raise HTTPException(400, "先写点什么")
+    if not _ai_key(uid):
+        return _local_note(text)      # 没配 Key：本地规则整理，效果差些但不花钱
     content = _ai_chat([
         {"role": "system", "content": NOTE_SYSTEM},
         {"role": "user", "content": _note_context() + "\n随手写：\n" + text},
-    ])
+    ], uid)
     txt = (content or "").strip()
     if txt.startswith("```"):
         txt = txt.split("```")[1]
@@ -2174,10 +2319,9 @@ reply 怎么写：
 
 
 @app.post("/api/v1/work/ai-filter")
-def work_ai_filter(payload: dict = Body(...), _: None = Depends(require_auth)):
+def work_ai_filter(request: Request, payload: dict = Body(...), _: None = Depends(require_auth)):
     """只读：把一句话翻译成「数据总览」的筛选参数。这里不碰任何表。"""
-    if not _ai_key():
-        raise HTTPException(400, "还没填 DeepSeek API Key")
+    uid = current_uid(request)
     text = str(payload.get("text") or "").strip()[:300]
     if not text:
         raise HTTPException(400, "先说想怎么看")
@@ -2192,6 +2336,22 @@ def work_ai_filter(payload: dict = Body(...), _: None = Depends(require_auth)):
     cur_weeks = int(payload.get("weeks") or 4)
     cur_metric = str(payload.get("metric") or "focus")
     cur_q = str(payload.get("q") or "").strip()[:20]
+    if not _ai_key(uid):
+        # 没配 Key：本地规则拆参数，认不出的沿用当前设置
+        loc = _local_filter(text)
+        weeks = loc["weeks"] or cur_weeks
+        metric = loc["metric"] or cur_metric
+        mid = cur_mid
+        for x in stats:
+            if x["name"] and x["name"] in text:
+                mid = int(x["id"])
+                break
+        if metric in ("shift", "task", "mark", "analysis"):
+            mid = 0
+        q = loc["q"][:20] if metric in ("mark", "analysis") else ""
+        reply = f"本地规则：近 {weeks} 周，看{ {'focus': '专注时长', 'runs': '专注场次', 'task': '任务完成', 'shift': '值班工时', 'mark': '批注条数', 'analysis': '分析记录'}.get(metric, '专注时长') }"
+        return {"ok": True, "local": True, "mode_id": mid, "weeks": weeks, "metric": metric, "q": q,
+                "reply": reply, "mode_name": next((x["name"] for x in stats if x["id"] == mid), "全部模式")}
     lines = [f"{x['id']}={x['name']}（{x['runs']} 场 / {x['min']} 分钟）" for x in stats[:40]]
     ctx = (f"今天 {store.today_bj()[:10]}。\n"
            f"可选的专注模式：{'；'.join(lines) or '空'}。\n"
@@ -2204,7 +2364,7 @@ def work_ai_filter(payload: dict = Body(...), _: None = Depends(require_auth)):
         if c:
             msgs.append({"role": "assistant" if str(m.get("role")) == "assistant" else "user", "content": c})
     msgs.append({"role": "user", "content": ctx + "\n用户说：\n" + text})
-    d = _ai_json(_ai_chat(msgs))
+    d = _ai_json(_ai_chat(msgs, uid))
     ids = {int(x["id"]) for x in stats}
     mid = int(d.get("mode_id") or 0)
     if mid and mid not in ids:
@@ -2231,12 +2391,14 @@ def work_ai_filter(payload: dict = Body(...), _: None = Depends(require_auth)):
 
 
 @app.post("/api/v1/ai/exec")
-def ai_exec(payload: dict = Body(...), _: None = Depends(require_auth)):
+def ai_exec(request: Request, payload: dict = Body(...), _: None = Depends(require_auth)):
     """AI 直接写 SQL 改工作台的表。这里只负责：喂上下文 → 拿 SQL → 快照 → 执行 → 用真实结果生成回报。
     数字一律以后端实测为准，不让模型自己编「删了 N 条」。"""
     text = str(payload.get("text") or "").strip()[:600]
     if not text:
         raise HTTPException(400, "先说要改什么")
+    if not _ai_key(current_uid(request)):
+        raise HTTPException(400, "这个账号还没配 DeepSeek Key：AI 改数据要自己的 Key，手动改不受影响")
 
     def _log(reply: str, ok: bool, sql: str = "", tables=None, rows: int = 0, snapshot=None):
         try:
@@ -2248,7 +2410,7 @@ def ai_exec(payload: dict = Body(...), _: None = Depends(require_auth)):
 
     msgs = _ai_history(payload)
     msgs.append({"role": "user", "content": _ai_context(text) + "\n用户： " + text})
-    d = _ai_json(_ai_chat(msgs))
+    d = _ai_json(_ai_chat(msgs, current_uid(request)))
     sql = str(d.get("sql") or "").strip()
     log.warning("[ai] %r -> sql=%r", text, sql[:600])
     if not sql:
@@ -2284,7 +2446,7 @@ def ai_exec(payload: dict = Body(...), _: None = Depends(require_auth)):
     msgs.append({"role": "user", "content": "SQL 已执行。真实结果：%s。\n请根据真实结果重写 reply（≤80字，写清改了什么/哪个范围/几行；"
                  "用上面这些中文名，不要出现英文表名；不要再出 SQL，sql 字段留空）。" % facts})
     try:
-        d2 = _ai_json(_ai_chat(msgs))
+        d2 = _ai_json(_ai_chat(msgs, current_uid(request)))
         reply = str(d2.get("reply") or "").strip()[:300] or str(d.get("reply") or "").strip()[:300]
     except Exception:
         reply = str(d.get("reply") or "").strip()[:300]

@@ -5081,3 +5081,5 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
 .tabbar.few > button{width:118px}
 
 .acc-head{display:flex;align-items:center;gap:12px;padding:2px 2px 14px}
+
+.ai-mine{margin:0 0 10px;font-size:12px;line-height:1.6;color:var(--muted)}
