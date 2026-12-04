@@ -50,6 +50,7 @@ struct MarketView: View {
     @EnvironmentObject private var auth: AuthStore
     @StateObject private var store = MarketStore()
     @StateObject private var clock = MarketClock()
+    @State private var showSearch = false
 
     var body: some View {
         NavigationStack {
@@ -58,7 +59,13 @@ struct MarketView: View {
                     emptyState
                 } else {
                     List {
-                        ForEach(store.rows) { q in QuoteRow(quote: q) }
+                        ForEach(store.rows) { q in
+                            NavigationLink {
+                                DetailView(code: q.code, name: q.name)
+                            } label: {
+                                QuoteRow(quote: q)
+                            }
+                        }
                     }
                     .listStyle(.plain)
                     .refreshable { await store.load(token: auth.token) }
@@ -67,10 +74,17 @@ struct MarketView: View {
             .navigationTitle("行情")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task { await store.load(token: auth.token) }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                    HStack(spacing: 14) {
+                        Button {
+                            showSearch = true
+                        } label: {
+                            Image(systemName: "magnifyingglass")
+                        }
+                        Button {
+                            Task { await store.load(token: auth.token) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
@@ -81,6 +95,9 @@ struct MarketView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showSearch) {
+            SearchView().environmentObject(auth)
         }
         .task {
             await store.load(token: auth.token)

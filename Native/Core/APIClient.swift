@@ -23,8 +23,20 @@ struct APIClient {
 
     private func request(_ path: String, method: String, body: Data?) throws -> URLRequest {
         let url: URL
-        if path.hasPrefix("http"), let u = URL(string: path) { url = u }
-        else { url = APIClient.base.appendingPathComponent(path) }
+        if path.hasPrefix("http"), let u = URL(string: path) {
+            url = u
+        } else if let qm = path.firstIndex(of: "?") {
+            // 带查询串时不能走 appendingPathComponent，它会把 ? 转义掉
+            let pure = String(path[path.startIndex..<qm])
+            let query = String(path[path.index(after: qm)...])
+            var comps = URLComponents(url: APIClient.base.appendingPathComponent(pure),
+                                      resolvingAgainstBaseURL: false)
+            comps?.percentEncodedQuery = query
+            guard let u = comps?.url else { throw APIError.badURL }
+            url = u
+        } else {
+            url = APIClient.base.appendingPathComponent(path)
+        }
         var r = URLRequest(url: url)
         r.httpMethod = method
         r.timeoutInterval = 15
@@ -49,6 +61,12 @@ struct APIClient {
 
     func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
         let data = try await send(try request(path, method: "GET", body: nil))
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
+    }
+
+    func patch<B: Encodable, T: Decodable>(_ path: String, body: B, as type: T.Type) async throws -> T {
+        let payload = try JSONEncoder().encode(body)
+        let data = try await send(try request(path, method: "PATCH", body: payload))
         do { return try JSONDecoder().decode(T.self, from: data) } catch { throw APIError.decode }
     }
 

@@ -15,9 +15,17 @@ struct NativeRootView: View {
             .environmentObject(auth)
             .tabItem { Label("行情", systemImage: "chart.line.uptrend.xyaxis") }
 
+            WorkView()
+                .environmentObject(auth)
+                .tabItem { Label("工作台", systemImage: "checklist") }
+
             LegacyWebView()
                 .ignoresSafeArea()
                 .tabItem { Label("网页", systemImage: "globe") }
+
+            SettingsView()
+                .environmentObject(auth)
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }
         }
     }
 }
