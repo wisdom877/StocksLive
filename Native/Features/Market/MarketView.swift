@@ -55,7 +55,7 @@ struct MarketView: View {
     @State private var sub: SubPage?
 
     private enum SubPage: String, Identifiable {
-        case select, notes, me
+        case select, notes, tags, me
         var id: String { rawValue }
     }
 
@@ -104,6 +104,7 @@ struct MarketView: View {
                         }
                         Menu {
                             Button("选股") { sub = .select }
+                            Button("标签与板块") { sub = .tags }
                             Button("笔记") { sub = .notes }
                             Button("我的") { sub = .me }
                         } label: {
@@ -125,6 +126,7 @@ struct MarketView: View {
                 switch page {
                 case .select: SelectView()
                 case .notes: NotesView()
+                case .tags: TagsView()
                 case .me: SettingsView()
                 }
             }

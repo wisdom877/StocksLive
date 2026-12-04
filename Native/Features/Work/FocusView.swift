@@ -141,7 +141,7 @@ private final class FocusStore: ObservableObject {
 }
 
 private struct FocusStartBody: Encodable { let modeId: Int; let plan: String; enum CodingKeys: String, CodingKey { case plan; case modeId = "mode_id" } }
-private struct FocusRunPatch: Encodable { let stepIndex: Int?; let status: String?; let curStart: String? = nil; enum CodingKeys: String, CodingKey { case status; case stepIndex = "step_idx"; case curStart = "cur_start" } }
+private struct FocusRunPatch: Encodable { let stepIndex: Int?; let status: String?; let curStart: String?; enum CodingKeys: String, CodingKey { case status; case stepIndex = "step_idx"; case curStart = "cur_start" } }
 
 struct FocusView: View {
     @EnvironmentObject private var auth: AuthStore
@@ -152,53 +152,9 @@ struct FocusView: View {
 
     var body: some View {
         List {
-            if let run = store.run {
-                Section("正在专注") {
-                    runningCard(run)
-                }
-            }
-
-            Section {
-                ForEach(store.modes) { mode in
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(mode.name).font(.headline)
-                                Text("\(mode.steps.count) 步 · \(mode.total ?? mode.steps.reduce(0) { $0 + $1.minutes }) 分钟")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if (mode.auto ?? 0) != 0 { Label("自动", systemImage: "bell.badge").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        if let note = mode.note, !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(.secondary) }
-                        ForEach(Array(mode.steps.enumerated()), id: \.offset) { index, step in
-                            HStack(spacing: 8) {
-                                Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 18)
-                                Text(step.title).font(.subheadline)
-                                Spacer()
-                                Text("\(step.anchor) · \(step.minutes) 分钟").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                        }
-                        HStack {
-                            Button { Task { await store.start(mode, token: auth.token) } } label: {
-                                Label("开始", systemImage: "play.fill")
-                            }.buttonStyle(.borderedProminent).tint(.accentColor)
-                            Button("编辑") { editing = mode }.buttonStyle(.bordered)
-                            Button(role: .destructive) { deleteTarget = mode } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-            } header: {
-                HStack {
-                    Text("专注模式")
-                    Spacer()
-                    Button { adding = true } label: { Label("新建", systemImage: "plus") }
-                        .font(.subheadline)
-                }
-            }
-
-            if let error = store.error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
+            runningSection
+            modesSection
+            errorSection
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -214,6 +170,52 @@ struct FocusView: View {
         } message: { _ in Text("删除模板不会删除已经完成的专注记录。") }
     }
 
+    @ViewBuilder private var runningSection: some View {
+        if let run = store.run { Section("正在专注") { runningCard(run) } }
+    }
+
+    private var modesSection: some View {
+        Section {
+            ForEach(store.modes) { mode in modeRow(mode) }
+        } header: {
+            HStack { Text("专注模式"); Spacer(); Button { adding = true } label: { Label("新建", systemImage: "plus") }.font(.subheadline) }
+        }
+    }
+
+    @ViewBuilder private var errorSection: some View {
+        if let error = store.error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
+    }
+
+    private func modeRow(_ mode: FocusMode) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(mode.name).font(.headline)
+                    Text("\(mode.steps.count) 步 · \(mode.total ?? mode.steps.reduce(0) { $0 + $1.minutes }) 分钟").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if (mode.auto ?? 0) != 0 { Label("自动", systemImage: "bell.badge").font(.caption).foregroundStyle(.secondary) }
+            }
+            if let note = mode.note, !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(.secondary) }
+            ForEach(Array(mode.steps.enumerated()), id: \.offset) { item in stepRow(number: item.offset + 1, step: item.element) }
+            HStack {
+                Button { Task { await store.start(mode, token: auth.token) } } label: { Label("开始", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                Button("编辑") { editing = mode }.buttonStyle(.bordered)
+                Button(role: .destructive) { deleteTarget = mode } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func stepRow(number: Int, step: FocusStep) -> some View {
+        HStack(spacing: 8) {
+            Text(String(number)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 18)
+            Text(step.title).font(.subheadline)
+            Spacer()
+            Text("\(step.anchor) · \(step.minutes) 分钟").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
     private func runningCard(_ run: FocusRun) -> some View {
         let index = min(max(0, run.stepIndex), max(0, run.snapshot.count - 1))
         let step = run.snapshot.indices.contains(index) ? run.snapshot[index] : nil
@@ -224,7 +226,7 @@ struct FocusView: View {
                 Text("\(step.minutes) 分钟 · \(step.anchor)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
             HStack {
-                Button("结束") { Task { await store.updateRun(FocusRunPatch(stepIndex: nil, status: "quit"), token: auth.token) } }.buttonStyle(.bordered)
+                Button("结束") { Task { await store.updateRun(FocusRunPatch(stepIndex: nil, status: "quit", curStart: nil), token: auth.token) } }.buttonStyle(.bordered)
                 Spacer()
                 Button(index + 1 >= run.snapshot.count ? "完成专注" : "完成此步") {
                     let next = min(index + 1, run.snapshot.count - 1)

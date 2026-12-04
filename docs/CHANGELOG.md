@@ -64,6 +64,8 @@
 - Added native focus mode creation, editing, running, step progression, and deletion backed by the existing focus APIs.
 - Added native shift type and roster management, date overrides, and API-backed save/delete flows.
 - Both device families now use SwiftUI's platform-adaptive `Tab` navigation; the iPad uses the system adaptable tab/sidebar style.
+- Notes now support native create/edit/delete and AI-assisted extraction of content, tags, stock association, stage, and memo.
+- Added native tag/industry browsing with per-stock pin and hide controls.
 
 签发：总裁「管理面板太窄，要按账号开关行情页/新闻页；别让停用功能把表关联弄断；三端面板重做润色」；16-数据与洞察 施工。
 

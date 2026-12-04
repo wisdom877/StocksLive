@@ -68,7 +68,7 @@ private final class ShiftStore: ObservableObject {
         do {
             let data: ShiftResponse = try await APIClient(token: token).get("api/v1/work/shift", as: ShiftResponse.self)
             types = data.types; rosters = data.rosters; overrides = data.overrides; error = nil
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 
     func saveType(id: Int?, body: ShiftTypeBody, token: String?) async {
@@ -77,7 +77,7 @@ private final class ShiftStore: ObservableObject {
             if let id { let _: ShiftOK = try await APIClient(token: token).patch("api/v1/work/shift/types/\(id)", body: body, as: ShiftOK.self) }
             else { let _: ShiftOK = try await APIClient(token: token).post("api/v1/work/shift/types", body: body, as: ShiftOK.self) }
             await load(token: token)
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 
     func saveRoster(id: Int?, body: ShiftRosterBody, token: String?) async {
@@ -86,7 +86,7 @@ private final class ShiftStore: ObservableObject {
             if let id { let _: ShiftOK = try await APIClient(token: token).patch("api/v1/work/shift/rosters/\(id)", body: body, as: ShiftOK.self) }
             else { let _: ShiftOK = try await APIClient(token: token).post("api/v1/work/shift/rosters", body: body, as: ShiftOK.self) }
             await load(token: token)
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 
     func setOverride(day: String, shiftId: Int?, token: String?) async {
@@ -94,19 +94,19 @@ private final class ShiftStore: ObservableObject {
         do {
             let _: ShiftOK = try await APIClient(token: token).put("api/v1/work/shift/overrides/\(day)", body: ShiftOverrideBody(shiftId: shiftId), as: ShiftOK.self)
             await load(token: token)
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 
     func deleteType(_ type: ShiftType, token: String?) async {
         guard let token else { return }
         do { let _: ShiftOK = try await APIClient(token: token).delete("api/v1/work/shift/types/\(type.id)", as: ShiftOK.self); await load(token: token) }
-        catch { error = error.localizedDescription }
+        catch { self.error = error.localizedDescription }
     }
 
     func deleteRoster(_ roster: ShiftRoster, token: String?) async {
         guard let token else { return }
         do { let _: ShiftOK = try await APIClient(token: token).delete("api/v1/work/shift/rosters/\(roster.id)", as: ShiftOK.self); await load(token: token) }
-        catch { error = error.localizedDescription }
+        catch { self.error = error.localizedDescription }
     }
 }
 
@@ -125,59 +125,10 @@ struct ShiftView: View {
 
     var body: some View {
         List {
-            Section("日期班次") {
-                DatePicker("选择日期", selection: $selectedDay, displayedComponents: .date)
-                HStack(spacing: 8) {
-                    shiftChip("按排班", selected: store.overrides[dayString] == nil) { Task { await store.setOverride(day: dayString, shiftId: nil, token: auth.token) } }
-                    ForEach(store.types) { type in
-                        shiftChip(type.short, selected: store.overrides[dayString] == type.id) { Task { await store.setOverride(day: dayString, shiftId: type.id, token: auth.token) } }
-                    }
-                }
-                if let id = store.overrides[dayString], let t = store.types.first(where: { $0.id == id }) {
-                    Label("\(t.name) · \(t.start)–\(t.end)", systemImage: "calendar.badge.clock").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Text("此日期沿用轮转排班").font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-
-            Section {
-                ForEach(store.types) { type in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(type.name)  ·  \(type.short)").font(.headline)
-                            Text(type.kind == "off" ? "休息" : "\(type.start)–\(type.end) · \(type.duration / 60) 小时")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button { editType = type } label: { Image(systemName: "pencil") }.buttonStyle(.bordered)
-                        Button(role: .destructive) { deleteType = type } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
-                    }
-                    .padding(.vertical, 3)
-                }
-            } header: {
-                HStack { Text("班次类型"); Spacer(); Button { addType = true } label: { Label("添加", systemImage: "plus") } }
-            }
-
-            Section {
-                ForEach(store.rosters) { roster in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(roster.name).font(.headline)
-                            Text("生效 \(roster.effectiveFrom) · 轮转 \(roster.pattern.map(String.init).joined(separator: " / "))")
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(role: .destructive) { deleteRoster = roster } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
-                    }
-                    .padding(.vertical, 3)
-                }
-            } header: {
-                HStack { Text("轮转表"); Spacer(); Button { addRoster = true } label: { Label("添加", systemImage: "plus") } }
-            } footer: {
-                Text("轮转序列使用上方班次 ID，0 表示休息。单日调整会覆盖轮转表；选择「按排班」可清除覆盖。")
-            }
-
-            if let error = store.error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
+            dateSection
+            typeSection
+            rosterSection
+            errorSection
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -190,6 +141,76 @@ struct ShiftView: View {
         .sheet(isPresented: $addRoster) { ShiftRosterEditor { id, body in Task { await store.saveRoster(id: id, body: body, token: auth.token) } } }
         .confirmationDialog("删除此班次类型？", item: $deleteType) { type in Button("删除", role: .destructive) { Task { await store.deleteType(type, token: auth.token) } }; Button("取消", role: .cancel) {} }
         .confirmationDialog("删除这张轮转表？", item: $deleteRoster) { roster in Button("删除", role: .destructive) { Task { await store.deleteRoster(roster, token: auth.token) } }; Button("取消", role: .cancel) {} }
+    }
+
+    private var dateSection: some View {
+        Section("日期班次") {
+            DatePicker("选择日期", selection: $selectedDay, displayedComponents: .date)
+            HStack(spacing: 8) {
+                shiftChip("按排班", selected: store.overrides[dayString] == nil) { Task { await store.setOverride(day: dayString, shiftId: nil, token: auth.token) } }
+                ForEach(store.types) { type in shiftTypeChip(type) }
+            }
+            selectedShiftLabel
+        }
+    }
+
+    private var typeSection: some View {
+        Section {
+            ForEach(store.types) { type in typeRow(type) }
+        } header: {
+            HStack { Text("班次类型"); Spacer(); Button { addType = true } label: { Label("添加", systemImage: "plus") } }
+        }
+    }
+
+    private var rosterSection: some View {
+        Section {
+            ForEach(store.rosters) { roster in rosterRow(roster) }
+        } header: {
+            HStack { Text("轮转表"); Spacer(); Button { addRoster = true } label: { Label("添加", systemImage: "plus") } }
+        } footer: {
+            Text("轮转序列使用上方班次 ID，0 表示休息。单日调整会覆盖轮转表；选择「按排班」可清除覆盖。")
+        }
+    }
+
+    @ViewBuilder private var errorSection: some View {
+        if let error = store.error { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
+    }
+
+    @ViewBuilder private var selectedShiftLabel: some View {
+        if let id = store.overrides[dayString], let type = store.types.first(where: { $0.id == id }) {
+            Label("\(type.name) · \(type.start)–\(type.end)", systemImage: "calendar.badge.clock").font(.subheadline).foregroundStyle(.secondary)
+        } else {
+            Text("此日期沿用轮转排班").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func shiftTypeChip(_ type: ShiftType) -> some View {
+        shiftChip(type.short, selected: store.overrides[dayString] == type.id) {
+            Task { await store.setOverride(day: dayString, shiftId: type.id, token: auth.token) }
+        }
+    }
+
+    private func typeRow(_ type: ShiftType) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(type.name)  ·  \(type.short)").font(.headline)
+                Text(type.kind == "off" ? "休息" : "\(type.start)–\(type.end) · \(type.duration / 60) 小时").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { editType = type } label: { Image(systemName: "pencil") }.buttonStyle(.bordered)
+            Button(role: .destructive) { deleteType = type } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
+        }.padding(.vertical, 3)
+    }
+
+    private func rosterRow(_ roster: ShiftRoster) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(roster.name).font(.headline)
+                Text("生效 \(roster.effectiveFrom) · 轮转 \(roster.pattern.map(String.init).joined(separator: " / "))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(role: .destructive) { deleteRoster = roster } label: { Image(systemName: "trash") }.buttonStyle(.bordered)
+        }.padding(.vertical, 3)
     }
 
     private func shiftChip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
