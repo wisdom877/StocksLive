@@ -6,27 +6,34 @@ struct NativeRootView: View {
     @AppStorage("ui.glass") private var glassRaw = "standard"
     @AppStorage("ui.theme") private var themeRaw = "system"
 
-    private var glass: GlassLevel { GlassLevel(rawValue: glassRaw) ?? .standard }
-
     var body: some View {
-        ZStack {
-            AppBackground()
-
+        Group {
             if auth.isLoggedIn {
-                ZStack(alignment: .bottom) {
-                    content
-                    tabBar
+                TabView(selection: $app.tab) {
+                    MarketView()
+                        .tabItem { Label(MainTab.market.title, systemImage: MainTab.market.icon) }
+                        .tag(MainTab.market)
+
+                    WorkView()
+                        .tabItem { Label(MainTab.work.title, systemImage: MainTab.work.icon) }
+                        .tag(MainTab.work)
+
+                    NewsView()
+                        .tabItem { Label(MainTab.news.title, systemImage: MainTab.news.icon) }
+                        .tag(MainTab.news)
                 }
+                // 系统 TabView：iOS 26 自动是 Liquid Glass 底栏，18 是系统半透明底栏，这版不自己画。
+                .tint(.primary)
             } else {
                 LoginView()
             }
         }
+        .background(AppBackground())
         .environmentObject(auth)
         .environmentObject(app)
         .preferredColorScheme(colorScheme)
         .fullScreenCover(isPresented: $app.standby) {
-            StandbyView()
-                .environmentObject(auth)
+            StandbyView().environmentObject(auth)
         }
         .onReceive(NotificationCenter.default.publisher(for: AlarmRouter.alarmNote)) { _ in
             app.standby = false
@@ -40,49 +47,6 @@ struct NativeRootView: View {
         case "dark": return .dark
         default: return nil
         }
-    }
-
-    @ViewBuilder private var content: some View {
-        switch app.tab {
-        case .market: MarketView()
-        case .work: WorkView()
-        case .select: SelectView()
-        case .notes: NotesView()
-        case .me: SettingsView()
-        }
-    }
-
-    private var tabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(MainTab.allCases) { t in
-                Button {
-                    if app.tab != t { Haptic.select() }
-                    withAnimation(.snappy(duration: 0.22)) { app.tab = t }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon)
-                            .font(.system(size: 19, weight: app.tab == t ? .semibold : .regular))
-                        Text(t.title)
-                            .font(.system(size: 10, weight: .medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .foregroundStyle(app.tab == t ? Color.primary : Color.secondary)
-                    .background {
-                        if app.tab == t {
-                            Capsule(style: .continuous)
-                                .fill(glass.material)
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(6)
-        .glassCapsule(glass)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 6)
     }
 }
 

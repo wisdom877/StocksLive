@@ -141,7 +141,6 @@ struct SelectView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
         .task { await store.load(token: auth.token) }
         .onChange(of: store.sort) { _, _ in
             store.reset()

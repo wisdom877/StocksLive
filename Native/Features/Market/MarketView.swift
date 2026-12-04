@@ -52,6 +52,12 @@ struct MarketView: View {
     @StateObject private var store = MarketStore()
     @StateObject private var clock = MarketClock()
     @State private var showSearch = false
+    @State private var sub: SubPage?
+
+    private enum SubPage: String, Identifiable {
+        case select, notes, me
+        var id: String { rawValue }
+    }
 
     var body: some View {
         NavigationStack {
@@ -96,6 +102,13 @@ struct MarketView: View {
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
+                        Menu {
+                            Button("选股") { sub = .select }
+                            Button("笔记") { sub = .notes }
+                            Button("我的") { sub = .me }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
@@ -107,7 +120,17 @@ struct MarketView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
+        .sheet(item: $sub) { page in
+            Group {
+                switch page {
+                case .select: SelectView()
+                case .notes: NotesView()
+                case .me: SettingsView()
+                }
+            }
+            .environmentObject(auth)
+            .environmentObject(app)
+        }
         .sheet(isPresented: $showSearch) {
             SearchView().environmentObject(auth)
         }

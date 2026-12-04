@@ -1,26 +1,23 @@
 import SwiftUI
 
+/// 底栏只有三格，和网页底栏一致：行情 / 工作 / 新闻。
 enum MainTab: String, CaseIterable, Identifiable {
-    case market, work, select, notes, me
+    case market, work, news
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .market: return "行情"
-        case .work: return "工作台"
-        case .select: return "选股"
-        case .notes: return "笔记"
-        case .me: return "我的"
+        case .work: return "工作"
+        case .news: return "新闻"
         }
     }
 
     var icon: String {
         switch self {
         case .market: return "chart.line.uptrend.xyaxis"
-        case .work: return "checklist"
-        case .select: return "sparkle.magnifyingglass"
-        case .notes: return "note.text"
-        case .me: return "person.crop.circle"
+        case .work: return "rectangle.and.pencil.and.ellipsis"
+        case .news: return "newspaper"
         }
     }
 }

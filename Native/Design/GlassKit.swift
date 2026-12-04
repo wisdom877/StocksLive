@@ -66,8 +66,23 @@ struct LiquidGlass<S: InsettableShape>: ViewModifier {
 }
 
 extension View {
+    /// 系统原生 Liquid Glass（iOS 26 起）；旧系统回落到自绘玻璃。
+    /// 用编译器版本闸门，Xcode 16 及以下不会去引用不存在的符号。
+    @ViewBuilder
+    func glassSurface<S: InsettableShape>(_ shape: S, level: GlassLevel = .standard) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: shape)
+        } else {
+            self.modifier(LiquidGlass(shape: shape, level: level))
+        }
+        #else
+        self.modifier(LiquidGlass(shape: shape, level: level))
+        #endif
+    }
+
     func glassCard(_ level: GlassLevel = .standard, corner: CGFloat = Tokens.radius) -> some View {
-        modifier(LiquidGlass(shape: RoundedRectangle(cornerRadius: corner, style: .continuous), level: level))
+        glassSurface(RoundedRectangle(cornerRadius: corner, style: .continuous), level: level)
     }
 
     func glassCapsule(_ level: GlassLevel = .standard) -> some View {

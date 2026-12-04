@@ -123,7 +123,6 @@ struct NotesView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
         .task { await store.load(token: auth.token) }
     }
 }

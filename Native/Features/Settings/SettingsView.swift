@@ -60,7 +60,6 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .navigationTitle("我的")
         }
-        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
