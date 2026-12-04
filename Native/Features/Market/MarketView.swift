@@ -48,16 +48,8 @@ struct QuoteRow: View {
 
 struct MarketView: View {
     @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var app: AppState
     @StateObject private var store = MarketStore()
     @StateObject private var clock = MarketClock()
-    @State private var showSearch = false
-    @State private var sub: SubPage?
-
-    private enum SubPage: String, Identifiable {
-        case select, notes, tags, me
-        var id: String { rawValue }
-    }
 
     var body: some View {
         NavigationStack {
@@ -82,60 +74,8 @@ struct MarketView: View {
                     .refreshable { await store.load(token: auth.token) }
                 }
             }
-            .navigationTitle("行情")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 14) {
-                        Button {
-                            Haptic.rigid()
-                            app.standby = true
-                        } label: {
-                            Image(systemName: "moon.stars")
-                        }
-                        Button {
-                            showSearch = true
-                        } label: {
-                            Image(systemName: "magnifyingglass")
-                        }
-                        Button {
-                            Task { await store.load(token: auth.token) }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        Menu {
-                            Button("选股") { sub = .select }
-                            Button("标签与板块") { sub = .tags }
-                            Button("笔记") { sub = .notes }
-                            Button("我的") { sub = .me }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    if let t = store.serverTime {
-                        Text(t.suffix(8))
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
         }
-        .sheet(item: $sub) { page in
-            Group {
-                switch page {
-                case .select: SelectView()
-                case .notes: NotesView()
-                case .tags: TagsView()
-                case .me: SettingsView()
-                }
-            }
-            .environmentObject(auth)
-            .environmentObject(app)
-        }
-        .sheet(isPresented: $showSearch) {
-            GlobalSearchView().environmentObject(auth)
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await store.load(token: auth.token)
             clock.start()

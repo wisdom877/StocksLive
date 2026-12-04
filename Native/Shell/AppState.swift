@@ -22,8 +22,29 @@ enum MainTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum MainTopPage: Hashable {
+    case calendar
+    case notes
+}
+
 @MainActor
 final class AppState: ObservableObject {
     @Published var tab: MainTab = .market
+    @Published var topPage: MainTopPage?
+    private var topPageBackStack: [MainTopPage?] = []
     @Published var standby = false
+
+    func toggleTopPage(_ page: MainTopPage) {
+        if topPage == page {
+            topPage = topPageBackStack.popLast() ?? nil
+        } else {
+            topPageBackStack.append(topPage)
+            topPage = page
+        }
+    }
+
+    func closeTopPages() {
+        topPage = nil
+        topPageBackStack.removeAll()
+    }
 }

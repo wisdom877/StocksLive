@@ -3,10 +3,45 @@ import SwiftUI
 struct WorkView: View {
     @EnvironmentObject private var auth: AuthStore
     @StateObject private var store = WorkStore()
+    @State private var section = 0
 
     var body: some View {
         NavigationStack {
-            List {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("工作").font(.system(size: 20, weight: .semibold))
+                    Spacer()
+                    Button { Task { await store.load(token: auth.token) } } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 14)).frame(width: 36, height: 34)
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("刷新工作安排")
+                }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
+
+                Picker("工作", selection: $section) {
+                    Text("安排").tag(0)
+                    Text("专注").tag(1)
+                    Text("班表").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16).padding(.bottom, 8)
+
+                Group {
+                    switch section {
+                    case 1: FocusView().toolbar(.hidden, for: .navigationBar)
+                    case 2: ShiftView().toolbar(.hidden, for: .navigationBar)
+                    default: scheduleList
+                    }
+                }
+            }
+            .background(AppBackground())
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .task { await store.load(token: auth.token) }
+    }
+
+    private var scheduleList: some View {
+        List {
                 if !store.daily.isEmpty {
                     Section("每日提醒") {
                         ForEach(store.daily) { d in
@@ -44,23 +79,11 @@ struct WorkView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .navigationTitle("工作台")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        NavigationLink("专注模式") { FocusView() }
-                        NavigationLink("值班班表") { ShiftView() }
-                    } label: {
-                        Image(systemName: "timer")
-                    }
-                }
-            }
             .refreshable { await store.load(token: auth.token) }
             .overlay {
                 if store.loading && store.tasks.isEmpty { ProgressView() }
             }
         }
-        .task { await store.load(token: auth.token) }
     }
 
     private func row(_ t: WorkTask) -> some View {
