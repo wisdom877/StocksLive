@@ -56,9 +56,6 @@ targets:
           - Info.plist
           - AppDelegate.swift
           - WebViewController.swift
-          - BleHeart.swift
-          - HealthBridge.swift
-          - MusicNow.swift
       - path: Shared
       - path: Native
     settings:

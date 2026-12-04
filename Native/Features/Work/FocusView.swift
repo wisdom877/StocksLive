@@ -224,6 +224,11 @@ struct FocusView: View {
             if let step {
                 Text(step.title).font(.title3.weight(.semibold))
                 Text("\(step.minutes) 分钟 · \(step.anchor)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(remainingText(step: step, run: run, now: context.date))
+                        .font(.system(size: 32, weight: .light, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.primary)
+                }
             }
             HStack {
                 Button("结束") { Task { await store.updateRun(FocusRunPatch(stepIndex: nil, status: "quit", curStart: nil), token: auth.token) } }.buttonStyle(.bordered)
@@ -243,6 +248,16 @@ struct FocusView: View {
         formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter.string(from: Date())
+    }
+
+    private func remainingText(step: FocusStep, run: FocusRun, now: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let start = formatter.date(from: run.curStart) ?? formatter.date(from: run.startedAt) ?? now
+        let remaining = max(0, step.minutes * 60 - Int(now.timeIntervalSince(start)))
+        return String(format: "%02d:%02d", remaining / 60, remaining % 60)
     }
 }
 
