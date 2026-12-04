@@ -1,15 +1,16 @@
 import Foundation
 
-/// 原生根时内核里没有常驻的 WebViewController，
-/// 点通知要能落到「网页」页那个实例上，所以留一个弱引用路由器。
+/// 通知点击落到原生工作台：不再需要 WebView 参与。
 final class AlarmRouter {
     static let shared = AlarmRouter()
-    weak var web: WebViewController?
+    static let alarmNote = Notification.Name("native.alarm")
+
     private init() {}
 
     func deliver(_ id: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.web?.deliverAlarm(id)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.alarmNote, object: nil,
+                                            userInfo: ["id": id])
         }
     }
 }

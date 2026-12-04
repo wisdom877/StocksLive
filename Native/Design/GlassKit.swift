@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// 玻璃四档：clear / standard / deep / solid。
-/// iOS 18 用 Material 逼近；iOS 26 起系统提供 Liquid Glass，这里留了分支位。
-enum GlassLevel: String, CaseIterable {
+/// 玻璃四档。iOS 18 用 Material 打底，再用高光描边和内外阴影做出液态质感；
+/// 观感口径与网页的 clear / standard / deep / solid 四档对齐。
+enum GlassLevel: String, CaseIterable, Identifiable {
     case clear, standard, deep, solid
+    var id: String { rawValue }
 
     var material: Material {
         switch self {
@@ -13,38 +14,92 @@ enum GlassLevel: String, CaseIterable {
         case .solid: return .thickMaterial
         }
     }
+
+    var title: String {
+        switch self {
+        case .clear: return "清透"
+        case .standard: return "标准"
+        case .deep: return "厚重"
+        case .solid: return "实心"
+        }
+    }
 }
 
 enum Tokens {
-    static let radius: CGFloat = 18
+    static let radius: CGFloat = 22
     static let pad: CGFloat = 16
     static let rowH: CGFloat = 56
-    static let up = Color(red: 0.91, green: 0.26, blue: 0.28)
-    static let down = Color(red: 0.13, green: 0.62, blue: 0.42)
+    static let up = Color(red: 0.93, green: 0.29, blue: 0.31)
+    static let down = Color(red: 0.14, green: 0.66, blue: 0.45)
     static let flat = Color.secondary
 }
 
-struct GlassCard: ViewModifier {
-    var level: GlassLevel = .standard
+/// 液态玻璃容器：底材 + 顶部高光 + 边缘亮线 + 落影。
+struct LiquidGlass<S: InsettableShape>: ViewModifier {
+    var shape: S
+    var level: GlassLevel
+
     func body(content: Content) -> some View {
         content
-            .background(level.material, in: RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-            )
+            .background {
+                shape.fill(level.material)
+                    .overlay {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.16), Color.white.opacity(0.02), Color.black.opacity(0.04)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing
+                            )
+                        )
+                    }
+            }
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.06)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+            }
+            .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
     }
 }
 
 extension View {
-    func glassCard(_ level: GlassLevel = .standard) -> some View {
-        modifier(GlassCard(level: level))
+    func glassCard(_ level: GlassLevel = .standard, corner: CGFloat = Tokens.radius) -> some View {
+        modifier(LiquidGlass(shape: RoundedRectangle(cornerRadius: corner, style: .continuous), level: level))
+    }
+
+    func glassCapsule(_ level: GlassLevel = .standard) -> some View {
+        modifier(LiquidGlass(shape: Capsule(style: .continuous), level: level))
     }
 }
 
-/// 触感分级：轻点 / 选中 / 完成，三档足够覆盖列表与按钮。
+/// 背景：浅色是白底加两团淡色光晕，深色是纯黑加冷光，避免灰蒙蒙。
+struct AppBackground: View {
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+            GeometryReader { geo in
+                Circle()
+                    .fill(Color.accentColor.opacity(0.16))
+                    .frame(width: geo.size.width * 1.1)
+                    .blur(radius: 120)
+                    .offset(x: -geo.size.width * 0.35, y: -geo.size.height * 0.30)
+                Circle()
+                    .fill(Color.cyan.opacity(0.10))
+                    .frame(width: geo.size.width * 0.9)
+                    .blur(radius: 120)
+                    .offset(x: geo.size.width * 0.45, y: geo.size.height * 0.25)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}
+
 enum Haptic {
     static func tap() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     static func select() { UISelectionFeedbackGenerator().selectionChanged() }
     static func done() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    static func rigid() { UIImpactFeedbackGenerator(style: .rigid).impactOccurred() }
 }

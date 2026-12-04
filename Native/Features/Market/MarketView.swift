@@ -48,6 +48,7 @@ struct QuoteRow: View {
 
 struct MarketView: View {
     @EnvironmentObject private var auth: AuthStore
+    @EnvironmentObject private var app: AppState
     @StateObject private var store = MarketStore()
     @StateObject private var clock = MarketClock()
     @State private var showSearch = false
@@ -68,6 +69,7 @@ struct MarketView: View {
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                     .refreshable { await store.load(token: auth.token) }
                 }
             }
@@ -75,6 +77,12 @@ struct MarketView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 14) {
+                        Button {
+                            Haptic.rigid()
+                            app.standby = true
+                        } label: {
+                            Image(systemName: "moon.stars")
+                        }
                         Button {
                             showSearch = true
                         } label: {
@@ -96,6 +104,7 @@ struct MarketView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
         .sheet(isPresented: $showSearch) {
             SearchView().environmentObject(auth)
         }

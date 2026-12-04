@@ -43,12 +43,14 @@ struct WorkView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .navigationTitle("工作台")
             .refreshable { await store.load(token: auth.token) }
             .overlay {
                 if store.loading && store.tasks.isEmpty { ProgressView() }
             }
         }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
         .task { await store.load(token: auth.token) }
     }
 

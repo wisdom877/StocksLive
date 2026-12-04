@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var auth: AuthStore
+    @AppStorage("ui.glass") private var glassRaw = "standard"
+    @AppStorage("ui.theme") private var themeRaw = "system"
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
@@ -12,6 +14,22 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("外观") {
+                    Picker("玻璃", selection: $glassRaw) {
+                        ForEach(GlassLevel.allCases) { g in
+                            Text(g.title).tag(g.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("主题", selection: $themeRaw) {
+                        Text("跟随").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section("账号") {
                     HStack {
                         Text("登录状态")
@@ -35,25 +53,21 @@ struct SettingsView: View {
 
                 Section("关于") {
                     row("版本", version)
-                    row("内核", "SwiftUI · iOS 18+")
-                    row("未原生页面", "「网页」页内 WKWebView")
-                }
-
-                Section {
-                    Text("原生改造按 P0–P6 分期，当前已完成 P0 地基与行情主链、详情图表、工作台读取与勾选；待机与选股仍在网页页。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    row("渲染", "SwiftUI · 全原生")
+                    row("系统要求", "iOS 18.0 起")
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("我的")
         }
+        .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 78) }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack {
             Text(k)
             Spacer()
-            Text(v).foregroundStyle(.secondary).font(.system(size: 14, design: .monospaced))
+            Text(v).foregroundStyle(.secondary).font(.system(size: 13, design: .monospaced))
         }
     }
 }
