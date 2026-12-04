@@ -160,7 +160,7 @@ struct CompanyIntelView: View {
             case .chip:
                 chip = try await APIClient(token: token).get("api/v1/chip/\(code)?days=120", as: ChipResponse.self)
             }
-        } catch { error = error.localizedDescription }
+        } catch { self.error = error.localizedDescription }
     }
 
     private func textCard(_ title: String, _ text: String) -> some View { VStack(alignment: .leading, spacing: 8) { Text(title).font(.headline); Text(text).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled) }.frame(maxWidth: .infinity, alignment: .leading).padding(14).glassCard() }
