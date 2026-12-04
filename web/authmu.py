@@ -124,6 +124,13 @@ def create_user(username: str, password: str, role: str = "member") -> dict:
     return {"uid": uid, "username": username, "role": role}
 
 
+def active_uids() -> list[str]:
+    """后台任务扇出用：所有启用中的账号，owner 排最前。"""
+    with store.conn() as c:
+        rows = c.execute("SELECT uid FROM users WHERE active=1 ORDER BY (uid='u0001') DESC, uid").fetchall()
+    return [r["uid"] for r in rows] or [OWNER_UID]
+
+
 def list_users() -> list[dict]:
     with store.conn() as c:
         rows = c.execute(

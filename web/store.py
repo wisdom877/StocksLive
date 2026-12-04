@@ -445,7 +445,7 @@ def _migrate(c: sqlite3.Connection) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(stocks)")}
     if "bucket" not in cols:
         c.execute("ALTER TABLE stocks ADD COLUMN bucket TEXT NOT NULL DEFAULT 'watch'")
-        c.execute("UPDATE stocks SET bucket='hold' WHERE shares>0")
+        c.execute("UPDATE stocks SET bucket='hold' WHERE shares>0 AND user_id=?", (uid(),))
     if "custom_tags" not in cols:
         # 自定义标签与 tags（外网 API 标签）分开存；旧数据不迁移，自定义标签从空开始
         c.execute("ALTER TABLE stocks ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '[]'")
@@ -614,32 +614,34 @@ def init() -> None:
         ts = now_bj()
         # 只在第一次初始化时灌入种子数据：用户删除/移动后，重启不能把它们加回来
         seeded = c.execute("SELECT v FROM meta WHERE k='seeded'").fetchone()
-        existing = {r["code"] for r in c.execute("SELECT code FROM stocks")}
+        existing = {r["code"] for r in c.execute("SELECT code FROM stocks WHERE user_id=?",
+                                                (uid(),))}
         if not seeded and not existing:
-            order = c.execute("SELECT COALESCE(MAX(sort),0) FROM stocks").fetchone()[0]
+            order = c.execute("SELECT COALESCE(MAX(sort),0) FROM stocks WHERE user_id=?",
+                              (uid(),)).fetchone()[0]
             for code, name, shares, cost, tags in HOLDINGS:
                 order += 1
                 c.execute(
-                    "INSERT INTO stocks(code,name,shares,cost,tags,note,sort,created_at,bucket)"
-                    " VALUES(?,?,?,?,?,?,?,?,'hold')",
-                    (code, name, shares, cost, json.dumps(tags, ensure_ascii=False), "", order, ts),
+                    "INSERT INTO stocks(code,name,shares,cost,tags,note,sort,created_at,bucket,user_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,'hold',?)",
+                    (code, name, shares, cost, json.dumps(tags, ensure_ascii=False), "", order, ts, uid()),
                 )
             for code, name, tags in WATCHLIST:
                 order += 1
                 c.execute(
-                    "INSERT INTO stocks(code,name,shares,cost,tags,note,sort,created_at,bucket)"
-                    " VALUES(?,?,0,NULL,?,?,?,?,'watch')",
-                    (code, name, json.dumps(tags, ensure_ascii=False), "", order, ts),
+                    "INSERT INTO stocks(code,name,shares,cost,tags,note,sort,created_at,bucket,user_id)"
+                    " VALUES(?,?,0,NULL,?,?,?,?,'watch',?)",
+                    (code, name, json.dumps(tags, ensure_ascii=False), "", order, ts, uid()),
                 )
         if not seeded:
             c.execute("INSERT INTO meta(k,v) VALUES('seeded','1')"
                       " ON CONFLICT(k) DO UPDATE SET v='1'")
-        if c.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0:
+        if c.execute("SELECT COUNT(*) FROM notes WHERE user_id=?", (uid(),)).fetchone()[0] == 0:
             c.execute(
-                "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind)"
-                " VALUES(?,?,?,?,?,1,0,'note')",
+                "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,user_id)"
+                " VALUES(?,?,?,?,?,1,0,'note',?)",
                 (ts, ts, "时间线已就绪：把每天的想法、看到的新闻直接写在这里，支持标签和关联个股。",
-                 json.dumps(["使用说明"], ensure_ascii=False), None),
+                 json.dumps(["使用说明"], ensure_ascii=False), None, uid()),
             )
 
 
@@ -1767,7 +1769,8 @@ def sync_reports() -> int:
         except OSError:
             continue
         sig = (st.st_mtime_ns, st.st_size)
-        if _report_sig.get(str(f)) == sig:
+        key = f"{uid()}:{f}"
+        if _report_sig.get(key) == sig:
             continue
         try:
             text = f.read_text(encoding="utf-8", errors="replace")
@@ -1779,7 +1782,7 @@ def sync_reports() -> int:
             text = text.rsplit("## Response", 1)[1]
         m = REPORT_HEAD.search(text)
         if not m:
-            _report_sig[str(f)] = sig
+            _report_sig[key] = sig
             continue
         kind = KIND_MAP[m.group(1)]
         day = m.group(2)
@@ -1800,12 +1803,13 @@ def sync_reports() -> int:
                 _index_report(c, cur.lastrowid, day, kind, text, now_bj())
                 changed += 1
             elif row["content"] != text:
-                c.execute("UPDATE reports SET content=?, created_at=? WHERE id=?", (text, now_bj(), row["id"]))
+                c.execute("UPDATE reports SET content=?, created_at=? WHERE id=? AND user_id=?",
+                          (text, now_bj(), row["id"], uid()))
                 _index_report(c, row["id"], day, kind, text, now_bj())
                 changed += 1
-        _report_sig[str(f)] = sig
+        _report_sig[key] = sig
     # cron 输出目录会轮转/清理，顺手把已消失文件的签名删掉
-    live = {str(f) for f in files}
+    live = {f"{uid()}:{f}" for f in files}
     for p in [p for p in _report_sig if p not in live]:
         _report_sig.pop(p, None)
     if changed:
@@ -2666,7 +2670,7 @@ def sync_live_news(hours: int = 2) -> int:
         rows = c.execute(
             "SELECT id,title,published_at,created_at FROM news"
             " WHERE source='live' AND COALESCE(NULLIF(published_at,''),created_at) >= ?",
-            (uid(), since),
+            (since,),
         ).fetchall()
     if not stocks or not rows:
         return 0

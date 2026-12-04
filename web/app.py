@@ -196,6 +196,16 @@ def _warm_hot():
         log.warning("hot warmup failed: %s", e)
 
 
+def _for_each_user(fn, name: str = "job") -> None:
+    """后台任务按账号扇出：每个 uid 单独跑一遍，单个账号出错不影响其他账号。"""
+    for u in authmu.active_uids():
+        store.set_uid(u)
+        try:
+            fn()
+        except Exception as e:
+            log.warning("%s failed for %s: %s", name, u, e)
+    store.set_uid(authmu.OWNER_UID)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     store.init()
@@ -205,9 +215,9 @@ async def lifespan(app: FastAPI):
         authmu.ensure_owner(SALT.hex(), PASS_HASH.hex())
     except Exception as e:
         log.warning("owner bootstrap failed: %s", e)
-    store.sync_reports()
-    store.purge_trash()
-    store.prune_digests()
+    _for_each_user(store.sync_reports, "report sync")
+    _for_each_user(store.purge_trash, "purge trash")
+    _for_each_user(store.prune_digests, "prune digests")
     digest_tts.prune()
     threading.Thread(target=_warm_hot, daemon=True).start()
     # 手表快照预热：进程启动 3 秒后在后台算一次，首个请求直接命中
@@ -219,11 +229,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning("异动监控没起来：%s", e)
 
+
+
     async def sync_loop():
         while True:
             await asyncio.sleep(300)
             try:
-                store.sync_reports()
+                await asyncio.to_thread(_for_each_user, store.sync_reports, "report sync")
             except Exception as e:
                 log.warning("report sync failed: %s", e)
 
@@ -240,7 +252,8 @@ async def lifespan(app: FastAPI):
         """个股详情「公司 · 消息」只看近 2h 实时新闻：每小时整点后匹配一次。"""
         while True:
             try:
-                await asyncio.to_thread(store.sync_live_news, 2)
+                await asyncio.to_thread(_for_each_user, lambda: store.sync_live_news(2),
+                                        "stock live news sync")
             except Exception as e:
                 log.warning("stock live news sync failed: %s", e)
             now = datetime.now(store.BJ)

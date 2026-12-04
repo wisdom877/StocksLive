@@ -10,9 +10,15 @@
 | 4 | `news_tomb` 全局读写 | A 删掉的新闻，B 也永远收不到 | 读/写/30 天清理/恢复删 tomb 全按 uid | 双账号 notes 计数不再互串 |
 | 5 | 收藏新闻↔笔记同步全局 | 收藏写进共享 notes 表 | 同步查询/更新/插入/删除按 uid | 同上 |
 | 6 | 空账户快照 KeyError | 新用户 `/boot`、`/board` 500 | `quotes_snapshot([])` 返回 `server_time/market/quotes` 骨架 | 24 个接口双账号全 200，零 5xx |
-| 7 | 实时新闻参数位错 | 后台 `stock live news sync failed: Incorrect number of bindings` | 公共表 `news` 查询恢复 `(since,)` | 日志零告警 |
+| 7 | 实时新闻参数位错（两处） | 后台 `stock live news sync failed: Incorrect number of bindings` | 公共表 `news` 查询（`search_live_recent` 与 `sync_live_news`）恢复 `(since,)` | 重启日志 0 告警 |
 | 8 | 聚合/同步漏 uid | 总览把别人专注时长算进来（135 分钟对 135 分钟） | `work_overview`、`work_day_brief`、`_shift_min_map`、`_wk_rep_fill`、`_relayout_rosters`、`_backfill_shift_modes`、`_sync_mode_shifts` 全部加过滤 | owner 135 / alice 0 分钟；任务 1 / 0；当日视图 1/1/0 对 0/0/0 |
 | 9 | AI SQL 执行器清理无 uid | 清 `effective_from > end_date` 的空壳轮转表会动到别人 | 该 DELETE 加 `AND user_id=?` | 代码复核 |
+
+## A2. 后台任务多用户扇出（本轮新增）
+
+`app._for_each_user(fn)`：按 `authmu.active_uids()` 逐账号 `store.set_uid(u)` 跑同一份任务，单账号失败只记日志不影响其他账号；启动时与每 5 分钟的报告同步、每小时个股新闻匹配、回收站清理、摘要清理全部走扇出。
+配套：`sync_reports` 的文件签名缓存改成 `uid:路径` 分键，否则第二个账号会被第一个账号的签名跳过；公共表 `news` 的查询参数位复位。
+验证：alice 加 600519 后直接 `flag_push` → alice 红标 1 条、owner 仍 34 条；重启日志零告警。
 
 ## B. 优化
 
@@ -24,5 +30,6 @@
 ## C. 未修（记录在案）
 
 - `_migrate()` 里 `stocks.bucket='hold'` 与首灌种子（601–623 行）仍按 owner 执行——只在建库瞬间跑一次，不影响多账号。
-- 后台任务仍是 owner 单轨：其他账号不自动生成红标/提醒/报告，归 M2.5。
-- 上线未做：SSH 22 仍 refused。
+- 通知推送（微信/设备）仍只投 owner 设备，per-uid 设备表归 M2.5（09 席）。
+- 前端切号 UI 未做，归 M2.5。
+- 上线未做：SSH 22 仍 refused，需云助手/VNC 通道。
