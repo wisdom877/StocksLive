@@ -2749,16 +2749,26 @@ $("#btn-more").addEventListener("click", () => {
   paintVerTags().catch(() => {});
   const accRow = $("#more-account");
   if (accRow) {
+    // 账号行只给主人当入口：普通成员看到的就是「我是谁」，不给「切换账号」，
+    // 免得点了就跳去管理别人、或被引导误触。
+    accRow.onclick = () => {
+      if (!window.__isOwner) return;
+      closeSheet();
+      openAccounts().catch((e) => toast(e.message));
+    };
     api("me", { noRetry: true }, 6000).then((d) => {
       const sub = $("#more-account-sub");
-      if (sub && d) sub.textContent = `${d.username || d.uid}${d.owner ? " · 主人" : ""} · ${d.owner ? "点此管理账号" : "点此切换账号"}`;
       window.__isOwner = !!(d && d.owner);
+      if (!sub || !d) return;
+      if (d.owner) {
+        sub.textContent = `${d.username || d.uid} · 主人 · 管理账号`;
+      } else {
+        sub.textContent = `${d.username || d.uid} · 本账号`;
+        accRow.classList.add("static");
+        accRow.setAttribute("aria-disabled", "true");
+        accRow.tabIndex = -1;
+      }
     }).catch(() => {});
-    accRow.onclick = () => {
-      closeSheet();
-      if (window.__isOwner) openAccounts().catch((e) => toast(e.message));
-      else $("#logout").click();
-    };
   }
   $("#more-trash").onclick = () => { closeSheet(); $("#trash").click(); };
   const aiBtn = $("#more-ai");
