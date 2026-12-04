@@ -113,7 +113,7 @@ auth_audit(id PK, ts, uid, username, action, ok, ip, ua, detail)
 
 ## 8. 前端切号
 
-11 个 JS 共用全局作用域、958 个顶层声明、16 个 localStorage 键；401 单点处理在 `app-base.js:525`。切号必须：清 `uid` 相关键 → `location.reload()` 强制重建全局态 → 避免任何跨账号内存残留。M2 前不得开放前端账号切换入口。
+11 个 JS 共用全局作用域、958 个顶层声明、16 个 localStorage 键；401 单点处理在 `app-base.js:525`。切号必须：清 `uid` 相关键 → `location.reload()` 强制重建全局态 → 避免任何跨账号内存残留。M2 前不得开放前端账号切换入口。切号入口按施工顺序归 M2.5（与通知多用户化同批），本轮只做后端隔离。
 
 ## 9. 通知（M3，归 09 席）
 
@@ -139,8 +139,8 @@ auth_audit(id PK, ts, uid, username, action, ok, ip, ua, detail)
 |---|---|---|---|
 | M0.5 | expand 迁移脚本 + 演练 | 1.0 | ✅ 完成（0.33s，23/23） |
 | M1 | 身份层 | 1.5 | ✅ 完成（`7c91139`） |
-| M2 | 数据隔离（23 表 SQL 改写 + 前端切号） | 3.0 | ⬜ 未开工 |
-| M2.5 | 通知多用户化（09 席） | 1.0 | ⬜ 未派工 |
+| M2 | 数据隔离（23 表 SQL 改写；前端切号拆到 M2.5） | 3.0 | ✅ 已落地（`2f91b0e`，本地双账号验证） |
+| M2.5 | 前端切号 + 通知多用户化（09 席） | 1.0 | ⬜ 未派工 |
 | M3 | 邀请码/配额/审计看板 | 1.0 | ⬜ |
 | 合计 | | 7.5 | 已用 2.5 |
 
@@ -169,7 +169,7 @@ auth_audit(id PK, ts, uid, username, action, ok, ip, ua, detail)
 - ✅ `web/app.py`（+144/−15：中间件、登录、管理端点、兼容映射）
 - ✅ `web/scripts/migrate_multiuser.py`（`2fe4e52`）
 - ✅ `docs/MULTIUSER-M1.md`（实现说明与实测）
-- ⬜ `store.py` 的 `user_id` 过滤（M2）
-- ⬜ 前端切号 UI 与强制 reload（M2）
+- ✅ `store.py` 的 `user_id` 过滤（M2，23 表全覆盖，`2f91b0e`）
+- ⬜ 前端切号 UI 与强制 reload（M2.5）
 - ⬜ 通知 per-uid（M3）
 - ⬜ 上线（卡 SSH，唯一通道 VNC/云助手）

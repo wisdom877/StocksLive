@@ -1069,15 +1069,16 @@ def _backfill_saved_notes(c) -> None:
     try:
         rows = c.execute(
             "SELECT n.* FROM news n WHERE n.saved=1 AND NOT EXISTS"
-            " (SELECT 1 FROM notes t WHERE t.news_id=n.id AND t.deleted=0)"
+            " (SELECT 1 FROM notes t WHERE t.news_id=n.id AND t.deleted=0 AND t.user_id=?)",
+            (uid(),)
         ).fetchall()
     except sqlite3.OperationalError:  # 老库还没加列
         return
     for r in rows:
         c.execute(
-            "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,memo,news_id)"
-            " VALUES(?,?,?,'[]',?,0,0,'news',?,?)",
-            (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"]),
+            "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,memo,news_id,user_id)"
+            " VALUES(?,?,?,'[]',?,0,0,'news',?,?,?)",
+            (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"], uid()),
         )
 
 
@@ -1086,21 +1087,22 @@ def _sync_saved_note(c, nid: int) -> None:
     r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
     if not r:
         return
-    note = c.execute("SELECT id FROM notes WHERE news_id=? AND deleted=0", (nid,)).fetchone()
+    note = c.execute("SELECT id FROM notes WHERE news_id=? AND deleted=0 AND user_id=?",
+                     (nid, uid())).fetchone()
     if r["saved"]:
         if note:
             c.execute(
-                "UPDATE notes SET content=?, stock_code=?, memo=?, updated_at=? WHERE id=?",
-                (r["title"], r["stock_code"], r["memo"] or "", now_bj(), note["id"]),
+                "UPDATE notes SET content=?, stock_code=?, memo=?, updated_at=? WHERE id=? AND user_id=?",
+                (r["title"], r["stock_code"], r["memo"] or "", now_bj(), note["id"], uid()),
             )
         else:
             c.execute(
-                "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,memo,news_id)"
-                " VALUES(?,?,?,'[]',?,0,0,'news',?,?)",
-                (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"]),
+                "INSERT INTO notes(created_at,updated_at,content,tags,stock_code,pinned,deleted,kind,memo,news_id,user_id)"
+                " VALUES(?,?,?,'[]',?,0,0,'news',?,?,?)",
+                (_news_ts(r), now_bj(), r["title"], r["stock_code"], r["memo"] or "", r["id"], uid()),
             )
     elif note:
-        c.execute("DELETE FROM notes WHERE id=?", (note["id"],))
+        c.execute("DELETE FROM notes WHERE id=? AND user_id=?", (note["id"], uid()))
 
 
 def all_note_tags() -> list[str]:
@@ -2215,8 +2217,10 @@ def add_live(items: list[dict]) -> int:
     added = 0
     hits: list[tuple[str, str, str]] = []
     with _lock, conn() as c:
-        c.execute("DELETE FROM news_tomb WHERE del_at < datetime('now','-30 day')")
-        tomb = {r["hash"] for r in c.execute("SELECT hash FROM news_tomb").fetchall()}
+        c.execute("DELETE FROM news_tomb WHERE del_at < datetime('now','-30 day') AND user_id=?",
+                  (uid(),))
+        tomb = {r["hash"] for r in c.execute("SELECT hash FROM news_tomb WHERE user_id=?",
+                                              (uid(),)).fetchall()}
         for it in items:
             title = (it.get("title") or "").strip()
             if not title:
@@ -2460,8 +2464,8 @@ def delete_news(nid: int) -> bool:
         c.execute("DELETE FROM notes WHERE news_id=? AND deleted=0", (nid,))
         if (r["source"] or "") == "live":
             c.execute(
-                "INSERT OR IGNORE INTO news_tomb(hash,title,del_at) VALUES(?,?,?)",
-                (_tomb_hash(r["title"]), (r["title"] or "")[:200], now_bj()),
+                "INSERT OR IGNORE INTO news_tomb(hash,title,del_at,user_id) VALUES(?,?,?,?)",
+                (_tomb_hash(r["title"]), (r["title"] or "")[:200], now_bj(), uid()),
             )
         c.execute("DELETE FROM news WHERE id=?", (nid,))
         return True
@@ -2788,7 +2792,8 @@ def note_content_by_ref(ref: str) -> str:
     if not m:
         return ""
     with conn() as c:
-        r = c.execute("SELECT content FROM notes WHERE id=?", (int(m.group(1)),)).fetchone()
+        r = c.execute("SELECT content FROM notes WHERE id=? AND user_id=?",
+                      (int(m.group(1)), uid())).fetchone()
     return (r["content"] or "").strip() if r else ""
 
 
@@ -2949,7 +2954,8 @@ def restore_trash(tid: int) -> dict | None:
             sql2 = f"INSERT OR IGNORE INTO {table}({','.join(cols2)}) VALUES({','.join(['?'] * len(cols2))})"
             c.execute(sql2, [d[k] for k in cols2])
         if kind == "news":
-            c.execute("DELETE FROM news_tomb WHERE hash=?", (_tomb_hash(d.get("title") or ""),))
+            c.execute("DELETE FROM news_tomb WHERE hash=? AND user_id=?",
+                      (_tomb_hash(d.get("title") or ""), uid()))
         c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid()))
     return {"ok": True, "kind": kind, "title": r["title"]}
 
@@ -3702,14 +3708,14 @@ def focus_del_mode(mode_id: int) -> bool:
         c.execute("UPDATE focus_runs SET status='quit', ended_at=? WHERE mode_id=? AND status='running'"
                   " AND user_id=?", (now_bj(), mode_id, uid()))
         # 班次上如果挂了这套模式，一并摘掉
-        for r in c.execute("SELECT id,modes FROM shift_types"):
+        for r in c.execute("SELECT id,modes FROM shift_types WHERE user_id=?", (uid(),)):
             try:
                 mids = [int(x) for x in json.loads(r["modes"] or "[]")]
             except Exception:
                 mids = []
             if mode_id in mids:
-                c.execute("UPDATE shift_types SET modes=? WHERE id=?",
-                          (json.dumps([m for m in mids if m != mode_id]), r["id"]))
+                c.execute("UPDATE shift_types SET modes=? WHERE id=? AND user_id=?",
+                          (json.dumps([m for m in mids if m != mode_id]), r["id"], uid()))
         return True
 
 
