@@ -3,6 +3,25 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.10·b3] 2026-12-04
+
+签发：总裁「CarPlay 不需要，全部删掉」「推送部署上线」；项目经理施工。
+
+### Changed
+
+- 全量移除 CarPlay：原生侧 12-02 已由 808420b 剔净（`App/CarPlay`、桥引用、Bonjour/本地网络/麦克风/定位、wifi-info entitlement、出包身份注入），本次清网页与文档残留。
+
+### Removed
+
+- 待机页第 7 页（CarPlay 原生画面宿主、`Hello` 长按入口、HD 心率底栏），页数 7 → 6。
+- carplay 状态机与桥 `sbCp*` / `sbCarPlay*` / `window.wkCarPlayState`（约 1.5k 行），以及 `__sbSolo` 车机专用档。
+- 设置面板车机项（Wi-Fi 凭据、分辨率/帧率/编码/音频、连接信息卡），收拢为「常亮与省电 / 自动锁屏」。
+- 样式三份共 111 条 carplay 规则；README 与 `docs/DEPLOYMENT.md` 的 CarPlay 章节与 MFi Secret 注入流程；`.gitignore` 的 Identity 例外。
+
+### Not included
+
+- 不改后端；Swift 仅删 `MusicNow` 的 `carAudio` 虚拟路由兜底分支，未出 ipa。静态部署即生效，旧包可继续使用。
+
 ## [0.0.10·b2] 2026-12-04（并入 02 当日统一号）
 
 签发：总裁「行情/新闻页隐藏后，记录页、分析页、批注页的空态还在提示大盘异动、新闻总结划词，既然不涉及就不该提示」；16-数据与洞察 施工。版本号按 02 口径并入今日 0.0.10（b2），不另起新号。
