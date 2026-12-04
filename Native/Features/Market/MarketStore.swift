@@ -31,7 +31,7 @@ final class MarketStore: ObservableObject {
             watch = w.sorted { $0.code < $1.code }
             rows = hold + watch
             serverTime = board.serverTime ?? serverTime
-            error = nil
+            self.error = nil
             loading = false
             return
         } catch {
@@ -42,7 +42,7 @@ final class MarketStore: ObservableObject {
                 watch = snap.quotes.values.sorted { $0.code < $1.code }
                 rows = watch
                 serverTime = snap.serverTime
-                error = nil
+                self.error = nil
                 loading = false
                 return
             }
@@ -52,5 +52,5 @@ final class MarketStore: ObservableObject {
         }
     }
 
-    func clear() { rows = []; hold = []; watch = []; serverTime = nil; error = nil }
+    func clear() { rows = []; hold = []; watch = []; serverTime = nil; self.error = nil }
 }
