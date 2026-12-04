@@ -19,7 +19,6 @@
 │   ├── app.py               # 主入口
 │   ├── static/              # 无构建 JS / CSS / 图片
 │   ├── scripts/  tests/     # 数据任务与测试
-│   └── android/             # WebView APK 模板（签名库与构建产物不入库）
 ├── tools/                   # 部署、页面走查、CSS 清理等脚本
 ├── project.yml              # XcodeGen 工程定义
 ├── build-ipa.sh             # 本地/CI 一条命令产出未签名 IPA
@@ -78,6 +77,6 @@ python3 tools/deploy2.py backend  # Python + 重启 + 健康检查
 
 ## 安全
 
-- 不提交：`web/data/` 运行库与密钥、`web/android/*.keystore`、`tools/deploy.env`。
+- 不提交：`web/data/` 运行库与密钥、`tools/deploy.env`。
 - 所有生产密码、App Key 都通过环境变量或 GitHub Secrets 注入。
 - 仓库保持私有；如需公开，先确认代码中的第三方许可证与 MFi 合规边界。
