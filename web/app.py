@@ -47,6 +47,9 @@ import urllib.request
 import urllib.error
 
 BASE = Path(__file__).resolve().parent
+# 版本号唯一真源：stock-site/VERSION。发布时只改那一个文件，health 与部署打印都读它。
+VERSION = ((BASE / "VERSION").read_text(encoding="utf-8").strip()
+           if (BASE / "VERSION").exists() else "")
 DATA = BASE / "data"
 STATIC = BASE / "static"
 SESSION_TTL = 24 * 3600
@@ -494,6 +497,7 @@ def health(_: None = Depends(require_app)):
     m = quotes.market_status()
     return {
         "ok": True,
+        "ver": VERSION,
         "time": m["server_time"],
         "market": m,
         "quotes": quotes.cache_info(),
