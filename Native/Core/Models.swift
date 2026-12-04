@@ -216,3 +216,43 @@ struct WorkResp: Decodable {
 
     enum CodingKeys: String, CodingKey { case types, tasks, daily, today }
 }
+
+// MARK: - 持仓 / 关注 榜
+
+struct BoardItem: Decodable, Identifiable {
+    let code: String
+    let name: String
+    let bucket: String
+    let price: Double?
+    let pct: Double?
+    let prevClose: Double?
+
+    var id: String { code }
+
+    enum CodingKeys: String, CodingKey {
+        case code, name, bucket, price, pct, prev_close
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = (try? c.decode(String.self, forKey: .code)) ?? ""
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        bucket = (try? c.decode(String.self, forKey: .bucket)) ?? "watch"
+        price = try? c.decode(Double.self, forKey: .price)
+        pct = try? c.decode(Double.self, forKey: .pct)
+        prevClose = try? c.decode(Double.self, forKey: .prev_close)
+    }
+}
+
+struct BoardResp: Decodable {
+    let serverTime: String?
+    let items: [BoardItem]
+
+    enum CodingKeys: String, CodingKey { case server_time, stocks }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverTime = try? c.decode(String.self, forKey: .server_time)
+        items = (try? c.decode([BoardItem].self, forKey: .stocks)) ?? []
+    }
+}

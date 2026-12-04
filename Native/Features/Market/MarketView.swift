@@ -60,11 +60,14 @@ struct MarketView: View {
                     emptyState
                 } else {
                     List {
-                        ForEach(store.rows) { q in
-                            NavigationLink {
-                                DetailView(code: q.code, name: q.name)
-                            } label: {
-                                QuoteRow(quote: q)
+                        if !store.hold.isEmpty {
+                            Section("持仓") {
+                                ForEach(store.hold) { q in row(q) }
+                            }
+                        }
+                        if !store.watch.isEmpty {
+                            Section("关注") {
+                                ForEach(store.watch) { q in row(q) }
                             }
                         }
                     }
@@ -116,6 +119,14 @@ struct MarketView: View {
             Task { await store.load(token: auth.token) }
         }
         .onDisappear { clock.stop() }
+    }
+
+    private func row(_ q: Quote) -> some View {
+        NavigationLink {
+            DetailView(code: q.code, name: q.name)
+        } label: {
+            QuoteRow(quote: q)
+        }
     }
 
     private var emptyState: some View {
