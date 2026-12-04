@@ -22,7 +22,7 @@ KS_PASS=${KS_PASS:-astockjournal}
 VERSION_NAME=${VERSION_NAME:-$(tr -d ' \r\n' < "$ROOT/VERSION" 2>/dev/null || true)}
 [ -n "$VERSION_NAME" ] || { echo "!! 读不到 $ROOT/VERSION" >&2; exit 2; }
 BUILD_NO=${BUILD_NO:-${BUILD_NUMBER:-1}}
-BUILD_NO=$(printf '%02d' "$((10#$BUILD_NO))")
+BUILD_NO=$((10#$BUILD_NO))
 PATCH=$(echo "$VERSION_NAME" | awk -F. '{print $3+0}')
 VC=$(( PATCH * 1000 + 10#$BUILD_NO ))
 APK_NAME="黄杨科技-Android-${VERSION_NAME}-b${BUILD_NO}.apk"
