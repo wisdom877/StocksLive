@@ -71,7 +71,39 @@ final class Shell {
     private long lastBack;
     private String pendingTab;
 
-    Shell(Activity act) { this.a = act; }
+    Shell(Activity act) {
+        this.a = act;
+        seedAssets(act);
+    }
+
+    /** 装新包就用包内网页：versionName 变了就清掉旧热更目录。
+        否则旧热更目录里的 static 会盖住包内修好的文件（表现为"改了网页但 App 里没变"）。 */
+    private static void seedAssets(Activity act) {
+        try {
+            android.content.pm.PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
+            String vn = pi.versionName;
+            if (vn == null || vn.isEmpty()) return;
+            vn = vn + "-" + pi.versionCode;   // 同一版本号不同构建号（b1/b2）也要重新播种
+            android.content.SharedPreferences sp = act.getSharedPreferences("yang_wb", 0);
+            if (vn.equals(sp.getString("seedVer", ""))) return;
+            rmTree(new File(act.getFilesDir(), "web"));
+            sp.edit().putString("seedVer", vn).remove("webVer").apply();
+            Log.i(TAG, "assets seed -> " + vn);
+        } catch (Throwable t) {
+            Log.w(TAG, "seed skip", t);
+        }
+    }
+
+    private static void rmTree(File f) {
+        try {
+            if (f == null) return;
+            if (f.isDirectory()) {
+                File[] cs = f.listFiles();
+                if (cs != null) for (File c : cs) rmTree(c);
+            }
+            f.delete();
+        } catch (Throwable ignored) {}
+    }
 
     // ---------------------------------------------------------------- 视图
 
@@ -390,6 +422,8 @@ final class Shell {
             if (remote.isEmpty() || !remote.matches("[0-9A-Za-z._-]{1,32}")) return;
             String cur = a.getSharedPreferences("yang_wb", 0).getString("webVer", "");
             if (remote.equals(cur)) return;
+            String apkVer = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName;
+            if (apkVer != null && cmpVer(remote, apkVer) <= 0) return;   // 线上不比包内新就不动
             File dir = webDir(remote);
             File st = new File(dir, "static");
             if (!st.isDirectory() && !st.mkdirs()) return;
@@ -405,6 +439,21 @@ final class Shell {
             Log.i(TAG, "web updated -> " + remote);
         } catch (Throwable t) {
             Log.w(TAG, "update skip: " + t);
+        }
+    }
+
+    /** 简易版本比较：0.0.12 > 0.0.11；无法解析时按字符串比。 */
+    private static int cmpVer(String x, String y) {
+        try {
+            String[] a1 = x.split("[^0-9]"), b1 = y.split("[^0-9]");
+            for (int i = 0; i < Math.max(a1.length, b1.length); i++) {
+                int ai = i < a1.length && !a1[i].isEmpty() ? Integer.parseInt(a1[i]) : 0;
+                int bi = i < b1.length && !b1[i].isEmpty() ? Integer.parseInt(b1[i]) : 0;
+                if (ai != bi) return ai < bi ? -1 : 1;
+            }
+            return 0;
+        } catch (Throwable t) {
+            return x.compareTo(y);
         }
     }
 

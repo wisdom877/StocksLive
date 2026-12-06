@@ -2731,6 +2731,9 @@ $("#btn-more").addEventListener("click", () => {
     ${window.__wkShell ? `<button type="button" class="more-row" id="more-account">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c.5-3.6 3.4-5.6 7.2-5.6s6.7 2 7.2 5.6"/></svg>
       <span>账户</span><span class="more-sub">密钥 · 站点 · 退出登录</span></button>` : ""}
+    <button type="button" class="more-row" id="more-env">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.6" y="5.2" width="16.8" height="12.4" rx="3"/><path d="M8.4 20.4h7.2"/><path d="M12 17.6v2.8"/></svg>
+      <span>运行环境</span><span class="more-sub" id="more-env-sub">${envLabelNow()}</span></button>
     <button type="button" class="more-row" id="more-password">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7.2" cy="12" r="3.2"/><path d="M10.4 12h9.6M17 12v3.2M20 12v2.2"/></svg>
       <span>修改密码</span><span class="more-sub">需要先验证原密码</span></button>
@@ -4333,3 +4336,13 @@ let sheetQuoteCode = "";
 let sheetEventSource = null;
 let sheetSseAt = 0;
 
+/* 运行环境：给安卓排查用——一眼看出壳有没有识别上、是不是 HD */
+function envLabelNow() {
+  try {
+    var ua = navigator.userAgent || "";
+    var os = /Android/i.test(ua) ? "安卓" : (/iPhone|iPad|iPod/i.test(ua) ? "iOS" : "浏览器");
+    var part = [os, window.__wkShell ? "壳" : "网页"];
+    if (window.wkHD || document.documentElement.classList.contains("wk-hd")) part.push("HD");
+    return part.join(" · ");
+  } catch (e) { return "未知"; }
+}
