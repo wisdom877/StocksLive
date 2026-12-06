@@ -132,6 +132,16 @@ final class Shell {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setUserAgentString(s.getUserAgentString() + " YangShell/1.0");
         w.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        // 系统滚动条一律不出：安卓原生 WebView 的竖条不受 CSS ::-webkit-scrollbar 控制
+        w.setVerticalScrollBarEnabled(false);
+        w.setHorizontalScrollBarEnabled(false);
+        w.setScrollbarFadingEnabled(true);
+        w.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        // 滚动条：全部关掉（网页侧 CSS 管不到 WebView 原生滚动条）
+        w.setVerticalScrollBarEnabled(false);
+        w.setHorizontalScrollBarEnabled(false);
+        w.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        w.setScrollbarFadingEnabled(true);
         w.setBackgroundColor(bg());
         w.setLongClickable(false);
         w.setHapticFeedbackEnabled(false);
