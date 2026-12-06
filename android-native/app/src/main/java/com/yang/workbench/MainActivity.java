@@ -16,6 +16,17 @@ public class MainActivity extends Activity {
 
     private Shell shell;
 
+    /** Android 13+ 通知必须运行时授权，否则到点提醒的通知会被系统直接丢弃。只问一次，之后由系统记住。 */
+    private void askNotify() {
+        try {
+            if (Build.VERSION.SDK_INT < 33) return;
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") == 0) return;
+            if (Store.prefs(this).getBoolean("notif_asked", false)) return;
+            Store.prefs(this).edit().putBoolean("notif_asked", true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3001);
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -26,6 +37,7 @@ public class MainActivity extends Activity {
         w.setNavigationBarColor(bar);
         if (Build.VERSION.SDK_INT >= 30) w.setDecorFitsSystemWindows(true);
         try {
+            askNotify();
             shell = new Shell(this);
             setContentView(shell.root());
             shell.load();

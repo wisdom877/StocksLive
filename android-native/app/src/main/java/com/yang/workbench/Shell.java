@@ -23,6 +23,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -279,7 +281,7 @@ final class Shell {
                 + "XMLHttpRequest.prototype.send=function(b){try{if(String(this.__u||'').indexOf('/api/')>=0&&!(this.__h&&this.__h['x-app-key']))st.call(this,'X-App-Key',K)}catch(e){}return sd.apply(this,arguments)};}"
                 + "try{new MutationObserver(function(){var d=document.documentElement.getAttribute('data-theme')==='dark';"
                 + "try{Native.themeBar(d?'#000000':'#f5f5f7',d)}catch(e){}}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});}catch(e){}"
-                + "window.__wkShell=1;"
+                + "window.webkit=window.webkit||{};window.webkit.messageHandlers=window.webkit.messageHandlers||{};"+"window.webkit.messageHandlers.wkNative={postMessage:function(o){try{Native.wkNative(JSON.stringify(o||{}));}catch(e){}}};"+"window.__wkShell=1;"
                 + "}catch(e){}})();";
     }
 
@@ -336,7 +338,17 @@ final class Shell {
             String[] p = s.split(":");
             boolean ok = p.length == 2 && "1".equals(p[0]);
             try { ok = ok && Integer.parseInt(p[1].trim()) > 40; } catch (Throwable t) { ok = false; }
-            if (ok) { rendered = true; hideErr(); return; }
+            if (ok) {
+                rendered = true; hideErr();
+                // 页面真出来了才告诉它「这台机器有原生提醒」：网页据此把日程推过来（sync），
+                // 壳写入快照、排系统闹钟，再把真实条数回传，面板那行才会显示「已排 N 条」
+                try {
+                    int n = Alarm.reschedule(a);
+                    web.evaluateJavascript("window.wkNativeState&&window.wkNativeState(1,1,0,{auth:'yes',pending:"
+                            + n + ",err:''})", null);
+                } catch (Throwable ignored) {}
+                return;
+            }
             showErr("页面没渲染出来", "点重试，或返回重登一次");
         });
     }
@@ -567,6 +579,36 @@ final class Shell {
         @JavascriptInterface public void themeBar(String color, boolean dark) { Shell.this.themeBar(color, dark); }
         @JavascriptInterface public void account() {
             try { a.startActivity(new Intent(a, AccountActivity.class)); } catch (Throwable ignored) {}
+        }
+        /** 网页「到点提醒」桥：接收 {cmd:"sync", tasks:[{id,title,when,...}]}，
+            写入本地快照并按分钟重排系统闹钟，再把真实状态回传给 window.wkNativeState。 */
+        @JavascriptInterface public void wkNative(String json) {
+            try {
+                JSONObject o = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
+                if (!"sync".equals(o.optString("cmd", ""))) return;
+                JSONArray tasks = o.optJSONArray("tasks");
+                JSONArray out = new JSONArray();
+                if (tasks != null) {
+                    for (int i = 0; i < tasks.length(); i++) {
+                        JSONObject t = tasks.optJSONObject(i);
+                        if (t == null) continue;
+                        String when = t.optString("when", "");
+                        if (when.length() < 16) continue;
+                        JSONObject n = new JSONObject();
+                        n.put("title", t.optString("title", ""));
+                        n.put("due_at", when);
+                        n.put("done", 0);
+                        out.put(n);
+                    }
+                }
+                JSONObject snap = new JSONObject();
+                snap.put("tasks", out);
+                Store.setSnap(a, "work", snap.toString());
+                final int pending = Alarm.ensureAndReschedule(a);
+                final String js = "window.wkNativeState&&window.wkNativeState(1,1,0,{auth:'yes',pending:"
+                        + pending + ",err:''})";
+                a.runOnUiThread(() -> { try { if (web != null) web.evaluateJavascript(js, null); } catch (Throwable ignored) {} });
+            } catch (Throwable ignored) {}
         }
         @JavascriptInterface public void openExternal(String url) {
             try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Throwable ignored) {}

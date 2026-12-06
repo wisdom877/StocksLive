@@ -3129,13 +3129,21 @@ function verPkgLoad(box, act) {
     const isAndroid = /Android/i.test(navigator.userAgent || "");
     const plat = isAndroid ? "android" : (isPad ? "ipad" : "iphone");
     const label = isAndroid ? "Android" : (isPad ? "iPad" : "iPhone");
-    const item = (rel.ipa || {})[plat];
+    // 安卓包登记在 release.android（顶层），不在 release.ipa 里
+    const item = isAndroid
+      ? (rel.android || (rel.ipa || {}).android)
+      : (rel.ipa || {})[plat];
     // 展示名以发布清单里的 label 为准（黄杨科技 / 黄杨科技 HD），缺省时按端兜底
     const brand = (item && item.label) || (isPad ? "黄杨科技 HD" : "黄杨科技");
-    const tag = `b${esc(String(rel.build || "—"))}${rel.commit ? ` · ${esc(String(rel.commit).slice(0, 7))}` : ""}`;
-    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(rel.version || "—")} · ${esc(brand)}</b></div>`
+    // 版本/构建/发布时间优先取本端条目，整版字段只作兜底
+    const verTxt = (item && (item.version || item.version_name)) || rel.version;
+    const bno = (item && (item.build != null ? item.build : item.version_code)) || rel.build;
+    const cmt = (item && item.commit) || rel.commit;
+    const pubAt = (item && item.published_at) || rel.published_at;
+    const tag = `b${esc(String(bno || "—"))}${cmt ? ` · ${esc(String(cmt).slice(0, 7))}` : ""}`;
+    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(verTxt || "—")} · ${esc(brand)}</b></div>`
       + `<div class="wk-kvr"><span>构建</span><b>${tag}</b></div>`
-      + `<div class="wk-kvr"><span>发布</span><b>${esc(rel.published_at || "—")}</b></div>`;
+      + `<div class="wk-kvr"><span>发布</span><b>${esc(pubAt || "—")}</b></div>`;
     if (!item || !item.path) {
       act.innerHTML = `<div class="wk-tip">这一端还没有登记安装包。</div>`;
       return;

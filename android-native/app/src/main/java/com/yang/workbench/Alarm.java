@@ -34,14 +34,20 @@ public final class Alarm {
     }
 
     /** 从本地快照重排未来 24 小时内的未完成日程；同分钟合并（规则在 Rules 里，可单测）。 */
-    public static void reschedule(Context c) {
+    /** 建渠道 + 重排，返回实际排进系统的条数（给网页面板显示）。 */
+    public static int ensureAndReschedule(Context c) {
+        ensureChannel(c);
+        return reschedule(c);
+    }
+
+    public static int reschedule(Context c) {
         String snap = Store.snap(c, "work");
-        if (snap.isEmpty()) return;
+        if (snap.isEmpty()) return 0;
         java.util.List<Rules.Item> items = new java.util.ArrayList<>();
         try {
             JSONObject w = new JSONObject(snap);
             JSONArray tasks = w.optJSONArray("tasks");
-            if (tasks == null) return;
+            if (tasks == null) return 0;
             for (int i = 0; i < tasks.length(); i++) {
                 JSONObject t = tasks.optJSONObject(i);
                 if (t == null) continue;
@@ -49,12 +55,13 @@ public final class Alarm {
                         t.optInt("done", 0) == 1));
             }
         } catch (Exception e) {
-            return;
+            return 0;
         }
         java.util.LinkedHashMap<String, java.util.List<String>> groups =
                 Rules.groupByMinute(items, System.currentTimeMillis(), Rules.DAY);
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
-        if (am == null) return;
+        if (am == null) return 0;
+        int n = 0;
         for (java.util.Map.Entry<String, java.util.List<String>> e : groups.entrySet()) {
             long at = Rules.parse(e.getKey());
             if (at <= 0) continue;
@@ -73,6 +80,15 @@ public final class Alarm {
             } catch (SecurityException se) {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi);
             }
+            n++;
+        }
+        return n;
+    }
+
+    /** 重启后系统清空所有 Alarm，靠这个把未来 24 小时的提醒重新排进去。 */
+    public static class BootReceiver extends BroadcastReceiver {
+        @Override public void onReceive(Context c, Intent it) {
+            try { ensureAndReschedule(c); } catch (Throwable t) { Crash.log(c, "BootReceiver", t); }
         }
     }
 

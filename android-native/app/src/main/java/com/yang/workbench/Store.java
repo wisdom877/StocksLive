@@ -6,6 +6,9 @@ import android.content.SharedPreferences;
 /** 本地存储：访问密钥、站点地址、深浅色、cookie、首屏快照。 */
 public final class Store {
     private static final String F = "yang_wb";
+    /** 给壳内其它类读写同一份偏好用（登录/通知授权标记等）。 */
+    public static SharedPreferences prefs(Context c) { return p(c); }
+
     private static SharedPreferences p(Context c) {
         return c.getApplicationContext().getSharedPreferences(F, Context.MODE_PRIVATE);
     }
