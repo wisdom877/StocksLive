@@ -4902,3 +4902,14 @@ html[data-wk-shell] .topbar.wk-ov-nav,
 :root[data-theme="dark"] html[data-wk-shell] .topbar.wk-ov-nav{
   background:none!important;border:0!important;box-shadow:none!important;
   -webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+/* 壳内顶栏彻底裸浮：容器、中段、左右两颗胶囊全部不画底，连边框与投影都不留。
+   只有按下的一瞬间给一点反馈，松手即恢复透明。 */
+html[data-wk-shell] .topbar,
+html[data-wk-shell] .topbar .top-left,
+html[data-wk-shell] .topbar .top-right,
+:root[data-theme="dark"] html[data-wk-shell] .topbar .top-left,
+:root[data-theme="dark"] html[data-wk-shell] .topbar .top-right{
+  background:none!important;background-image:none!important;
+  border:0!important;box-shadow:none!important;outline:0!important;
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+html[data-wk-shell] .topbar .icon-btn:active{background:rgba(127,127,127,.18)!important}

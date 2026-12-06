@@ -505,6 +505,14 @@ final class Shell {
             try (OutputStream o = new FileOutputStream(new File(dir, "index.html"))) { o.write(idx); }
             a.getSharedPreferences("yang_wb", 0).edit().putString("webVer", remote).apply();
             Log.i(TAG, "web updated -> " + remote);
+            // 下完立刻换页：以前要用户手动关掉 App 再开才生效，结果改了样式却一直看旧版（反复踩）
+            ui.postDelayed(() -> {
+                try {
+                    if (!rendered) return;
+                    Toastx.show(a, "已更新到 " + remote);
+                    reload();
+                } catch (Throwable ignored) {}
+            }, 700);
         } catch (Throwable t) {
             Log.w(TAG, "update skip: " + t);
         }
