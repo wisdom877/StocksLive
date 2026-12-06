@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-w-theme="dark" data-w-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>黄杨工作台 · 网页模式</title>
+<meta name="description" content="黄杨工作台网页模式：桌面化行情、工作、新闻与记录">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="web-tokens.css?v=8f31c2a470">
+<link rel="stylesheet" href="web-shell.css?v=8f31c2a470">
+<link rel="stylesheet" href="web-pages.css?v=8f31c2a470">
+<script>
+/* 首屏前定主题，避免白闪；键名一律 web: 前缀，不与两端冲突 */
+try { var t = localStorage.getItem("web:theme"); if (t) { try { t = JSON.parse(t); } catch (e2) {} if (t === "light" || t === "dark") document.documentElement.setAttribute("data-w-theme", t); } } catch (e) {}
+try { var d = localStorage.getItem("web:density"); if (d) document.documentElement.setAttribute("data-w-density", d); } catch (e) {}
+</script>
+</head>
+<body data-w-view="quotes">
+
+<div class="w-topbar" id="w-topbar">
+  <div class="w-brand" aria-label="黄杨工作台"><img class="w-logo" src="logo-wisdom.png" alt="Wisdom" width="258" height="76"></div>
+  <div class="w-viewtabs" id="w-viewtabs" aria-label="页面分区"></div>
+  <div class="w-tabpool" id="w-tabpool" hidden></div>
+  <label class="w-search" title="搜索股票（⌘K）">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="w-q" type="search" placeholder="搜索代码 / 名称" autocomplete="off" spellcheck="false" aria-label="搜索股票">
+    <kbd>⌘K</kbd>
+  </label>
+  <span class="w-pill" id="w-market" data-state="closed"><i class="dot"></i><span>—</span></span>
+  <span class="w-stamp" id="w-stamp">--:--:--</span>
+  <div class="w-spacer"></div>
+  <div class="w-seg" id="w-density" role="group" aria-label="密度">
+    <button data-d="compact" type="button">紧凑</button>
+    <button data-d="comfortable" type="button">标准</button>
+    <button data-d="spacious" type="button">宽松</button>
+  </div>
+  <button class="w-icon-btn" id="w-gsbtn" type="button" title="全局搜索（⌘K）" aria-label="全局搜索">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+  </button>
+  <button class="w-icon-btn" id="w-theme" type="button" title="深色 / 浅色" aria-label="切换主题">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>
+  </button>
+  <button class="w-icon-btn" id="w-navbtn" type="button" title="收起 / 展开导航" aria-label="切换导航">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h16"/></svg>
+  </button>
+</div>
+
+<aside class="w-nav" id="w-nav" aria-label="主导航"></aside>
+
+<main class="w-main" id="w-main">
+  <!-- 行情 -->
+  <section class="w-page" id="page-quotes" data-page="quotes" data-active="true" aria-label="行情">
+    <div class="w-qmode w-pageseg" id="q-mode" role="tablist" aria-label="行情分区">
+      <button type="button" data-m="hold" aria-pressed="false">持仓</button>
+      <button type="button" data-m="watch" aria-pressed="true">自选</button>
+      <button type="button" data-m="market" aria-pressed="false">市场</button>
+    </div>
+    <div class="w-quotes" data-mode="watch">
+      <section class="w-panel w-watch">
+        <div class="w-panel-head">
+          <h3>自选</h3><span class="w-sub" id="q-count">—</span>
+          <div class="w-spacer"></div>
+          <div class="w-chips" id="q-filters">
+            <button class="w-chip" data-f="all" aria-pressed="true" type="button">全部</button>
+            <button class="w-chip" data-f="up" aria-pressed="false" type="button">涨</button>
+            <button class="w-chip" data-f="down" aria-pressed="false" type="button">跌</button>
+          </div>
+        </div>
+        <div class="w-seg w-wsub" id="q-wsub" role="group" aria-label="自选分区">
+          <button data-wt="feed" aria-pressed="true" type="button">关注</button><button data-wt="trend" aria-pressed="false" type="button">趋势选ETF</button>
+        </div>
+        <div class="w-panel-body w-scroll" id="q-list"></div>
+      </section>
+
+      <section class="w-panel w-chart-panel">
+        <div class="w-chart-head" id="q-head"></div>
+        <div class="w-chart-wrap" id="q-wrap">
+          <svg class="w-chart" id="q-chart" role="img" aria-label="K 线走势"></svg>
+          <div class="w-chart-tip" id="q-tip"></div>
+        </div>
+        <div class="w-chart-legend" id="q-legend"></div>
+        <div class="w-chart-strip" id="q-strip"></div>
+      </section>
+
+      <aside class="w-side" id="q-side"></aside>
+    </div>
+    <div class="w-hold" id="q-hold" hidden></div>
+    <div class="w-market" id="q-market" hidden>
+      <div class="w-qmode w-pageseg w-mksub" id="mk-sub" role="tablist" aria-label="市场分区">
+        <button data-mt="quote" aria-pressed="true" type="button">行情</button>
+        <button data-mt="hot" aria-pressed="false" type="button">板块</button>
+        <button data-mt="analysis" aria-pressed="false" type="button">分析</button>
+      </div>
+      <div class="w-market-pane" id="mk-quote"></div>
+      <div class="w-market-pane" id="mk-hot" hidden></div>
+      <div class="w-market-pane" id="mk-analysis" hidden></div>
+    </div>
+  </section>
+
+  <!-- 工作 -->
+  <section class="w-page" id="page-work" data-page="work" aria-label="工作">
+    <div class="w-worktop">
+      <div class="w-qmode w-pageseg w-work-mode" id="wk-mode" role="tablist" aria-label="工作分区">
+        <button class="w-chip" data-m="sch" aria-pressed="true" type="button">安排</button>
+        <button class="w-chip" data-m="focus" aria-pressed="false" type="button">专注</button>
+        <button class="w-chip" data-m="shift" aria-pressed="false" type="button">班表</button>
+      </div>
+      <div class="w-spacer"></div>
+      <button class="w-ai-btn" id="wk-ai" type="button" title="AI 助手，可新建/改日程">✦ AI 助手</button>
+    </div>
+    <button class="w-nextstrip" id="wk-next" type="button" hidden></button>
+    <div class="w-work" id="wk-sch">
+      <section class="w-panel w-week">
+        <div class="w-panel-head"><h3>本周班表</h3><span class="w-sub" id="wk-roster">—</span><div class="w-spacer"></div><span class="w-week-tip" id="wk-weektip">点一天筛当天 · 长按看/改这天</span></div>
+        <div class="w-panel-body w-week-body" id="wk-week"></div>
+      </section>
+      <section class="w-panel w-tasks">
+        <div class="w-panel-head"><h3>日程</h3><span class="w-sub" id="wk-sum">—</span><button class="w-btn w-remind" id="wk-notify" type="button" title="浏览器到点提醒">提醒</button><div class="w-spacer"></div>
+          <div class="w-chips" id="wk-chips">
+            <button class="w-chip" data-f="all" aria-pressed="true" type="button">全部</button>
+            <button class="w-chip" data-f="todo" aria-pressed="false" type="button">待办</button>
+            <button class="w-chip" data-f="done" aria-pressed="false" type="button">已完成</button>
+          </div>
+        </div>
+        <div class="w-monthbar" id="wk-monthbar"></div>
+        <div class="w-chips w-types" id="wk-types"></div>
+        <div class="w-typemgr" id="wk-typemgr" hidden>
+          <div class="w-typemgr-head"><strong>工作类型</strong><span>改名或删除会同步影响已有日程</span><div class="w-spacer"></div><button class="w-icon-btn" id="wk-typemgr-close" type="button" aria-label="关闭类型管理">×</button></div>
+          <div id="wk-typemgr-list"></div>
+          <div class="w-typemgr-add"><input id="wk-typemgr-name" type="text" maxlength="24" placeholder="新类型名称，例如 开发" aria-label="新类型名称"><button class="w-btn" id="wk-typemgr-create" type="button">新建</button></div>
+        </div>
+        <div class="w-task-add">
+          <input id="wk-new" type="text" placeholder="回车新建一条日程，写回工作台" aria-label="新建日程">
+          <button class="w-btn" id="wk-newbtn" type="button">添加</button>
+        </div>
+        <div class="w-panel-body w-scroll" id="wk-list"></div>
+        <div class="w-listfoot" id="wk-foot" hidden></div>
+        <div class="w-bulkbar" id="wk-bulk"><span class="n" id="wk-bulkn">已选 0</span><div class="w-spacer"></div><button class="w-btn" id="wk-bulkdel" type="button">删除选中</button><button class="w-btn" id="wk-bulkclear" type="button">取消选择</button></div>
+      </section>
+    </div>
+    <div class="w-focus-page" id="wk-focus" hidden></div>
+    <div class="w-shift-page" id="wk-shift" hidden></div>
+    <div class="w-focus-capsule" id="w-focus">
+      <div class="ring"><i id="w-ring"></i></div>
+      <div class="w-focus-meta"><div class="tm" id="w-ftm">25:00</div><div class="lb2" id="w-fst">专注 · 未开始</div></div>
+      <button class="w-fpend" id="w-fpend" type="button" title="今日待处理事项"><i class="dot"></i><b id="w-fpn">0</b><span id="w-fpt">今日待办</span></button>
+      <button class="w-btn" id="w-fgo" type="button">开始</button>
+    </div>
+    <div class="w-faptray" id="w-faptray" hidden>
+      <div class="w-faptray-head"><strong>待处理</strong><span id="w-fapsum">0 项</span><div class="w-spacer"></div>
+        <button class="w-btn w-fapnotify" id="w-fapnotify" type="button">开启通知</button>
+        <button class="w-fapx" id="w-fapx" type="button" aria-label="收起待处理">×</button></div>
+      <div class="w-faplist" id="w-faplist"></div>
+    </div>
+  </section>
+
+  <!-- 记录 -->
+  <section class="w-page" id="page-note" data-page="note" aria-label="记录">
+    <div class="w-notes">
+      <section class="w-panel w-notes-main">
+        <div class="w-panel-head"><h3>记录</h3><span class="w-sub" id="nt-count">—</span><div class="w-spacer"></div>
+          <input class="w-note-q" id="nt-q" type="search" placeholder="搜内容 / 标签" aria-label="搜索记录">
+          <button class="w-btn" id="nt-new" type="button">写一条</button>
+        </div>
+        <div class="w-note-filters">
+          <div class="w-qmode w-pageseg" id="nt-kind" role="tablist" aria-label="记录类型"></div>
+          <div class="w-chips" id="nt-stage"></div>
+          <div class="w-note-dates" id="nt-dates">
+            <input id="nt-date-from" type="date" aria-label="记录起始日期">
+            <span>—</span>
+            <input id="nt-date-to" type="date" aria-label="记录结束日期">
+            <button class="w-chip" id="nt-date-clear" type="button">清除</button>
+          </div>
+        </div>
+        <div class="w-tagmgr" id="nt-tagmgr" hidden>
+          <div class="w-tagmgr-head"><b>标签管理</b><span class="w-sub">改名会同步已有记录；删除只移除标签</span><div class="w-spacer"></div><button class="w-btn" id="nt-tagmgr-close" type="button">收起</button></div>
+          <div class="w-tagmgr-list" id="nt-tagmgr-list"></div>
+        </div>
+        <div class="w-composer">
+          <textarea id="nt-quick" rows="2" placeholder="想到什么就写下来… Ctrl+Enter 记录"></textarea>
+          <div class="w-composer-bar"><span class="w-sub">随手记 · 存到工作台</span><div class="w-spacer"></div><button class="w-btn" id="nt-quick-ai" type="button">AI 整理</button><button class="w-btn" data-tone="primary" id="nt-quick-save" type="button">记录</button></div>
+        </div>
+        <div class="w-panel-body w-scroll" id="nt-list"></div>
+      </section>
+      <aside class="w-panel w-notes-side" id="nt-side">
+        <div class="w-panel-head"><h3 id="nt-side-t">记录</h3><span class="w-sub" id="nt-side-s">选择一条查看</span></div>
+        <div class="w-panel-body w-note-edit" id="nt-edit"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 新闻 -->
+  <section class="w-page" id="page-news" data-page="news" aria-label="新闻">
+    <div class="w-news">
+      <section class="w-panel w-news-main">
+        <div class="w-panel-head"><h3>资讯</h3><span class="w-sub" id="nw-count">—</span><button class="w-btn" id="nw-readpage" type="button" hidden>本页已读</button><div class="w-spacer"></div>
+          <div class="w-qmode w-pageseg w-news-filter" id="nw-chips" role="tablist" aria-label="资讯筛选"><button class="w-chip" data-f="all" aria-pressed="true" type="button">全部</button><button class="w-chip" data-f="unread" aria-pressed="false" type="button">未读</button><button class="w-chip" data-f="read" aria-pressed="false" type="button">已读</button><button class="w-chip" data-f="hot" aria-pressed="false" type="button">重要</button><button class="w-chip" data-f="digest" aria-pressed="false" type="button">总结</button></div>
+        </div>
+        <div class="w-panel-body w-scroll" id="nw-list"></div>
+      </section>
+      <aside class="w-panel">
+        <div class="w-panel-head"><h3>今日话题</h3><span class="w-sub">板块热度</span></div>
+        <div class="w-panel-body w-scroll"><div class="w-topics" id="nw-topics"></div></div>
+      </aside>
+    </div>
+  </section>
+
+</main>
+
+<div class="w-gs" id="w-gs" hidden>
+  <div class="w-gs-card" role="dialog" aria-modal="true" aria-label="全局搜索">
+    <div class="w-gs-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="w-gs-in" type="search" placeholder="搜股票、新闻、记录…" autocomplete="off"><button class="w-icon-btn" id="w-gs-x" type="button" aria-label="关闭">✕</button></div>
+    <div class="w-gs-info" id="w-gs-info"></div>
+    <div class="w-gs-body" id="w-gs-body"><div class="w-empty" style="min-height:160px"><strong>搜代码、名称、新闻标题或记录</strong><span>⌘K 随时打开</span></div></div>
+  </div>
+</div>
+<div class="w-menu" id="w-menu" hidden role="menu"></div>
+<div class="w-dlg" id="nw-reader" hidden>
+  <div class="w-dlg-card w-reader-card" role="dialog" aria-modal="true" aria-label="新闻原文">
+    <div class="w-dlg-head"><h2 id="nw-reader-t">新闻原文</h2><span class="w-sub" id="nw-reader-s"></span><button class="w-icon-btn" id="nw-reader-x" type="button" aria-label="关闭">✕</button></div>
+    <div class="w-dlg-body w-reader-body" id="nw-reader-body"></div>
+  </div>
+</div>
+<div class="w-toast" id="w-toast" role="status" aria-live="polite"></div>
+
+  <div class="w-dlg" id="wk-editor" hidden>
+    <div class="w-dlg-card" role="dialog" aria-modal="true" aria-label="编辑日程">
+      <div class="w-dlg-head"><h2 id="wk-ed-t">编辑日程</h2><button class="w-icon-btn" id="wk-ed-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body">
+        <label class="w-field"><span>标题</span><input id="wk-ed-title" type="text" maxlength="80" placeholder="要做什么"></label>
+        <div class="w-dlg-row">
+          <label class="w-field"><span>类型</span><select id="wk-ed-type"></select></label>
+          <label class="w-field"><span>日期</span><input id="wk-ed-date" type="date"></label>
+          <label class="w-field"><span>时间</span><input id="wk-ed-time" type="time"></label>
+        </div>
+        <div class="w-dlg-row">
+          <label class="w-field"><span>重复</span><select id="wk-ed-rep"><option value="">不重复</option><option value="every">每天</option><option value="work">工作日</option><option value="off">休息日</option><option value="custom">自定义</option></select></label>
+        </div>
+        <div class="w-chips" id="wk-ed-week" hidden></div>
+        <label class="w-field"><span>备注</span><textarea id="wk-ed-note" rows="3" maxlength="500" placeholder="可选，例如地点、要带的东西"></textarea></label>
+      </div>
+      <div class="w-dlg-actions">
+        <button class="w-btn" id="wk-ed-del" type="button">删除</button>
+        <div class="w-spacer"></div>
+        <button class="w-btn" id="wk-ed-cancel" type="button">取消</button>
+        <button class="w-btn" data-tone="primary" id="wk-ed-save" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-fmode" hidden>
+    <div class="w-dlg-card" role="dialog" aria-modal="true" aria-label="专注模式">
+      <div class="w-dlg-head"><h2 id="wk-fm-t">新建模式</h2><button class="w-icon-btn" id="wk-fm-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body">
+        <label class="w-field"><span>名称</span><input id="wk-fm-name" type="text" maxlength="20" placeholder="例如：深度写作"></label>
+        <div class="w-field"><span>步骤<em class="w-fm-hint">每步填开始时间，时长按下一步自动算</em></span>
+          <div class="w-fm-rows" id="wk-fm-rows"></div>
+          <div class="w-fm-end"><span>最后一步结束</span><input id="wk-fm-end" type="time" value="17:30" aria-label="最后一步结束时间"></div>
+          <div class="w-fm-total" id="wk-fm-total">—</div>
+          <button class="w-btn w-fm-add" id="wk-fm-addst" type="button">＋ 添加一步</button>
+        </div>
+        <div class="w-field"><div class="w-fm-auto plain"><span>每步提醒</span><button class="w-chip w-fm-ring" id="wk-fm-ring" type="button" aria-pressed="false">关 · 不逐步骤响</button></div></div>
+        <div class="w-field"><span>什么时候跑</span>
+          <div class="w-chips" id="wk-fm-rep">
+            <button class="w-chip" data-rep="every" type="button">每天</button>
+            <button class="w-chip" data-rep="work" type="button">工作日</button>
+            <button class="w-chip" data-rep="off" type="button">休息日</button>
+            <button class="w-chip" data-rep="custom" type="button">自定义</button>
+          </div>
+          <div class="w-chips" id="wk-fm-week" hidden></div>
+          <div class="w-fm-auto"><span>到点自动开始</span><button class="w-chip" id="wk-fm-auto" type="button" aria-pressed="false">关</button></div>
+        </div>
+        <label class="w-field"><span>备注</span><input id="wk-fm-note" type="text" maxlength="80" placeholder="可选"></label>
+      </div>
+      <div class="w-dlg-actions">
+        <button class="w-btn" id="wk-fm-del" type="button">删除模式</button>
+        <div class="w-spacer"></div>
+        <button class="w-btn" id="wk-fm-cancel" type="button">取消</button>
+        <button class="w-btn" data-tone="primary" id="wk-fm-save" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-daysheet" hidden>
+    <div class="w-dlg-card w-ds-card" role="dialog" aria-modal="true" aria-label="某天的班次与记录">
+      <div class="w-dlg-head"><h2 id="wk-ds-t">—</h2><button class="w-icon-btn" id="wk-ds-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body" id="wk-ds-body"></div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-monthpick" hidden>
+    <div class="w-dlg-card w-mp-card" role="dialog" aria-modal="true" aria-label="选择月份">
+      <div class="w-dlg-head"><h2>选择月份</h2><button class="w-mp-x" id="wmp-x" type="button">关闭</button></div>
+      <div class="w-dlg-body">
+        <div class="w-mp-year"><button class="w-mp-nav" type="button" data-mpy="-1">上一年</button><b id="wmp-y">2026</b><button class="w-mp-nav" type="button" data-mpy="1">下一年</button></div>
+        <div class="w-mp-grid" id="wmp-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-choose" hidden>
+    <div class="w-dlg-card w-choose-card" role="dialog" aria-modal="true" aria-label="选择">
+      <div class="w-dlg-head"><h2 id="wch-t">—</h2><button class="w-icon-btn" id="wch-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body"><p class="w-choose-sub" id="wch-b"></p><div class="w-choose-opts" id="wch-a"></div></div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-skset" hidden>
+    <div class="w-dlg-card w-set-card" role="dialog" aria-modal="true" aria-label="班次与轮转设置">
+      <div class="w-dlg-head"><h2>班次与轮转</h2><button class="w-icon-btn" id="sk-set-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body" id="sk-set-body"></div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-sksub" hidden>
+    <div class="w-dlg-card w-set-card" role="dialog" aria-modal="true" aria-label="班次编辑">
+      <div class="w-dlg-head"><button class="w-icon-btn sk-back" id="sksub-back" type="button" aria-label="返回">‹</button><h2 id="sksub-title">编辑班次</h2><button class="w-icon-btn" id="sksub-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-dlg-body" id="sksub-body"></div>
+    </div>
+  </div>
+
+  <div class="w-dlg" id="wk-aipanel" hidden>
+    <div class="w-dlg-card w-ai-card" role="dialog" aria-modal="true" aria-label="AI 助手">
+      <div class="w-dlg-head"><h2>工作 AI 助手</h2><button class="w-icon-btn" id="wk-ai-x" type="button" aria-label="关闭">✕</button></div>
+      <div class="w-ai-out" id="wk-ai-out"><div class="w-ai-msg ai">说一句要安排的事，我直接改工作台。比如「明天 10 点写周报，类型工作」。</div></div>
+      <div class="w-ai-bar"><textarea id="wk-ai-in" rows="1" placeholder="说一句要安排的事，回车就改"></textarea><button class="w-btn" data-tone="primary" id="wk-ai-run" type="button">发送</button></div>
+    </div>
+  </div>
+
+
+<script src="web-api.js?v=8f31c2a470"></script>
+<script src="web.js?v=8f31c2a470"></script>
+</body>
+</html>

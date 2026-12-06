@@ -1,0 +1,72 @@
+/* 网页模式 · token 层（自有副本，数值来源 style.css；改色时用 tools/check_web_tokens.js 比对）
+   前缀一律 --w-，禁止复用 --sb-/--wk-/--hd-。
+   v3 底色：默认纯黑 / 浅色纯白，不再叠氛围渐变，卡片靠边框与投影分层，优先可读性。 */
+:root {
+  --w-bg: #000000;
+  --w-bg-soft: rgba(255, 255, 255, .02);
+  --w-panel: rgba(255, 255, 255, .055);
+  --w-panel-2: rgba(255, 255, 255, .09);
+  --w-panel-solid: #121214;
+  --w-line: rgba(255, 255, 255, .12);
+  --w-line-strong: rgba(255, 255, 255, .22);
+  --w-text: #f5f5f7;
+  --w-text-2: #b8bec9;
+  --w-text-3: #808795;
+  --w-chart-axis: #9aa3b2;
+  --w-glass: rgba(14, 14, 16, .92);
+  --w-glass-card: #0c0c0e;
+  --w-glass-line: rgba(255, 255, 255, .12);
+  --w-glass-shine: inset 0 1px 0 rgba(255, 255, 255, .10);
+  --w-shadow: 0 24px 60px rgba(0, 0, 0, .34), 0 2px 10px rgba(0, 0, 0, .22);
+  --w-shadow-s: 0 10px 28px rgba(0, 0, 0, .26);
+  --w-up: #ff5a52;
+  --w-up-soft: rgba(255, 90, 82, .14);
+  --w-down: #2fd39b;
+  --w-down-soft: rgba(47, 211, 155, .14);
+  --w-accent: #7aa7ff;
+  --w-accent-soft: rgba(122, 167, 255, .16);
+  --w-warn: #ffc453;
+  --w-radius: 24px;
+  --w-radius-m: 18px;
+  --w-radius-s: 12px;
+  --w-radius-pill: 999px;
+  --w-gap: 18px;
+  --w-row: 36px;
+  --w-font: 14px;
+  --w-font-s: 13px;
+  --w-font-xs: 12px;
+  --w-topbar: 60px;
+  --w-nav: 196px;
+  --w-nav-s: 64px;
+  --w-inset: 12px;
+  --w-main-gap: 16px;
+}
+:root[data-w-theme="light"] {
+  --w-bg: #ffffff;
+  --w-bg-soft: rgba(255, 255, 255, .5);
+  --w-panel: #ffffff;
+  --w-panel-2: #f4f4f7;
+  --w-panel-solid: #ffffff;
+  --w-line: rgba(0, 0, 0, .10);
+  --w-line-strong: rgba(0, 0, 0, .20);
+  --w-text: #141518;
+  --w-text-2: #464b55;
+  --w-text-3: #6c7380;
+  --w-chart-axis: #5a6170;
+  --w-glass: rgba(255, 255, 255, .96);
+  --w-glass-card: #ffffff;
+  --w-glass-line: rgba(0, 0, 0, .08);
+  --w-glass-shine: inset 0 1px 0 rgba(255, 255, 255, .9);
+  --w-shadow: 0 18px 44px rgba(15, 23, 42, .08), 0 1px 3px rgba(15, 23, 42, .06);
+  --w-shadow-s: 0 10px 24px rgba(23, 32, 52, .08);
+  --w-up: #d92a25;
+  --w-up-soft: rgba(229, 50, 45, .10);
+  --w-down: #0b8443;
+  --w-down-soft: rgba(18, 161, 80, .10);
+  --w-accent: #2f6fdc;
+  --w-accent-soft: rgba(47, 111, 220, .12);
+}
+/* 三档密度：字号与行高只在这三档之间切换，不做线性放大 */
+:root[data-w-density="compact"] { --w-font: 13px; --w-row: 30px; --w-gap: 14px; }
+:root[data-w-density="comfortable"] { --w-font: 14px; --w-row: 36px; --w-gap: 18px; }
+:root[data-w-density="spacious"] { --w-font: 15px; --w-row: 44px; --w-gap: 22px; }
