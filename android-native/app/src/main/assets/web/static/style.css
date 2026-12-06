@@ -4879,8 +4879,9 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
   #wk-alarm .wka-acts .btn{padding:12px 4px;font-size:12.5px}
   #wk-alarm .wka-acts{gap:6px}
 }
-/* 安卓壳：工作页第三档改为「当前事项」实时格 */
-[data-wkseg="focus"].wk-live{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:1px;padding:0 6px;line-height:1.15}
-[data-wkseg="focus"].wk-live b{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-[data-wkseg="focus"].wk-live em{font-style:normal;font-size:10px;color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-[data-wkseg="focus"].wk-live.none b{color:var(--muted);font-weight:500;font-size:11px}
+/* 安卓壳：顶栏中间胶囊改为「当前事项」实时显示（原底部 #wk-next 那行上移），不折行、超长省略 */
+#top-mid .sb-hint.is-live{justify-content:center}
+.wk-top-live{display:flex;align-items:center;justify-content:center;gap:6px;max-width:100%;min-width:0;overflow:hidden}
+.wk-top-live b{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text);white-space:nowrap;flex:0 0 auto}
+.wk-top-live em{font-style:normal;font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.wk-top-live.none b{color:var(--muted);font-weight:500}

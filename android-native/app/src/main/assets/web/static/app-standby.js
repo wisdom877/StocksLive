@@ -41,13 +41,28 @@ function sbHoldHaptic(style, intensity) {
     const h = document.createElement("span");
     h.className = "sb-hint";
     // 顶栏这一段只留「待机 ›」：心率不占顶栏（2026-11-29 13:xx 总裁指出左上角那条心率不是他要的）。
-    h.innerHTML = `<span class="sb-hint-l">待机 <i>›</i></span>`;
+    const shellLive = !!window.__wkShell;
+    h.innerHTML = shellLive
+      ? `<span class="sb-hint-l wk-top-live" id="wk-top-live"><b>—</b></span>`
+      : `<span class="sb-hint-l">待机 <i>›</i></span>`;
+    if (shellLive) h.classList.add("is-live");
     mid.appendChild(h);
     const ring = document.createElement("i");
     ring.className = "sb-mid-ring";
     ring.id = "sb-mid-ring";
     mid.appendChild(ring);
-    sbBindMidHold(mid);
+    if (shellLive) {
+      // 安卓壳：顶栏这一格只报当前事项，长按不进待机（安卓没有待机模式）
+      mid.style.cursor = "pointer";
+      mid.addEventListener("click", (e) => {
+        if (!e.target.closest(".sb-hint")) return;
+        try { wkOpenItem(wkNextNow()); } catch (err) {}
+      });
+      const kick = () => { try { wkRenderNext(); } catch (e) { setTimeout(kick, 300); } };
+      setTimeout(kick, 300);
+    } else {
+      sbBindMidHold(mid);
+    }
     // 没新样本时也要把「已经停了」画出来，所以慢拍重绘一次。
     // 原来是死 15 秒一拍（240 次/小时）：没样本、待机也没开时这一拍什么都画不出来，
     // 却要查 10 个节点、写 4 条 path、跑两遍子绘制。改成自排队按需：
