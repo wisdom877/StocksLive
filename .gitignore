@@ -18,6 +18,10 @@ web/.pytest_cache/
 web/.ruff_cache/
 web/static/shots/*.png
 
+# ---- Android 签名 ----
+web/android/*.keystore
+web/android/build/
+
 # ---- 工具与本地配置 ----
 tools/node_modules/
 tools/__pycache__/
@@ -27,3 +31,7 @@ tools/deploy.env
 .DS_Store
 
 !web/data/.gitkeep
+
+# 安卓原生工程
+android-native/build/
+android-native/keystore/
