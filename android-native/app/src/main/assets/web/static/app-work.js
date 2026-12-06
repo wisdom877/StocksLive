@@ -584,6 +584,30 @@ function wkSettle() {
 }
 
 /* 通知同步（一次要重算几十条到点时间再走一遍桥）合并成一拍 */
+/* 从系统通知点进来：壳只带得回「哪一分钟」，这里按分钟找回那批日程再弹卡。
+   1 条 = 直接复用单条提醒卡；多条 = 一张汇总卡（点「知道了」只关卡，不改数据）。 */
+window.wkNativeMinute = (min) => {
+  const m = String(min || "").slice(0, 16);
+  if (!m) return;
+  const run = () => {
+    const list = wkAlarms().filter((a) => String(a.when || "").slice(0, 16) === m);
+    if (!list.length) { try { wkAlarmRoute("task"); } catch (e) {} return; }
+    if (list.length === 1) { try { window.wkNativeAlarm(list[0].id); } catch (e) {} return; }
+    try { wkAlarmRoute(list[0].kind || "task"); } catch (e) {}
+    const tasks = list.filter((x) => x.kind === "task");
+    if (tasks.length === list.length) {
+      const head = tasks.slice(0, 3).map((x) => x.title).join("、");
+      const meta = `${m.slice(11)} · ${tasks.length} 项` + (tasks.length > 3 ? ` 等 ${tasks.length} 项` : "");
+      try { wkAlarmShow({ id: tasks[0].id, kind: "task", title: head, meta }); } catch (e) {}
+      return;
+    }
+    // 日程与专注混在同一分钟：先弹日程里第一条，剩下的靠用户自己翻
+    try { window.wkNativeAlarm(list[0].id); } catch (e) {}
+  };
+  if (!state.work) { try { loadWork(true).then(run).catch(run); return; } catch (e) {} }
+  run();
+};
+
 function wkPushNativeSoon() {
   clearTimeout(state._wkPushT);
   state._wkPushT = setTimeout(() => { state._wkPushT = null; wkPushNative(); }, 400);

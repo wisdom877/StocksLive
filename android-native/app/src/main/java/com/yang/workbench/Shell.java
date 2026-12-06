@@ -261,6 +261,52 @@ final class Shell {
         return html.substring(0, m.end()) + tag + html.substring(m.end());
     }
 
+    /** 回给网页的真实状态：auth=yes|no|ask，pending=已排条数，err=精确闹钟被关时的说明。 */
+    private String stateJs(int pending) {
+        String auth;
+        try {
+            if (Alarm.notifOn(a)) auth = "yes";
+            else if (Store.prefs(a).getBoolean("notif_asked", false)) auth = "no";
+            else auth = "ask";
+        } catch (Throwable t) { auth = "yes"; }
+        String err = "";
+        try { if (!Alarm.exactOn(a)) err = "系统未允许精确闹钟，提醒可能晚几分钟"; } catch (Throwable ignored) {}
+        return "window.wkNativeState&&window.wkNativeState(1,1,0,{auth:'" + auth + "',pending:"
+                + pending + ",err:'" + err + "'})";
+    }
+
+    /** 点通知进来要落到那条提醒上：minute 先存着，等页面真出来了再交出去。 */
+    private String pendingMinute;
+
+    void setMinute(String m) {
+        if (m == null || m.isEmpty()) return;
+        pendingMinute = m;
+        if (web != null) flushMinute();
+    }
+
+    private void flushMinute() {
+        if (pendingMinute == null || web == null) return;
+        String m = pendingMinute.replace("\\", "\\\\").replace("'", "\\'");
+        pendingMinute = null;
+        try { web.evaluateJavascript("window.wkNativeMinute&&window.wkNativeMinute('" + m + "')", null); } catch (Throwable ignored) {}
+    }
+
+    /** 打开本应用的通知设置（Android 8+ 直接进渠道页，更老的进应用详情）。 */
+    private void openNotifSettings() {
+        try {
+            Intent i;
+            if (Build.VERSION.SDK_INT >= 26) {
+                i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, a.getPackageName());
+            } else {
+                i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + a.getPackageName()));
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            a.startActivity(i);
+        } catch (Throwable ignored) {}
+    }
+
     private static String shellJs(String key) {
         String k = key == null ? "" : key.replace("\\", "\\\\").replace("\"", "\\\"");
         return "(function(){try{var K=\"" + k + "\";"
@@ -344,8 +390,8 @@ final class Shell {
                 // 壳写入快照、排系统闹钟，再把真实条数回传，面板那行才会显示「已排 N 条」
                 try {
                     int n = Alarm.reschedule(a);
-                    web.evaluateJavascript("window.wkNativeState&&window.wkNativeState(1,1,0,{auth:'yes',pending:"
-                            + n + ",err:''})", null);
+                    web.evaluateJavascript(stateJs(n), null);
+                    flushMinute();
                 } catch (Throwable ignored) {}
                 return;
             }
@@ -585,7 +631,9 @@ final class Shell {
         @JavascriptInterface public void wkNative(String json) {
             try {
                 JSONObject o = new JSONObject(json == null || json.isEmpty() ? "{}" : json);
-                if (!"sync".equals(o.optString("cmd", ""))) return;
+                String cmd = o.optString("cmd", "");
+                if ("openSettings".equals(cmd)) { a.runOnUiThread(Shell.this::openNotifSettings); return; }
+                if (!"sync".equals(cmd)) return;
                 JSONArray tasks = o.optJSONArray("tasks");
                 JSONArray out = new JSONArray();
                 if (tasks != null) {
@@ -605,8 +653,7 @@ final class Shell {
                 snap.put("tasks", out);
                 Store.setSnap(a, "work", snap.toString());
                 final int pending = Alarm.ensureAndReschedule(a);
-                final String js = "window.wkNativeState&&window.wkNativeState(1,1,0,{auth:'yes',pending:"
-                        + pending + ",err:''})";
+                final String js = stateJs(pending);
                 a.runOnUiThread(() -> { try { if (web != null) web.evaluateJavascript(js, null); } catch (Throwable ignored) {} });
             } catch (Throwable ignored) {}
         }

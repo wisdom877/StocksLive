@@ -52,6 +52,9 @@ public class MainActivity extends Activity {
         if (it == null) return;
         String tab = it.getStringExtra("tab");
         if (tab != null) shell.openTab(tab);
+        // 从到点通知点进来：带的是分钟键，页面出来后再让网页弹那一分钟的卡
+        String min = it.getStringExtra("wk_minute");
+        if (min != null && shell != null) shell.setMinute(min);
     }
 
     @Override protected void onNewIntent(Intent it) {

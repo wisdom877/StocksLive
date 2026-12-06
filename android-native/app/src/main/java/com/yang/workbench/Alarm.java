@@ -34,6 +34,30 @@ public final class Alarm {
     }
 
     /** 从本地快照重排未来 24 小时内的未完成日程；同分钟合并（规则在 Rules 里，可单测）。 */
+    /** 通知是否真的能弹（渠道是否被关、权限是否被拒都算不能用）。 */
+    public static boolean notifOn(Context c) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && c.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) return false;
+            NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            if (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled()) return false;
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = nm.getNotificationChannel(CH);
+                if (ch != null && ch.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            }
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 能不能排「准点」闹钟（Android 12+ 可在系统里被单独关掉，关了只能降级成不精确）。 */
+    public static boolean exactOn(Context c) {
+        try {
+            AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+            return am == null || Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms();
+        } catch (Throwable t) { return true; }
+    }
+
     /** 建渠道 + 重排，返回实际排进系统的条数（给网页面板显示）。 */
     public static int ensureAndReschedule(Context c) {
         ensureChannel(c);
@@ -108,6 +132,8 @@ public final class Alarm {
             if (nm == null) return;
             Intent open = new Intent(c, MainActivity.class);
             open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            String minute = it.getStringExtra("minute");
+            if (minute != null) open.putExtra("wk_minute", minute);
             PendingIntent pi = PendingIntent.getActivity(c, 0, open,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             // API 24/25 没有带 channel 的构造器，直接调会 NoSuchMethodError
@@ -120,9 +146,11 @@ public final class Alarm {
                     .setContentText(title)
                     .setStyle(new android.app.Notification.BigTextStyle().bigText(title))
                     .setAutoCancel(true)
+                    .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+                    .setCategory(android.app.Notification.CATEGORY_REMINDER)
+                    .setWhen(System.currentTimeMillis())
                     .setContentIntent(pi)
                     .build();
-            String minute = it.getStringExtra("minute");
             try { nm.notify(minute == null ? 1 : minute.hashCode(), n); } catch (Exception ignored) { }
             android.os.Vibrator v = (android.os.Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
             if (v != null) v.vibrate(320);
