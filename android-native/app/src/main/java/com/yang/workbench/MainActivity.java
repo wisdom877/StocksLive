@@ -57,6 +57,12 @@ public class MainActivity extends Activity {
         if (min != null && shell != null) shell.setMinute(min);
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        // 从原生账户页回来：cookie 可能被换掉/清掉，同步到 WebView 并重载一次
+        try { if (shell != null) shell.resyncCookie(); } catch (Throwable ignored) {}
+    }
+
     @Override protected void onNewIntent(Intent it) {
         super.onNewIntent(it);
         setIntent(it);

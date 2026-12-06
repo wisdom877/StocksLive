@@ -547,13 +547,29 @@ final class Shell {
         }
     }
 
+    private String lastCookie = "";
+
     private void syncCookie() {
         try {
             String ck = Store.cookie(a);
-            if (ck == null || ck.isEmpty()) return;
+            if (ck == null) ck = "";
+            lastCookie = ck;
             String v = ck.contains("=") ? ck.substring(ck.indexOf('=') + 1) : ck;
-            CookieManager.getInstance().setCookie("https://api.wisdomhqq.top", "sk=" + v + "; path=/stocks");
+            // 空值也要写：换账号/退出后必须把旧的 sk 清掉，否则网页一直拿旧会话请求，满屏「获取失败」
+            CookieManager.getInstance().setCookie("https://api.wisdomhqq.top",
+                    v.isEmpty() ? "sk=; path=/stocks; Max-Age=0" : "sk=" + v + "; path=/stocks");
             CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
+    }
+
+    /** 回前台时补一次：账号在别处改过（原生账户页换密钥/退出）也能立刻生效。 */
+    public void resyncCookie() {
+        try {
+            String ck = Store.cookie(a);
+            if (ck == null) ck = "";
+            if (ck.equals(lastCookie)) return;
+            syncCookie();
+            if (web != null) web.reload();
         } catch (Throwable ignored) {}
     }
 

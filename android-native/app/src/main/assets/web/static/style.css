@@ -4897,3 +4897,8 @@ body.top-mid-on html[data-wk-shell] .topbar .top-mid{
   background:none!important;border:0!important;box-shadow:none!important}
 /* 没底板后文字要自己站得住：字重加一档、不给全黑，避免和正文抢 */
 html[data-wk-shell] .topbar .top-mid .sb-hint b{font-weight:600}
+/* 壳内顶栏的所有变体一律不画底板：新闻页那枚悬浮胶囊也不例外，只留图标与文字。 */
+html[data-wk-shell] .topbar.wk-ov-nav,
+:root[data-theme="dark"] html[data-wk-shell] .topbar.wk-ov-nav{
+  background:none!important;border:0!important;box-shadow:none!important;
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important}

@@ -532,7 +532,13 @@ async function _apiOnce(path, opts = {}, timeout = 15000) {
     }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const err = new Error(data.error || data.detail || `请求失败（${r.status}）`);
+      // 多用户权限位：新账号没开行情/新闻时后端回 403，别让页面满屏「获取失败」
+      const code = String(data.code || "");
+      const friendly = code === "perm_quotes" ? "该账号未开通行情页面"
+        : code === "perm_news" ? "该账号未开通新闻页面"
+        : (data.error || data.detail || `请求失败（${r.status}）`);
+      const err = new Error(friendly);
+      err.code = code; err.status = r.status;
       if (!isGet) logErr(`write:${path}`, err);
       throw err;
     }
