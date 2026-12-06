@@ -31,6 +31,7 @@ echo "== 2/6 aapt2 link (versionCode=$VC versionName=$VERSION_NAME)"
   --version-code "$VC" --version-name "$VERSION_NAME" \
   --min-sdk-version 24 --target-sdk-version 34 \
   --auto-add-overlay \
+  -A app/src/main/assets \
   "$OUT/res.zip"
 
 echo "== 3/6 javac"
