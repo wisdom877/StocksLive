@@ -1413,6 +1413,8 @@ function wkCheckExtra(force) {
 /* ---- 绑定 ---- */
 $("#wk-seg").addEventListener("click", (e) => {
   const b = e.target.closest("[data-wkseg]");
+  // 安卓壳不要「专注」档：这一格改成当前事项的实时显示，点了直接打开这件事
+  if (b && window.__wkShell && b.dataset.wkseg === "focus") { wkOpenItem(wkNextNow()); return; }
   if (b) wkSetPane(b.dataset.wkseg);
 });
 $("#wk-add-focus").addEventListener("click", () => openFocusEditor(null));
@@ -3223,10 +3225,28 @@ function wkRenderNext() {
     strip.innerHTML = top + sub;
     strip.className = `wk-next${it ? "" : " only-sub"}${it && sh ? " two" : ""}${(it || sh) ? "" : " hidden"}`;
     strip.dataset.pane = it ? it.pane : "shift";
+    // 安卓壳：这行已经上移到工作页第三档，底部不再重复
+    if (window.__wkShell) strip.classList.add("hidden");
   }
   const cd = strip.querySelector("[data-cd]");
   if (cd && it) cd.textContent = wkCdText(it.at - wkNowMs());
+  if (window.__wkShell) wkPaintLiveSeg(it, sh);
+}
 
+/* 安卓壳：工作页第三格显示「当前实时工作内容」（原来底部那行），点击见上面的 seg 拦截 */
+function wkPaintLiveSeg(it, sh) {
+  const b = document.querySelector('[data-wkseg="focus"]');
+  if (!b) return;
+  if (!b.classList.contains("wk-live")) b.classList.add("wk-live");
+  let a, c;
+  if (it) { a = wkCdText(it.at - wkNowMs()); c = it.title || ""; }
+  else if (sh) { a = sh.text || ""; c = sh.sub || ""; }
+  else { a = "暂无安排"; c = ""; }
+  const key = a + "|" + c;
+  if (b.dataset.live === key) return;
+  b.dataset.live = key;
+  b.innerHTML = `<b>${esc(a)}</b>${c ? `<em>${esc(c)}</em>` : ""}`;
+  b.classList.toggle("none", !it && !sh);
 }
 
 /* 点「下一件」：日程直接开它的编辑/详情，专注、值班跳到对应段 */

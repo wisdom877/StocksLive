@@ -2728,6 +2728,9 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-glass">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="6.8" width="11.4" height="11.4" rx="3.2"/><path d="M8.2 6.8V5.6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1.2"/></svg>
       <span>玻璃质感</span><span class="more-sub" id="more-glass-sub">${window.GLASS ? GLASS.name[GLASS.get()] : "标准"}</span></button>
+    ${window.__wkShell ? `<button type="button" class="more-row" id="more-account">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c.5-3.6 3.4-5.6 7.2-5.6s6.7 2 7.2 5.6"/></svg>
+      <span>账户</span><span class="more-sub">密钥 · 站点 · 退出登录</span></button>` : ""}
     <button type="button" class="more-row" id="more-password">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7.2" cy="12" r="3.2"/><path d="M10.4 12h9.6M17 12v3.2M20 12v2.2"/></svg>
       <span>修改密码</span><span class="more-sub">需要先验证原密码</span></button>
@@ -2782,6 +2785,11 @@ $("#btn-more").addEventListener("click", () => {
   const pwBtn = $("#more-password");
   if (pwBtn) pwBtn.onclick = () => { closeSheet(); openPasswordSheet(); };
   $("#more-logout").onclick = () => { $("#logout").click(); };
+  const accBtn = $("#more-account");
+  if (accBtn) accBtn.onclick = () => {
+    try { if (typeof closeSheet === "function") closeSheet(); } catch (e) {}
+    try { if (window.Native && window.Native.account) window.Native.account(); } catch (e) {}
+  };
   const ringBtn = $("#more-ring");
   if (ringBtn) ringBtn.onclick = () => { if (typeof openWkRemindSettings === "function") openWkRemindSettings(); };
   const alBtn = $("#more-alerts");

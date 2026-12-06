@@ -210,7 +210,8 @@ final class Shell {
         String key = Store.key(a);
         String js = (hd() ? "window.wkHD=true;try{document.documentElement.classList.add('wk-hd')}catch(e){}" : "")
                 + shellJs(key);
-        String tag = "<script>" + js + "</script>";
+        String css = "<style>:root{--sat:0px;--sat-min:0px}</style>";
+        String tag = css + "<script>" + js + "</script>";
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)<head[^>]*>").matcher(html);
         if (!m.find()) return tag + html;
         return html.substring(0, m.end()) + tag + html.substring(m.end());
@@ -505,6 +506,9 @@ final class Shell {
         }
         @JavascriptInterface public void brightness(boolean on) { /* 待机降亮：壳侧预留，暂不动系统亮度 */ }
         @JavascriptInterface public void themeBar(String color, boolean dark) { Shell.this.themeBar(color, dark); }
+        @JavascriptInterface public void account() {
+            try { a.startActivity(new Intent(a, AccountActivity.class)); } catch (Throwable ignored) {}
+        }
         @JavascriptInterface public void openExternal(String url) {
             try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Throwable ignored) {}
         }

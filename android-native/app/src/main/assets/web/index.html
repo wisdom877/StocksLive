@@ -21,8 +21,8 @@ document.documentElement.setAttribute("data-theme",d?"dark":"light");})();</scri
 <script>/* 玻璃档位先落属性：首帧就用用户选的档，不留一遍默认档的白闪 */
 try{var g=localStorage.getItem("sbGlass");if(g)document.documentElement.setAttribute("data-glass",g)}catch(e){}</script>
 <script>/* HD 壳在文档开始前注入 window.wkHD；iPhone 不注入，下面整段不会执行，也不会加载 HD 样式 */if(window.wkHD){document.documentElement.classList.add("wk-hd");}</script>
-<link rel="stylesheet" href="static/style.css?v=904d3e989c">
-<link rel="stylesheet" href="static/glass.css?v=77aadbb3f2">
+<link rel="stylesheet" href="static/style.css?v=9b57b5844c">
+<link rel="stylesheet" href="static/glass.css?v=3c83a0ba95">
 <!-- HD 样式也用内容摘要做缓存键，改 style-hd.css 后必须同步改这里的 v -->
 <script>if(window.wkHD){document.write('<link rel="stylesheet" href="static/style-hd.css?v=708645e7a3">');}</script>
 </head>
@@ -480,13 +480,13 @@ window.__bootGuard = setTimeout(function () {
 
 <div id="toast" class="toast hidden"></div>
 <script src="static/glass.js?v=ad811504"></script>
-<script src="static/app-base.js?v=9ba0a12168" data-app="1"></script>
+<script src="static/app-base.js?v=585eacf1b8" data-app="1"></script>
 <script src="static/app-detail.js?v=9ba0a12168"></script>
 <script src="static/app-note.js?v=9ba0a12168"></script>
 <script src="static/app-tag.js?v=9ba0a12168"></script>
 <script src="static/app-trend.js?v=9ba0a12168"></script>
 <script src="static/app-chart.js?v=9ba0a12168"></script>
-<script src="static/app-work.js?v=cf7ce5f165"></script>
+<script src="static/app-work.js?v=4befee7f1c"></script>
 <script src="static/app-standby.js?v=400f41fdf0"></script>
 <script src="static/app-boot.js?v=9ba0a12168"></script>
 <script>if(window.wkHD){var s=document.createElement("script");s.src="static/hd.js?v=dd6d5b36";s.onload=function(){try{if(window.sbLayout)window.sbLayout()}catch(e){}};document.body.appendChild(s);}</script>

@@ -10,7 +10,7 @@ SIG = "0c6b451c29b5bdf5986dd6dce619b38c2bca9acf00fbb958ade79eaf16aa5d7c"
 WEB = ["app-base.js","app-boot.js","app-chart.js","app-detail.js","app-note.js","app-standby.js",
        "app-tag.js","app-trend.js","app-work.js","glass.css","glass.js","hd.js","style.css",
        "style-hd.css","icon-180.png","icon-512.png","manifest.webmanifest"]
-BRIDGE = ["haptic","vibrate","brightness","themeBar","openExternal"]
+BRIDGE = ["haptic","vibrate","brightness","themeBar","account","openExternal"]
 
 def md5(b): return hashlib.md5(b).hexdigest()
 

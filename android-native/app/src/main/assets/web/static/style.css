@@ -63,7 +63,7 @@ h1{font-size:24px}h2{font-size:17px}
 /* 顶栏固定：sticky 在 iOS 惯性滚动时会被逐帧重排，图标看着像在"乱跑"；
    fixed + 安全区兜底（env 拿不到时至少 47px）就不会钻到状态栏/灵动岛下面 */
 .topbar{position:fixed;left:0;right:0;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;
-  padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 47px) + 8px) 18px 8px;
+  padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), var(--sat-min, 47px)) + 8px) 18px 8px;
   /* 顶栏整条不画任何背景：两个图标组各自有自己的胶囊底，
      它们背后那层共用的大底板（原先是一条铺满全宽的填充）彻底去掉 */
   background:transparent;border:0;box-shadow:none}
@@ -2148,7 +2148,7 @@ main{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
 .ana-body .li-k-l{white-space:nowrap}
 
 /* 顶栏：左侧高频入口收成一条轻胶囊，右侧「更多」同规格独立；图标统一 20px/1.75 描边 */
-.topbar{align-items:center;padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 47px) + 8px) 16px 8px}
+.topbar{align-items:center;padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), var(--sat-min, 47px)) + 8px) 16px 8px}
 .topbar .top-left,.topbar .top-right{gap:0;display:flex;align-items:center}
 .topbar .top-left,.topbar .top-right:has(.icon-btn:not(.hidden)){
   background:linear-gradient(180deg,rgba(255,255,255,.16) 0%,rgba(255,255,255,.05) 100%);
@@ -3528,7 +3528,7 @@ body:not(.dg-open):has(#view-work:not(.hidden) .wk-next:not(.hidden)) .sheet.ai-
 .wk-ov{position:fixed;inset:0;z-index:60;background:var(--bg);display:flex;flex-direction:column;padding:0}
 /* 顶栏直接复刻新闻面板那枚浮起来的玻璃条（.dg-head）：一条通栏胶囊装两侧按钮，
    按钮自身不铺底、只留热区，跟新闻页「总结 / 资讯 …✕」是同一套视觉 */
-.wk-ov-nav{position:fixed;left:10px;right:10px;top:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 47px) + 8px);
+.wk-ov-nav{position:fixed;left:10px;right:10px;top:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), var(--sat-min, 47px)) + 8px);
   padding:5px 6px;border-radius:22px;
   background:linear-gradient(180deg,rgba(255,255,255,.40) 0%,rgba(255,255,255,.24) 100%);
   border:.5px solid rgba(255,255,255,.55);
@@ -3556,7 +3556,7 @@ html[data-theme] .topbar.wk-ov-nav .icon-btn{width:44px;height:34px;min-width:44
 /* 这三行筛选（范围 / 模式 / 指标）做成悬浮导航：整块是一枚浮起来的玻璃条（跟新闻面板头部同一套材质），
    钉在标题下面不参与滚动，热力图从它下面滚过去 */
 .wk-ov-fil{position:absolute;z-index:6;left:18px;right:18px;margin:0;padding:6px 10px 2px;border-radius:22px;
-  top:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 47px) + 66px);
+  top:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), var(--sat-min, 47px)) + 66px);
   background:linear-gradient(180deg,rgba(255,255,255,.40) 0%,rgba(255,255,255,.24) 100%);
   border:.5px solid rgba(255,255,255,.55);
 
@@ -3576,7 +3576,7 @@ html[data-theme] .topbar.wk-ov-nav .icon-btn{width:44px;height:34px;min-width:44
   overflow:hidden;text-overflow:ellipsis;margin:0}
 /* 列表铺满整页自己滚：顶部留出两条玻璃条的高度，滚起来内容就从它们后面走 */
 .wk-ov-scroll{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
-  padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), 47px) + 66px + var(--wk-filh, 96px) + 12px) 18px calc(env(safe-area-inset-bottom) + 28px)}
+  padding:calc(max(var(--sat, 0px), env(safe-area-inset-top, 0px), var(--sat-min, 47px)) + 66px + var(--wk-filh, 96px) + 12px) 18px calc(env(safe-area-inset-bottom) + 28px)}
 .wk-ov-more{display:inline-flex;align-items:center;gap:3px}
 .wk-ov-more svg{width:9px;height:9px;fill:none;stroke:currentColor;stroke-width:1.6;opacity:.6}
 /* 「全部模式」筛选弹层：一行一个模式，右侧是场次和分钟，选中打一个勾 */
@@ -4864,3 +4864,23 @@ html[data-sb="still"] #sb .sb-big i{visibility:visible}
 /* 工作页吸顶分段条铺一层页面底色：原来只有玻璃底，滚动时下面月历的日期/班次数字会从缝里
    透上来，视觉上就像两张卡叠住了。这里不另造材质，只铺与页面同色的底，底部 8px 渐隐过渡 */
 .seg-stick:has(> .wk-seg){background:linear-gradient(180deg,var(--bg) 0,var(--bg) calc(100% - 8px),transparent 100%)}
+
+
+/* ---------- v0.0.13：窄屏与壳内适配 ---------- */
+/* 到点提醒卡：按屏宽流式缩放，窄屏两键竖排（主按钮在上），不再折行 */
+#wk-alarm{padding:max(16px, env(safe-area-inset-top, 0px)) 16px max(16px, env(safe-area-inset-bottom, 0px))}
+#wk-alarm .wka-card{max-width:min(340px, calc(100vw - 32px));padding:20px 18px 14px}
+#wk-alarm .wka-t{font-size:clamp(17px, 4.8vw, 19px)}
+#wk-alarm .wka-m{font-size:clamp(11.5px, 3.2vw, 12px)}
+#wk-alarm .wka-acts{gap:8px;margin-top:16px}
+#wk-alarm .wka-acts .btn{white-space:nowrap;font-size:clamp(12.5px, 3.4vw, 15px);padding:12px 6px;height:auto;line-height:1.2;letter-spacing:-.1px}
+#wk-alarm .btn.primary{background:var(--blue);color:#fff}
+@media (max-width:360px){
+  #wk-alarm .wka-acts .btn{padding:12px 4px;font-size:12.5px}
+  #wk-alarm .wka-acts{gap:6px}
+}
+/* 安卓壳：工作页第三档改为「当前事项」实时格 */
+[data-wkseg="focus"].wk-live{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:1px;padding:0 6px;line-height:1.15}
+[data-wkseg="focus"].wk-live b{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-wkseg="focus"].wk-live em{font-style:normal;font-size:10px;color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-wkseg="focus"].wk-live.none b{color:var(--muted);font-weight:500;font-size:11px}

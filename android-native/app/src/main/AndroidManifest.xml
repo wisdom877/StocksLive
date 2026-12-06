@@ -33,6 +33,7 @@
         </activity>
 
         <activity android:name="com.yang.workbench.MainActivity" android:exported="false" />
+        <activity android:name="com.yang.workbench.AccountActivity" android:exported="false" />
         <activity android:name="com.yang.workbench.DetailActivity" android:exported="false" />
         <activity android:name="com.yang.workbench.NotesActivity" android:exported="false" />
         <activity
