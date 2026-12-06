@@ -15,8 +15,8 @@ on:
         required: false
         default: ''
         type: string
-  push:
-    branches: [main]
+  # 不再响应 push(main)：每次推代码都烧一次 macOS 构建，还会顶掉手动 run。
+  # 正式出包走 release.yml（三端一条流水线）或本工作流的 dispatch。
 
 env:
   # workflow_dispatch 可显式指定同日首包 b1；普通 push 仍沿用运行号。

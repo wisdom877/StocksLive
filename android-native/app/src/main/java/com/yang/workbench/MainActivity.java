@@ -205,6 +205,14 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPageFinished(WebView v, String url) {
+            // 安卓壳没有后台闹钟：前端点「提醒」时明确告知，而不是静默进队列
+            v.evaluateJavascript(
+                    "window.wkNativeAlarm=function(){try{AstockAndroid.toast('安卓版暂不支持后台提醒');}catch(e){}};",
+                    null);
+        }
+
+        @Override
         @SuppressWarnings("deprecation")
         public void onReceivedError(WebView v, int code, String desc, String url) {
             if (url != null && url.equals(HOME)) {

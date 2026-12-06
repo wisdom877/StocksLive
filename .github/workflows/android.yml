@@ -15,12 +15,7 @@ on:
         required: false
         default: ''
         type: string
-  push:
-    branches: [main]
-    paths:
-      - 'android-native/**'
-      - '.github/workflows/android.yml'
-      - 'VERSION'
+  # 同上：只保留 dispatch，避免每次推 main 都跑一次安卓构建。
 
 env:
   BUILD_NO: ${{ github.event.inputs.build_number || github.run_number }}
