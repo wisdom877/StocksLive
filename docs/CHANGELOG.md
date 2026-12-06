@@ -3,6 +3,19 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [0.0.11·b3] 2026-12-06
+
+签发：02-版本与发布（版本号裁定与流水线收口）。
+
+### Changed
+
+- 版本号裁定：本地 `stock-site/VERSION` 曾被改成 0.0.13（无提交、无产物支撑，属跳号），按「一次上线 PATCH+1，不跳号」撤回，三处真源统一为 0.0.11；**下一版定 0.0.12，0.0.13 作废**。
+- 三端一条流水线 `release.yml`：一次 dispatch 出 iPhone / HD / Android 同号包并汇总成一个 tar。
+- 版本面板按端推包：安卓取 `release.android`（含自身 version/build），iOS 取 `release.ipa`。
+- `ipa.yml` / `android.yml` 去掉 `push:[main]` 触发，只保留手动 dispatch；推代码不再白烧 macOS 构建，也不会顶掉手动 run。
+- 安卓壳：点击「提醒」不再静默进队列，明确提示「安卓版暂不支持后台提醒」。
+- 发布链路改走 `deploy` 最小权限账号（ACL 只写 stock-site + sudo 白名单仅重启单条 + 私钥 `from=` 限制），日常发布不再使用 root。
+
 ## [0.0.10·b3] 2026-12-04
 
 签发：总裁「CarPlay 不需要，全部删掉」「推送部署上线」；项目经理施工。
