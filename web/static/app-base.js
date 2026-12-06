@@ -3118,8 +3118,12 @@ function verPkgLoad(box, act) {
     const item = isAndroid ? (rel.android || null) : (rel.ipa || {})[plat];
     // 展示名以发布清单里的 label 为准（黄杨科技 / 黄杨科技 HD），缺省时按端兜底
     const brand = (item && item.label) || (isAndroid ? "黄杨科技" : (isPad ? "黄杨科技 HD" : "黄杨科技"));
-    const tag = `b${esc(String(rel.build || "—"))}${rel.commit ? ` · ${esc(String(rel.commit).slice(0, 7))}` : ""}`;
-    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(rel.version || "—")} · ${esc(brand)}</b></div>`
+    // 每端可能单独出包（安卓先行），构建号/版本号优先取本端登记，缺省回落整版
+    const bno = (item && item.build) || rel.build;
+    const vno = (item && item.version) || rel.version;
+    const cmit = (item && item.commit) || rel.commit;
+    const tag = `b${esc(String(bno || "—"))}${cmit ? ` · ${esc(String(cmit).slice(0, 7))}` : ""}`;
+    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(vno || "—")} · ${esc(brand)}</b></div>`
       + `<div class="wk-kvr"><span>构建</span><b>${tag}</b></div>`
       + `<div class="wk-kvr"><span>发布</span><b>${esc(rel.published_at || "—")}</b></div>`;
     if (!item || !item.path) {
@@ -3139,7 +3143,7 @@ function verPkgLoad(box, act) {
       // 安卓壳：直接走系统下载器，下完自动拉安装器
       if (window.AstockAndroid && window.AstockAndroid.download) {
         try {
-          const fn = `${brand}-${rel.version || ""}-b${rel.build || ""}.apk`;
+          const fn = `${brand}-${vno || ""}-b${bno || ""}.apk`;
           window.AstockAndroid.download(u, fn);
           return;
         } catch (e) {}
