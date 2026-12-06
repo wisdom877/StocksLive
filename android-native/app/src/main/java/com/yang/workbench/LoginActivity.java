@@ -21,6 +21,7 @@ import org.json.JSONObject;
 public class LoginActivity extends Activity {
 
     private EditText input;
+    private EditText user;
     private TextView err;
 
     @Override
@@ -76,9 +77,29 @@ public class LoginActivity extends Activity {
         card.setPadding(cp, cp, cp, cp);
         root.addView(card, new LinearLayout.LayoutParams(-1, -2));
 
-        card.addView(Ui.mini(this, "访问密钥"));
+        card.addView(Ui.mini(this, "账户（可留空）"));
+        user = new EditText(this);
+        user.setHint("用户名；留空用站点主账号");
+        user.setHintTextColor(0xFF5A5A5E);
+        user.setTextColor(Tokens.TEXT);
+        user.setTextSize(Tokens.FS_BODY);
+        user.setSingleLine(true);
+        user.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        user.setBackground(Ui.round(this, 0xFF26262A, 10));
+        int up = Ui.dp(this, 12);
+        user.setPadding(up, Ui.dp(this, 10), up, Ui.dp(this, 10));
+        LinearLayout.LayoutParams ulp = Ui.lp(-1, -2);
+        ulp.topMargin = Ui.dp(this, 8);
+        user.setLayoutParams(ulp);
+        card.addView(user);
+
+        TextView keyLabel = Ui.mini(this, "密码 / 账户密钥");
+        LinearLayout.LayoutParams klp = Ui.lp(-1, -2);
+        klp.topMargin = Ui.dp(this, 12);
+        keyLabel.setLayoutParams(klp);
+        card.addView(keyLabel);
         input = new EditText(this);
-        input.setHint("32 位密钥，或站点登录密码");
+        input.setHint("账户密码，或 32 位账户密钥");
         input.setHintTextColor(0xFF5A5A5E);
         input.setTextColor(Tokens.TEXT);
         input.setTextSize(Tokens.FS_BODY);
@@ -117,7 +138,7 @@ public class LoginActivity extends Activity {
         server.setOnClickListener(v -> editBase());
         root.addView(server);
 
-        TextView tip = Ui.tv(this, "密钥只保存在本机，不上传任何地方。", Tokens.FS_MINI, 0xFF5A5A5E, false);
+        TextView tip = Ui.tv(this, "有账户就填账户+密码；没有账户填 32 位密钥（网页『更多 → 账户』可复制）。凭据只存本机。", Tokens.FS_MINI, 0xFF5A5A5E, false);
         tip.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams tlp = Ui.lp(-1, -2);
         tlp.topMargin = Ui.dp(this, 8);
@@ -129,7 +150,19 @@ public class LoginActivity extends Activity {
 
     private void submit() {
         final String v = input.getText().toString().trim();
-        if (v.length() < 4) { err.setText("请输入完整密钥"); return; }
+        final String u = user == null ? "" : user.getText().toString().trim();
+        if (v.length() < 4) { err.setText(u.isEmpty() ? "请输入账户密钥或密码" : "请输入密码"); return; }
+        // 填了账户：走多用户登录（用户名 + 密码），密钥对普通用户不适用
+        if (!u.isEmpty()) {
+            err.setText("正在验证…");
+            JSONObject pb = new JSONObject();
+            try { pb.put("username", u); pb.put("password", v); } catch (Exception ignored) { }
+            Net.post(this, "/api/v1/login", pb, new Net.Cb() {
+                @Override public void ok(JSONObject o) { Store.setKey(LoginActivity.this, ""); enter(); }
+                @Override public void fail(String m) { err.setText("账户或密码不对：" + m); }
+            });
+            return;
+        }
         err.setText("正在验证…");
         Store.setKey(this, v);
         Store.setCookie(this, "");

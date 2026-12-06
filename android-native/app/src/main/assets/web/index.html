@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <script>/* 安卓壳兜底识别：壳会给 UA 加 YangShell/1.0，即便注入脚本没跑到也能认出来 */
-try{if(!window.__wkShell&&/YangShell|YangAndroid/i.test(navigator.userAgent||""))window.__wkShell=1;if(window.__wkShell)document.documentElement.setAttribute("data-wk-shell","1");}catch(e){}</script>
+try{if(!window.__wkShell&&/YangShell|YangAndroid/i.test(navigator.userAgent||""))window.__wkShell=1;if(window.__wkShell){document.documentElement.setAttribute("data-wk-shell","1");/* 安卓系统栏已占位，不需要 iPhone 那 47px 刘海兜底；不依赖壳注入，网页自己压掉 */try{document.documentElement.style.setProperty("--sat-min","0px");document.documentElement.style.setProperty("--sat","0px");}catch(e){}}}catch(e){}</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="color-scheme" content="light dark">
@@ -482,7 +482,7 @@ window.__bootGuard = setTimeout(function () {
 
 <div id="toast" class="toast hidden"></div>
 <script src="static/glass.js?v=ad811504"></script>
-<script src="static/app-base.js?v=7084829cc0" data-app="1"></script>
+<script src="static/app-base.js?v=37bbeda80f" data-app="1"></script>
 <script src="static/app-detail.js?v=9ba0a12168"></script>
 <script src="static/app-note.js?v=9ba0a12168"></script>
 <script src="static/app-tag.js?v=9ba0a12168"></script>

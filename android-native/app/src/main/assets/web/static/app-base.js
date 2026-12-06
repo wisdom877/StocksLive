@@ -567,7 +567,42 @@ function showLogin() {
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
   stopPoll();
+  wkLoginShellUi();
 }
+
+/* 安卓/iOS 壳的登录页：光一个密码框看不出要填「账户密钥」。
+   壳内补一行说明 + 一个「账户 · 填写密钥」入口，填完回来自动重试登录。 */
+function wkLoginShellUi() {
+  try {
+    if (!window.__wkShell) return;
+    const form = $("#login-form");
+    if (!form || form.dataset.shellUi === "1") return;
+    form.dataset.shellUi = "1";
+    const pw = $("#pw");
+    if (pw) pw.placeholder = "账户密钥（或访问密码）";
+    const tip = document.createElement("p");
+    tip.textContent = "首次使用：点下方「账户 · 填写密钥」，保存后会自动登录";
+    tip.style.cssText = "font-size:12.5px;line-height:1.55;color:#8a8a8e;margin:0 2px 10px;text-align:center";
+    form.insertBefore(tip, pw ? pw : form.firstChild);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "auth-btn";
+    btn.textContent = "账户 · 填写密钥";
+    btn.style.cssText = "margin-top:10px;background:transparent;color:inherit;box-shadow:none;border:1px solid rgba(127,127,127,.32)";
+    btn.onclick = () => { try { if (window.Native && window.Native.account) window.Native.account(); } catch (e) {} };
+    form.appendChild(btn);
+  } catch (e) {}
+}
+
+/* 从账户页回前台：还在登录页就再用一次 cookie 试试，能进就进 */
+document.addEventListener("visibilitychange", () => {
+  try {
+    if (document.hidden || !window.__wkShell) return;
+    const lg = $("#login");
+    if (!lg || lg.classList.contains("hidden")) return;
+    api("session").then((d) => { if (d && d.authed) boot(); }).catch(() => {});
+  } catch (e) {}
+});
 function showApp() {
   if (window.__bootGuard) { clearTimeout(window.__bootGuard); try { sessionStorage.removeItem("bootReload"); } catch (e) {} }
   hideSplash();
@@ -583,7 +618,8 @@ $("#login-form").addEventListener("submit", async (e) => {
     $("#pw").value = "";
     await boot();
   } catch (err) {
-    $("#login-err").textContent = err.message;
+    const msg = err && err.message ? err.message : "登录失败";
+    $("#login-err").textContent = window.__wkShell ? msg + "（安卓：请点「账户 · 填写密钥」核对密钥）" : msg;
   }
 });
 $("#logout").addEventListener("click", async () => {
@@ -2728,9 +2764,9 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-glass">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="6.8" width="11.4" height="11.4" rx="3.2"/><path d="M8.2 6.8V5.6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1.2"/></svg>
       <span>玻璃质感</span><span class="more-sub" id="more-glass-sub">${window.GLASS ? GLASS.name[GLASS.get()] : "标准"}</span></button>
-    ${window.__wkShell ? `<button type="button" class="more-row" id="more-account">
+    <button type="button" class="more-row" id="more-account">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c.5-3.6 3.4-5.6 7.2-5.6s6.7 2 7.2 5.6"/></svg>
-      <span>账户</span><span class="more-sub">密钥 · 站点 · 退出登录</span></button>` : ""}
+      <span>账户</span><span class="more-sub">${window.Native && window.Native.account ? "密钥 · 站点 · 退出登录" : "仅 App 内可用"}</span></button>
     <button type="button" class="more-row" id="more-env">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.6" y="5.2" width="16.8" height="12.4" rx="3"/><path d="M8.4 20.4h7.2"/><path d="M12 17.6v2.8"/></svg>
       <span>运行环境</span><span class="more-sub" id="more-env-sub">${envLabelNow()}</span></button>
@@ -2790,8 +2826,10 @@ $("#btn-more").addEventListener("click", () => {
   $("#more-logout").onclick = () => { $("#logout").click(); };
   const accBtn = $("#more-account");
   if (accBtn) accBtn.onclick = () => {
+    const fn = window.Native && window.Native.account;
+    if (!fn) { try { toast("账户功能仅 App 内可用"); } catch (e) {} return; }
     try { if (typeof closeSheet === "function") closeSheet(); } catch (e) {}
-    try { if (window.Native && window.Native.account) window.Native.account(); } catch (e) {}
+    try { fn.call(window.Native); } catch (e) {}
   };
   const ringBtn = $("#more-ring");
   if (ringBtn) ringBtn.onclick = () => { if (typeof openWkRemindSettings === "function") openWkRemindSettings(); };
@@ -3088,8 +3126,9 @@ function verPkgLoad(box, act) {
       return;
     }
     const isPad = !!window.wkHD;
-    const plat = isPad ? "ipad" : "iphone";
-    const label = isPad ? "iPad" : "iPhone";
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
+    const plat = isAndroid ? "android" : (isPad ? "ipad" : "iphone");
+    const label = isAndroid ? "Android" : (isPad ? "iPad" : "iPhone");
     const item = (rel.ipa || {})[plat];
     // 展示名以发布清单里的 label 为准（黄杨科技 / 黄杨科技 HD），缺省时按端兜底
     const brand = (item && item.label) || (isPad ? "黄杨科技 HD" : "黄杨科技");
@@ -3111,6 +3150,8 @@ function verPkgLoad(box, act) {
       const u = location.origin + "/stocks" + String(item.path).split("/").map(encodeURIComponent).join("/");
       const h = wkNativeHandler();
       if (h) { try { h.postMessage({ cmd: "open", url: u }); return; } catch (e) {} }
+      // 安卓壳：交给系统浏览器/下载器，WebView 自己下不了 apk
+      try { if (window.Native && window.Native.openExternal) { window.Native.openExternal(u); return; } } catch (e) {}
       window.open(u, "_blank");
     };
   }).catch(() => {
