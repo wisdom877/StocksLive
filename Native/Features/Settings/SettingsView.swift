@@ -32,10 +32,24 @@ struct SettingsView: View {
 
                 Section("账号") {
                     HStack {
-                        Text("登录状态")
+                        Text(auth.me?.username ?? "当前账号")
                         Spacer()
-                        Text(auth.isLoggedIn ? "已登录" : "未登录")
-                            .foregroundStyle(auth.isLoggedIn ? Tokens.down : .secondary)
+                        Text(auth.isOwner ? "主人" : "本账号")
+                            .foregroundStyle(.secondary)
+                            .font(.system(size: 13))
+                    }
+                    if auth.isOwner {
+                        NavigationLink {
+                            AccountsView()
+                        } label: {
+                            HStack {
+                                Text("账号管理")
+                                Spacer()
+                                Text("成员 · 页面权限 · 删除")
+                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 12))
+                            }
+                        }
                     }
                     Button(role: .destructive) {
                         auth.logout()
@@ -59,6 +73,7 @@ struct SettingsView: View {
             }
             .scrollContentBackground(.hidden)
             .navigationTitle("我的")
+            .task { await auth.loadMe() }
         }
     }
 
