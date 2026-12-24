@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -31,6 +32,8 @@ HEADERS = {
     "Referer": "https://emweb.securities.eastmoney.com/",
 }
 _cache: dict[str, tuple[float, dict]] = {}
+_fail: dict[str, float] = {}   # 失败负缓存，避免上游挂时每请求等满超时（B-31）
+FAIL_TTL = 300.0
 _lock = threading.Lock()
 
 
@@ -65,15 +68,27 @@ def _fetch(code: str) -> dict:
     def get(url: str, timeout: float) -> dict:
         return requests.get(url, params={"code": sym}, headers=HEADERS, timeout=timeout).json() or {}
 
-    # 两份 F10 互不依赖，并发抓，避免隧道后面等两个 RTT
+    # 两份 F10 并发抓、独立降级（B-31）：一份挂了另一份有数据就组装
     with ThreadPoolExecutor(max_workers=2) as ex:
         f_survey = ex.submit(get, SURVEY_URL, 8)
         f_core = ex.submit(get, CORE_URL, 10)
-        survey = f_survey.result()
-        core = f_core.result()
-    jb = ((survey.get("jbzl") or [{}])[0]) or {}
-    fxxg = ((survey.get("fxxg") or [{}])[0]) or {}
-    hx = core.get("hxtc") or []
+        try:
+            survey = f_survey.result() or {}
+        except Exception:
+            survey = {}
+        try:
+            core = f_core.result() or {}
+        except Exception:
+            core = {}
+    if not isinstance(survey, dict):
+        survey = {}
+    if not isinstance(core, dict):
+        core = {}
+    jb_list = survey.get("jbzl") or []
+    fx_list = survey.get("fxxg") or []
+    jb = (jb_list[0] if jb_list and isinstance(jb_list[0], dict) else {}) or {}
+    fxxg = (fx_list[0] if fx_list and isinstance(fx_list[0], dict) else {}) or {}
+    hx = [x for x in (core.get("hxtc") or []) if isinstance(x, dict)]
     if not jb and not hx:
         raise RuntimeError("东财 F10 没有返回公司资料")
     main = _block(hx, "主营业务")
@@ -119,18 +134,33 @@ def get(code: str, force: bool = False) -> dict:
     if hit and not force and now - hit[0] < TTL:
         return hit[1]
 
+    if not force:
+        with _lock:
+            failed_at = _fail.get(code, 0.0)
+        if failed_at and now - failed_at < FAIL_TTL:
+            old = _read_disk(code)
+            if old:
+                return old
+            raise RuntimeError("东财 F10 暂时不可用（负缓存中）")
     try:
         d = _fetch(code)
     except Exception:
+        with _lock:
+            _fail[code] = time.time()
         old = _read_disk(code)
         if old:
+            with _lock:     # 旧文件也进内存缓存，别每请求重读/重试
+                _cache[code] = (now - TTL + FAIL_TTL, old)
             return old
         raise
     with _lock:
         _cache[code] = (now, d)
+        _fail.pop(code, None)
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        _disk_path(code).write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        tmp = _disk_path(code).with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _disk_path(code))   # 原子写（B-31）
     except Exception:
         pass
     return d
