@@ -31,3 +31,12 @@ tools/deploy.env
 # 安卓原生工程
 android-native/build/
 android-native/keystore/
+
+# ---- 安卓手工打包（android/）----
+web/android/build/
+web/android/*.keystore
+web/android/.kspass
+web/android/build/*.apk
+# 构建产物包不入库（发布走后端 token 化 /dl/）
+web/static/*.ipa
+web/static/app/
