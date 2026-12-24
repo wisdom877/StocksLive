@@ -49,7 +49,13 @@ final class HDAppDelegate: UIResponder, UIApplicationDelegate, OrientationContro
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        NotificationActions.registerCategories()   // F4：知道了 / 10 分钟后
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        // F7 APNs：默认关，老大拿到证书后在设置里打开 push.enabled 再启用（见 docs/APNS-SETUP.md）
+        if UserDefaults.standard.bool(forKey: "push.enabled") {
+            PushManager.shared.start()
+        }
+        StandbyBackground.shared.registerIfPossible()               // O7：BGTask 保活替代静音音频
         return true
     }
 
@@ -62,9 +68,31 @@ final class HDAppDelegate: UIResponder, UIApplicationDelegate, OrientationContro
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
+        // F4：锁屏上点了「知道了 / 10 分钟后」就地处理，不再进 App 弹卡
+        if NotificationActions.handle(response) {
+            completionHandler()
+            return
+        }
         if let id = response.notification.request.content.userInfo["id"] as? String {
             AlarmRouter.shared.deliver(id)
         }
         completionHandler()
+    }
+
+    // F7 APNs 回调转发（PushManager 内部存 token 并上报服务端）
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        PushManager.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        PushManager.shared.didFailToRegister(error: error)
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        PushManager.shared.didReceiveRemoteNotification(userInfo: userInfo, fetchCompletionHandler: completionHandler)
     }
 }

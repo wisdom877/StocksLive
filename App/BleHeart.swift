@@ -27,6 +27,7 @@ final class BleHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func attach(_ view: WKWebView) {
         web = view
+        BridgeQueue.shared.attach(view)
         NotificationCenter.default.addObserver(self, selector: #selector(appBackground),
                                                name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appForeground),
@@ -183,15 +184,14 @@ final class BleHeart: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         lastPushAt = now
         HeartRateCenter.shared.ingest(bpm, at: now)
         let ms = Int(now.timeIntervalSince1970 * 1000)
-        push("window.sbHrSample && window.sbHrSample(\(bpm), \(ms));")
+        push("window.sbHrSample && window.sbHrSample(\(bpm), \(ms));", key: "ble.hr")
     }
 
     // MARK: - helpers
 
-    private func push(_ js: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.web?.evaluateJavaScript(js, completionHandler: nil)
-        }
+    /// O6：走桥接就绪队列（key ble.hr，同 key 只留最新心率），页面就绪后补发。
+    private func push(_ js: String, key: String) {
+        BridgeQueue.shared.enqueue(js: js, key: key)
     }
 
     private func scheduleReconnect() {

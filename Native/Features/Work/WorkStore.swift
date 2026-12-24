@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import WidgetKit
 
 @MainActor
 final class WorkStore: ObservableObject {
@@ -30,6 +31,7 @@ final class WorkStore: ObservableObject {
             today = d.today ?? WorkStore.dateString(Date())
             typeName = Dictionary(uniqueKeysWithValues: d.types.map { ($0.id, $0.name) })
             error = nil
+            syncWidget()
         } catch {
             if tasks.isEmpty {
                 self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -49,6 +51,8 @@ final class WorkStore: ObservableObject {
             if let i = tasks.firstIndex(where: { $0.id == task.id }) {
                 tasks[i] = WorkTask(copying: tasks[i], done: body["done"] ?? 0)
             }
+            // 勾掉 / 恢复一条后小组件的下一提醒也要跟着变，别等下次 load
+            syncWidget()
         } catch {
             Haptic.tap()
         }
@@ -56,6 +60,45 @@ final class WorkStore: ObservableObject {
 
     var pending: [WorkTask] { tasks.filter { !$0.isDone } }
     var finished: [WorkTask] { tasks.filter { $0.isDone } }
+
+    /// 把提醒一半写进小组件快照：下一条未完成任务 + 今日待办数。
+    /// 下一条取未来最近的一条；全都过期了取最近过期那条（小组件显示已到时）。
+    private func syncWidget() {
+        let now = Date()
+        let dated = pending
+            .compactMap { task in Self.parseDueAt(task.dueAt).map { (task: task, at: $0) } }
+            .sorted { $0.at < $1.at }
+        let next = dated.first { $0.at >= now } ?? dated.last
+        let todayKey = today.isEmpty ? WorkStore.dateString(now) : today
+        let todayPending = pending.filter { String($0.dueAt.prefix(10)) == todayKey }.count
+        let changed = WidgetSnapshot.write { s in
+            s.nextTitle = next?.task.title
+            s.nextAt = next?.at
+            s.todayPending = todayPending
+        }
+        if changed { WidgetCenter.shared.reloadAllTimelines() }
+    }
+
+    /// due_at 是服务端墙钟字符串，主体格式 "yyyy-MM-dd HH:mm"
+    /// （WorkView 按 suffix(11) 显示、WebViewController 按 prefix(16) 解析），
+    /// 这里按 Asia/Shanghai 还原，并容忍带秒 / T 分隔 / 只有日期的写法。
+    static func parseDueAt(_ raw: String) -> Date? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        let formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+                       "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm",
+                       "yyyy-MM-dd"]
+        for format in formats {
+            let f = DateFormatter()
+            f.calendar = Calendar(identifier: .gregorian)
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            f.dateFormat = format
+            f.isLenient = false
+            if let date = f.date(from: s) { return date }
+        }
+        return nil
+    }
 
     static func dateString(_ d: Date) -> String {
         let f = DateFormatter()

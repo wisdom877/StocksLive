@@ -90,19 +90,24 @@ extension View {
     }
 }
 
-/// 背景：浅色是白底加两团淡色光晕，深色是纯黑加冷光，避免灰蒙蒙。
+/// 背景（D2）：中性灰玻璃，不再用蓝/青彩色光晕——与网页纯玻璃加载动画、
+/// 苹果官网中性色口径统一。浅色 #f5f5f7、深色纯黑，只留一层极淡的灰阶明暗。
 struct AppBackground: View {
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         ZStack {
-            Color(.systemBackground)
+            scheme == .dark
+                ? Color.black
+                : Color(red: 0.961, green: 0.961, blue: 0.969)   // #f5f5f7
             GeometryReader { geo in
                 Circle()
-                    .fill(Color.accentColor.opacity(0.16))
+                    .fill(Color.white.opacity(scheme == .dark ? 0.05 : 0.55))
                     .frame(width: geo.size.width * 1.1)
                     .blur(radius: 120)
                     .offset(x: -geo.size.width * 0.35, y: -geo.size.height * 0.30)
                 Circle()
-                    .fill(Color.cyan.opacity(0.10))
+                    .fill(Color.gray.opacity(scheme == .dark ? 0.06 : 0.10))
                     .frame(width: geo.size.width * 0.9)
                     .blur(radius: 120)
                     .offset(x: geo.size.width * 0.45, y: geo.size.height * 0.25)

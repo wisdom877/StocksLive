@@ -309,6 +309,8 @@ struct CountdownText: View {
 struct DndLiveWidgetBundle: WidgetBundle {
     var body: some Widget {
         DndLiveWidget()
+        StocksHomeWidget()
+        StocksLockWidget()
     }
 }
 

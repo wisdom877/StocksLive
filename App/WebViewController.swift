@@ -27,6 +27,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private let fallbackURL = URL(string: "http://106.53.132.252/stocks/")!
     private var triedFallback = false
     private var autoRetry = 0
+    /// O5：冷启动首帧是否用了缓存策略、didFinish 后是否还欠一次静默刷新拿新版
+    private var didColdLoad = false
+    private var cacheFirstFramePending = false
     private var retryTask: DispatchWorkItem?
     private var pendingAlarmID: String?
     private var alarmRetry: DispatchWorkItem?
@@ -45,7 +48,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
       if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.dndLive) return;
       // 告诉网页这一版壳支持哪些能力，网页据此决定怎么响应铃，老壳自动降级
       window.wkNativeCap = { ring: 1, vibe: 1, haptic: 1, dim: 1 };
-      // 待机闲置降亮：on=true 降到约 28%，on=false 恢复进入前的亮度
+      // 待机闲置降亮：on=true 降到约原亮度的 6%（下限 0.03），on=false 恢复进入前的亮度
       window.wkBrightness = function (on) {
         try {
           window.webkit.messageHandlers.wkNative.postMessage({ cmd: "screenDim", on: !!on });
@@ -149,6 +152,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView.scrollView.backgroundColor = .systemBackground
         webView.underPageBackgroundColor = .systemBackground
         view.addSubview(webView)
+        BridgeQueue.shared.attach(webView)   // O6：桥接推送先排队，didFinish 再 flush
+        StandbyBackground.shared.registerIfPossible()   // O7：未声明 identifier 时内部跳过，不崩
         HealthBridge.shared.attach(webView)
         BleHeart.shared.attach(webView)   // 蓝牙心率：手表/心率带广播的标准心率服务
         MusicNow.shared.attach(webView)   // 正在播放：镜像系统「音乐」App（不碰 DRM）
@@ -172,9 +177,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         let lv = d.batteryLevel
         let chg: Int = (d.batteryState == .charging || d.batteryState == .full) ? 1 : 0
         let js = "window.sbBattery && window.sbBattery(\(lv), \(chg));"
-        DispatchQueue.main.async { [weak self] in
-            self?.webView.evaluateJavaScript(js, completionHandler: nil)
-        }
+        BridgeQueue.shared.enqueue(js: js, key: "battery")   // O6
     }
 
     @objc private func onActive() {
@@ -198,7 +201,29 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     private func load() {
         failedURL = triedFallback ? fallbackURL : homeURL
-        webView.load(URLRequest(url: failedURL))
+        BridgeQueue.shared.markNotReady()   // O6：加载期间的桥接推送排队，didFinish 后补发
+        var request = URLRequest(url: failedURL)
+        if !didColdLoad && !triedFallback {
+            // O5 冷启动首帧：有缓存先用缓存把页面顶出来（不等网络），
+            // 同时后台预热 homeURL；didFinish 后再静默刷新一次拿新版（见 didFinish）。
+            // 只在进程内第一次 load 这么做：重试 / fallback / 自动重试一律走默认策略，
+            // 免得断网重试时拿旧缓存冒充恢复、或和 fallback 逻辑互相打架。
+            didColdLoad = true
+            cacheFirstFramePending = true
+            request.cachePolicy = .returnCacheDataElseLoad
+            prewarmHome()
+        }
+        webView.load(request)
+    }
+
+    /// O5 后台预热：不阻塞首帧，只为提前建好连接、把首页 HTML 拉进 URLCache。
+    /// 注意 URLSession 与 WKWebView 的缓存并不共享，这一步省的是 DNS/TLS/连接建立，
+    /// 首帧本身靠上面 WK 自己的 .returnCacheDataElseLoad；结果不用，失败也无所谓。
+    private func prewarmHome() {
+        var request = URLRequest(url: homeURL)
+        request.cachePolicy = .reloadRevalidatingCacheData
+        request.timeoutInterval = 15
+        URLSession.shared.dataTask(with: request) { _, _, _ in }.resume()
     }
 
     // MARK: - 载入状态（黑屏时能看见原因，不用连 Xcode）
@@ -344,14 +369,35 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        BridgeQueue.shared.markReady()   // O6：页面就绪，补发排队中的健康/心率/音乐/电量等最新状态
         pushSafeArea()
         pushPendingAlarm()
         autoRetry = 0
         webView.isHidden = false       // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
         boot?.finish()
         boot = nil
+        if cacheFirstFramePending {
+            // O5：首帧可能是缓存里的旧版（旧 JS）。WK 不告诉我们是否命中缓存，
+            // 保守做法是冷启动统一静默刷新一次：reloadFromOrigin 绕过缓存拿新 index，
+            // 静态资源靠 ?v= 版本号换新。只刷这一次（标志先清），且页面还在首页、
+            // 没在加载、App 在前台、没进失败态才刷；刷新失败走原有 fallback/重试逻辑。
+            cacheFirstFramePending = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, !self.errorShown, !self.standbyOn, self.netUp,
+                      !self.webView.isLoading, self.webView.url == self.homeURL,
+                      UIApplication.shared.applicationState == .active else { return }
+                BridgeQueue.shared.markNotReady()
+                self.webView.reloadFromOrigin()
+            }
+        }
         // 健康权限不在启动时问：没带 HealthKit 能力的签名会让 requestAuthorization 直接失败，
         // 放在用户主动点「开启健康数据」时再试，启动永远不受影响。
+    }
+
+    /// 页面自己重载（启动兜底 location.reload 等）也算未就绪：桥接推送先排队，
+    /// didFinish 后补发，别打进正在卸载的旧页面。
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        BridgeQueue.shared.markNotReady()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -561,7 +607,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     private func buildAlarms(_ tasks: [[String: Any]]) {
         let center = UNUserNotificationCenter.current()
-        var fresh: [(id: String, request: UNNotificationRequest)] = []
+        var fresh: [(id: String, date: Date, request: UNNotificationRequest)] = []
         for t in tasks {
             guard let when = t["when"] as? String,
                   let date = Self.localDate(when) else { continue }
@@ -574,30 +620,43 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
                 ? UNNotificationSound(named: UNNotificationSoundName("alarm.wav"))
                 : UNNotificationSound.default
             content.threadIdentifier = "wk-alarm"
-            content.userInfo = ["id": rawID]
+            content.categoryIdentifier = "WK_ALARM"   // F4：通知按钮（完成/延后）靠这个 category
+            // F4 snooze 重排靠 userInfo 里的 id/title/body 还原同款通知
+            content.userInfo = ["id": rawID, "title": content.title, "body": content.body]
             if #available(iOS 15.0, *) { content.interruptionLevel = .timeSensitive }
 
             let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
             let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
             let full = "wk-" + rawID
-            fresh.append((full, UNNotificationRequest(identifier: full, content: content, trigger: trigger)))
+            fresh.append((full, date, UNNotificationRequest(identifier: full, content: content, trigger: trigger)))
         }
-        let freshIDs = Set(fresh.map { $0.id })
+        // O4：iOS 待发通知上限 64 条，超了系统会静默丢弃多出的。按触发时间排序，
+        // 只排最近 60 条，留 4 条名额给测试通知/临时提醒；被裁掉的条数回报给页面。
+        // freshIDs 只含保留下来的：之前排过、这次被裁掉的会被下面 stale 清理撤掉，
+        // 不会继续占名额。清单下次同步时（旧的响过/删了）被裁的自然会补排进来。
+        let sorted = fresh.sorted { $0.date < $1.date }
+        let kept = Array(sorted.prefix(60))
+        let trimmed = sorted.count - kept.count
+        let freshIDs = Set(kept.map { $0.id })
         // 以前只删「本次进程排过的」id，进程一重启 scheduledIDs 就是空的：
         // 上次会话排进系统、这次清单里已经没有的提醒（任务删了 / 改期了 / 换了一天）会留在系统里，
         // 到点照样响，还占 iOS 的 64 条待发名额。这里直接按系统里的真实清单兜底清一遍。
         center.getPendingNotificationRequests { pending in
+            // F4 snooze 通知 id 是 wk-<id>-snooze-<ts>，不在网页清单里，
+            // 对账时必须排除，否则用户刚点的「10 分钟后」会被下一次 sync 误删。
             let stale = pending.map { $0.identifier }
-                .filter { $0.hasPrefix("wk-") && $0 != "wk-test" && !freshIDs.contains($0) }
+                .filter { $0.hasPrefix("wk-") && $0 != "wk-test"
+                    && !$0.contains("-snooze-") && !freshIDs.contains($0) }
             if !stale.isEmpty {
                 center.removePendingNotificationRequests(withIdentifiers: stale)
                 center.removeDeliveredNotifications(withIdentifiers: stale)
             }
-            self.addAlarms(fresh, freshIDs)
+            self.addAlarms(kept, freshIDs, trimmed: trimmed)
         }
     }
 
-    private func addAlarms(_ fresh: [(id: String, request: UNNotificationRequest)], _ freshIDs: Set<String>) {
+    private func addAlarms(_ fresh: [(id: String, date: Date, request: UNNotificationRequest)],
+                           _ freshIDs: Set<String>, trimmed: Int) {
         let center = UNUserNotificationCenter.current()
         let group = DispatchGroup()
         let lock = NSLock()
@@ -614,6 +673,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         scheduledIDs = Array(freshIDs)
         group.notify(queue: .main) { [weak self] in
             self?.nativeDiag.lastError = errMsg
+            self?.nativeDiag.trimmed = trimmed   // O4：被 60 条上限裁掉的条数
             self?.reportNativeState()
         }
     }
@@ -626,6 +686,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             ? UNNotificationSound(named: UNNotificationSoundName("alarm.wav"))
             : UNNotificationSound.default
         content.threadIdentifier = "wk-alarm"
+        content.categoryIdentifier = "WK_ALARM"   // F4：测试通知也带按钮，和正式提醒一致
         if #available(iOS 15.0, *) { content.interruptionLevel = .timeSensitive }
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(seconds, 1), repeats: false)
         UNUserNotificationCenter.current().add(
@@ -635,7 +696,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         }
     }
 
-    private struct NativeDiag { var auth = ""; var pending = 0; var lastError = "" }
+    private struct NativeDiag { var auth = ""; var pending = 0; var lastError = ""; var trimmed = 0 }
     private var nativeDiag = NativeDiag()
 
     /// 把真实状态回给页面：权限、已排进系统的条数、最近一次错误。
@@ -658,8 +719,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
                 let js = "window.wkNativeState && window.wkNativeState(" + (auth == "yes" ? "true" : "false")
                     + ", true, " + (self.standbyOn ? "true" : "false")
                     + ", {auth:'" + auth + "',pending:" + String(pending)
+                    + ",trimmed:" + String(self.nativeDiag.trimmed)
                     + ",err:" + Self.jsString(self.nativeDiag.lastError) + "})"
-                DispatchQueue.main.async { self.webView.evaluateJavaScript(js, completionHandler: nil) }
+                BridgeQueue.shared.enqueue(js: js, key: "nativeState")   // O6
             }
         }
     }
@@ -732,7 +794,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     private func reportTone(_ msg: String) {
         let js = "window.wkToneResult && window.wkToneResult(\"\(msg)\")"
-        DispatchQueue.main.async { self.webView.evaluateJavaScript(js, completionHandler: nil) }
+        BridgeQueue.shared.enqueue(js: js, key: "tone")   // O6
     }
 
     private func stopTone() {
@@ -792,9 +854,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             guard UIApplication.shared.applicationState == .active else { return }
             if standbyBrightness == nil { standbyBrightness = UIScreen.main.brightness }
             guard let base = standbyBrightness else { return }
-            // 闲置降亮只压到原值的 12%：待机页本来就是一片糊开的底色，
-            // 再亮也只是在烧屏和烧电池，不是在看内容。
-            let target = min(base, max(0.03, base * 0.12))
+            // 闲置降亮只压到原值的 6%（O1，原 12% 还是偏亮）：待机页本来就是一片糊开的底色，
+            // 再亮也只是在烧屏和烧电池，不是在看内容。下限 0.03 保留，不至于黑到看不见表盘。
+            let target = min(base, max(0.03, base * 0.06))
             rampBrightness(to: target, duration: 0.8)
         } else {
             guard let base = standbyBrightness else { return }
@@ -935,7 +997,10 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         webView?.evaluateJavaScript("window.sbForeground && window.sbForeground();", completionHandler: nil)
     }
 
-    /// 后台时播一条静音循环（audio 后台模式）→ 锁屏时页面定时器还在跑，到点能自己响铃+震动
+    /// 待机保活（O7）：默认不用静音音频吊进程——到点提醒靠已排进系统的本地通知兜底
+    /// （进程被杀也响），偶尔刷新靠 BGTaskScheduler（StandbyBackground）。
+    /// 旧静音循环只在 UserDefaults "standby.keepAliveAudio" 打开时才跑（默认关，可回退）：
+    /// 那时进后台播静音循环（audio 后台模式），锁屏时页面定时器还在跑、能自己响铃+震动。
     private func syncStandbyPlayer() {
         // 这里读 applicationState、建 AVAudioPlayer：主线程限定，兜底再拦一次。
         guard Thread.isMainThread else {
@@ -945,10 +1010,21 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         let want = standbyOn
         guard want else {
             standbyPlayer?.stop(); standbyPlayer = nil
+            StandbyBackground.shared.cancelRefresh()
             restoreAudioAfterRing()          // 关掉保活也要把会话还回 ambient，别一直挂着
             return
         }
         let bg = UIApplication.shared.applicationState == .background
+        if bg { StandbyBackground.shared.scheduleRefresh() }   // O7：进后台排一次系统刷新
+        guard StandbyBackground.keepAliveAudioEnabled else {
+            // 默认路径：不播静音音频。确保旧播放器停掉、会话还回去，
+            // 到点靠本地通知、刷新靠 BG 任务（见 StandbyBackground 头注释）。
+            if standbyPlayer != nil {
+                standbyPlayer?.stop(); standbyPlayer = nil
+                restoreAudioAfterRing()
+            }
+            return
+        }
         if bg, standbyPlayer == nil,
            let url = Bundle.main.url(forResource: "standby", withExtension: "wav") {
             if let p = try? AVAudioPlayer(contentsOf: url) {

@@ -51,7 +51,16 @@ struct NativeRootView: View {
             app.standby = false
             app.tab = .work
         }
+        // F3/F5：快捷指令 / 专注模式联动的落点（热启动走通知，冷启动走 UserDefaults flag）
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("intent.standby"))) { _ in
+            app.standby = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("intent.startFocus"))) { _ in
+            app.tab = .work
+        }
+        .onAppear { consumeIntentFlags() }
         .onChange(of: app.tab) { _, selected in
+            Haptic.select()   // D3：底栏切换补触感（原来只有按钮/列表有）
             if selected == .news {
                 if !showNewsPanel { showNewsPanel = true }
             } else {
@@ -73,6 +82,19 @@ struct NativeRootView: View {
                 .environmentObject(app)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+    }
+
+    /// 冷启动时快捷指令先于界面把 flag 写好，这里消费一次并清掉，避免每次进 App 都触发。
+    private func consumeIntentFlags() {
+        let d = UserDefaults.standard
+        if d.bool(forKey: "intent.pendingStandby") {
+            d.removeObject(forKey: "intent.pendingStandby")
+            app.standby = true
+        }
+        if d.bool(forKey: "intent.pendingFocus") {
+            d.removeObject(forKey: "intent.pendingFocus")
+            app.tab = .work
         }
     }
 
@@ -116,12 +138,13 @@ struct NativeRootView: View {
             .accessibilityLabel("更多")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 4)
+        // D5：顶栏与灵动岛/状态栏留 8pt 呼吸距（安全区已由系统让开，这里只补视觉间距）
+        .padding(.top, 8)
         .padding(.bottom, 7)
     }
 
     private func toolbarButton(_ symbol: String, label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button { Haptic.tap(); action() } label: {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(active ? Color.accentColor : Color.primary)

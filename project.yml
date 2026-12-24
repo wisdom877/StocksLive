@@ -43,6 +43,8 @@ targets:
       - sdk: HealthKit.framework
       - sdk: MediaPlayer.framework
       - sdk: CoreBluetooth.framework
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
 
   # iPad HD：独立 target / 独立 bundle id / 独立 Info.plist / 独立 scheme。
   # 只替换启动入口，网页和原生能力继续复用同一份源码；iPhone target 不参与这个 target 的编译。
@@ -74,6 +76,8 @@ targets:
       - sdk: HealthKit.framework
       - sdk: MediaPlayer.framework
       - sdk: CoreBluetooth.framework
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
 
   DndLiveWidget:
     type: app-extension
@@ -86,6 +90,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.DndLiveWidget
         PRODUCT_NAME: DndLiveWidget
         INFOPLIST_FILE: Widget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widget/DndLiveWidget.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -4,6 +4,8 @@ struct SettingsView: View {
     @EnvironmentObject private var auth: AuthStore
     @AppStorage("ui.glass") private var glassRaw = "standard"
     @AppStorage("ui.theme") private var themeRaw = "system"
+    @AppStorage("push.enabled") private var pushEnabled = false
+    @AppStorage("standby.forceDark") private var standbyForceDark = true
 
     private var version: String {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
@@ -28,6 +30,14 @@ struct SettingsView: View {
                         Text("深色").tag("dark")
                     }
                     .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Toggle("待机强制深色", isOn: $standbyForceDark)
+                } header: {
+                    Text("待机")
+                } footer: {
+                    Text("开：待机页恒为黑底，适合夜间床头。关：待机页背景跟随系统明暗。")
                 }
 
                 Section("账号") {
@@ -60,6 +70,10 @@ struct SettingsView: View {
                 }
 
                 Section("服务") {
+                    Toggle("远程推送（APNs）", isOn: $pushEnabled)
+                        .onChange(of: pushEnabled) { _, on in
+                            if on { PushManager.shared.start() }
+                        }
                     row("接口地址", "api.wisdomhqq.top/stocks")
                     row("数据通道", "REST · Bearer")
                     row("刷新节奏", "盘中 15 秒 / 分时 3 秒")

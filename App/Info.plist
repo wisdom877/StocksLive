@@ -45,6 +45,13 @@
 	<array>
 		<string>audio</string>
 		<string>bluetooth-central</string>
+		<string>fetch</string>
+		<string>processing</string>
+		<string>remote-notification</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.example.stocks.standby-refresh</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

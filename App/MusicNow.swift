@@ -30,6 +30,7 @@ final class MusicNow: NSObject {
 
     func attach(_ view: WKWebView) {
         web = view
+        BridgeQueue.shared.attach(view)
     }
 
     /// 网页来的指令（start / stop / play / pause / toggle / next / prev / seek / refresh / lib / songs / playlist / song）
@@ -137,7 +138,7 @@ final class MusicNow: NSObject {
     private func pushLibrary() {
         guard libraryReady() else {
             requestAuthIfNeeded()
-            push("window.sbMusicLib && window.sbMusicLib({\"auth\":\"\(authText())\",\"playlists\":[]});")
+            push("window.sbMusicLib && window.sbMusicLib({\"auth\":\"\(authText())\",\"playlists\":[]});", key: "music.lib")
             return
         }
         let lists = playlists()
@@ -155,14 +156,14 @@ final class MusicNow: NSObject {
         let obj: [String: Any] = ["auth": "authorized", "playlists": Array(arr.prefix(80))]
         if let data = try? JSONSerialization.data(withJSONObject: obj),
            let js = String(data: data, encoding: .utf8) {
-            push("window.sbMusicLib && window.sbMusicLib(\(js));")
+            push("window.sbMusicLib && window.sbMusicLib(\(js));", key: "music.lib")
         }
     }
 
     private func pushSongs() {
         guard libraryReady() else {
             requestAuthIfNeeded()
-            push("window.sbMusicSongs && window.sbMusicSongs({\"auth\":\"\(authText())\",\"songs\":[]});")
+            push("window.sbMusicSongs && window.sbMusicSongs({\"auth\":\"\(authText())\",\"songs\":[]});", key: "music.songs")
             return
         }
         let items = songs()
@@ -182,7 +183,7 @@ final class MusicNow: NSObject {
         let obj: [String: Any] = ["auth": "authorized", "songs": Array(arr.prefix(400)), "total": arr.count]
         if let data = try? JSONSerialization.data(withJSONObject: obj),
            let js = String(data: data, encoding: .utf8) {
-            push("window.sbMusicSongs && window.sbMusicSongs(\(js));")
+            push("window.sbMusicSongs && window.sbMusicSongs(\(js));", key: "music.songs")
         }
     }
 
@@ -228,12 +229,12 @@ final class MusicNow: NSObject {
     /// 把某个播放列表里的曲目推给网页：点列表是「展开」，不是「开播」
     private func pushPlaylistItems(_ raw: String) {
         guard libraryReady(), let pid = UInt64(raw.trimmingCharacters(in: .whitespaces)) else {
-            push("window.sbMusicTracks && window.sbMusicTracks({\"tracks\":[]});")
+            push("window.sbMusicTracks && window.sbMusicTracks({\"tracks\":[]});", key: "music.tracks")
             return
         }
         let lists = playlists()
         guard let pl = lists.first(where: { $0.persistentID == pid }) else {
-            push("window.sbMusicTracks && window.sbMusicTracks({\"tracks\":[]});")
+            push("window.sbMusicTracks && window.sbMusicTracks({\"tracks\":[]});", key: "music.tracks")
             return
         }
         let name = (pl.value(forProperty: MPMediaPlaylistPropertyName) as? String) ?? ""
@@ -249,7 +250,7 @@ final class MusicNow: NSObject {
         let obj: [String: Any] = ["name": name, "tracks": arr]
         if let data = try? JSONSerialization.data(withJSONObject: obj),
            let js = String(data: data, encoding: .utf8) {
-            push("window.sbMusicTracks && window.sbMusicTracks(\(js));")
+            push("window.sbMusicTracks && window.sbMusicTracks(\(js));", key: "music.tracks")
         }
     }
 
@@ -314,15 +315,15 @@ final class MusicNow: NSObject {
                    let data = img.jpegData(compressionQuality: 0.8) {
                     let b64 = data.base64EncodedString()
                     push("window.sbMusicArt && window.sbMusicArt('\(key)', "
-                         + "'data:image/jpeg;base64,\(b64)');")
+                         + "'data:image/jpeg;base64,\(b64)');", key: "music.art")
                 } else {
-                    push("window.sbMusicArt && window.sbMusicArt('\(key)', '');")
+                    push("window.sbMusicArt && window.sbMusicArt('\(key)', '');", key: "music.art")
                 }
             }
         }
         if let data = try? JSONSerialization.data(withJSONObject: d),
            let js = String(data: data, encoding: .utf8) {
-            push("window.sbMusic && window.sbMusic(\(js));")
+            push("window.sbMusic && window.sbMusic(\(js));", key: "music.now")
         }
     }
 
@@ -336,9 +337,9 @@ final class MusicNow: NSObject {
         }
     }
 
-    private func push(_ js: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.web?.evaluateJavaScript(js, completionHandler: nil)
-        }
+    /// O6：走桥接就绪队列。不同消息类型用不同 key（now/art/lib/songs/tracks），
+    /// 同 key 只留最新——1 秒一拍的进度不会把封面/列表顶掉。
+    private func push(_ js: String, key: String) {
+        BridgeQueue.shared.enqueue(js: js, key: key)
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import WidgetKit
 
 @MainActor
 final class MarketStore: ObservableObject {
@@ -32,6 +33,7 @@ final class MarketStore: ObservableObject {
             rows = hold + watch
             serverTime = board.serverTime ?? serverTime
             self.error = nil
+            syncWidgetAndActivity()
             loading = false
             return
         } catch {
@@ -43,6 +45,7 @@ final class MarketStore: ObservableObject {
                 rows = watch
                 serverTime = snap.serverTime
                 self.error = nil
+                syncWidgetAndActivity()
                 loading = false
                 return
             }
@@ -52,5 +55,43 @@ final class MarketStore: ObservableObject {
         }
     }
 
-    func clear() { rows = []; hold = []; watch = []; serverTime = nil; self.error = nil }
+    func clear() {
+        rows = []; hold = []; watch = []; serverTime = nil; self.error = nil
+        // 退出登录后小组件别再挂着持仓涨跌，灵动岛行情一并收掉
+        let changed = WidgetSnapshot.write { s in
+            s.holdPct = nil
+            s.indexName = nil
+            s.indexPrice = nil
+            s.indexPct = nil
+        }
+        if changed { WidgetCenter.shared.reloadAllTimelines() }
+        MarketActivity.end()
+    }
+
+    /// 加载成功后把行情一半写进小组件快照，并驱动灵动岛行情。
+    /// 数值先按显示精度（2 位小数）取整再写：盘中 15 秒一刷，
+    /// 显示没变就不 reload 时间线，省小组件刷新预算。
+    private func syncWidgetAndActivity() {
+        let pcts = hold.compactMap(\.changePct)
+        let holdPct = pcts.isEmpty ? nil : pcts.reduce(0, +) / Double(pcts.count)
+        // 先认名字含「上证」的指数行，再认 code 含 000001，最后退回第一行；
+        // 只按 code 找会先撞上深市 000001（平安银行）
+        let index = rows.first { $0.name.contains("上证") }
+            ?? rows.first { $0.code.contains("000001") }
+            ?? rows.first
+        let changed = WidgetSnapshot.write { s in
+            s.holdPct = holdPct.map(Self.rounded2)
+            s.indexName = index.flatMap { $0.name.isEmpty ? nil : $0.name }
+            s.indexPrice = index?.price.map(Self.rounded2)
+            s.indexPct = index?.changePct.map(Self.rounded2)
+        }
+        if changed { WidgetCenter.shared.reloadAllTimelines() }
+        MarketActivity.startOrUpdate(indexName: index?.name ?? "上证指数",
+                                     price: index?.price,
+                                     pct: index?.changePct)
+    }
+
+    private static func rounded2(_ v: Double) -> Double {
+        (v * 100).rounded() / 100
+    }
 }

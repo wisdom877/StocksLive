@@ -1,12 +1,11 @@
 import UIKit
 
-/// 原生启动层：在黑底上手写 Wisdom，等网页首帧/登录态就绪后淡出。
+/// 原生启动层：在纯黑 / #f5f5f7 底上手写 Wisdom，等网页首帧/登录态就绪后淡出。
 /// 只负责盖住 WebView 载入阶段，绝不再显示系统菊花。
 final class BootSplashView: UIView {
     private let word = UILabel()
     private let sub = UILabel()
     private let hint = UILabel()
-    private let bg = CAGradientLayer()
     private var hintTimer: Timer?
 
     // 失败态：不另起一张卡，直接把话说在这一层里（写在 Wisdom 下面那一段空处）
@@ -21,15 +20,8 @@ final class BootSplashView: UIView {
         backgroundColor = .black
         isUserInteractionEnabled = false
 
-        bg.colors = [
-            UIColor(red: 0.02, green: 0.03, blue: 0.09, alpha: 1).cgColor,
-            UIColor.black.cgColor,
-            UIColor(red: 0.09, green: 0.01, blue: 0.06, alpha: 1).cgColor,
-        ]
-        bg.locations = [0, 0.55, 1]
-        bg.startPoint = CGPoint(x: 0.1, y: 0)
-        bg.endPoint = CGPoint(x: 0.9, y: 1)
-        layer.addSublayer(bg)
+        // O2：去蓝紫光晕渐变，底色就是纯黑 / #f5f5f7 一层（applyTheme 里定），
+        // 不再叠彩色渐变层，观感对齐 Apple 官网的黑白灰。
 
         word.text = "Wisdom"
         word.textAlignment = .center
@@ -39,9 +31,10 @@ final class BootSplashView: UIView {
         word.adjustsFontSizeToFitWidth = true
         word.minimumScaleFactor = 0.7
         word.numberOfLines = 1
-        word.layer.shadowColor = UIColor(red: 0.72, green: 0.80, blue: 1, alpha: 1).cgColor
-        word.layer.shadowOpacity = 0.22
-        word.layer.shadowRadius = 18
+        // 中性细阴影（白字配极淡的白色柔光 / 深字配淡黑影），不带任何色相
+        word.layer.shadowColor = UIColor.white.cgColor
+        word.layer.shadowOpacity = 0.18
+        word.layer.shadowRadius = 10
         word.layer.shadowOffset = .zero
         addSubview(word)
 
@@ -80,42 +73,37 @@ final class BootSplashView: UIView {
         applyTheme()
     }
 
-    /// 启动层跟着系统深浅色走：底色、渐变、字色、阴影一起换，别只改一层。
+    /// 启动层跟着系统深浅色走：纯黑 / #f5f5f7 底 + 中性灰阶字，
+    /// 重试按钮用苹果蓝 #0071e3；全层不出现蓝紫光晕和彩色阴影。
     private func applyTheme() {
         let dark = traitCollection.userInterfaceStyle == .dark
         backgroundColor = dark
             ? .black
-            : UIColor(red: 0.949, green: 0.953, blue: 0.965, alpha: 1)
-        bg.colors = dark
-            ? [UIColor(red: 0.02, green: 0.03, blue: 0.09, alpha: 1).cgColor,
-               UIColor.black.cgColor,
-               UIColor(red: 0.09, green: 0.01, blue: 0.06, alpha: 1).cgColor]
-            : [UIColor(red: 0.86, green: 0.89, blue: 0.99, alpha: 1).cgColor,
-               UIColor(red: 0.949, green: 0.953, blue: 0.965, alpha: 1).cgColor,
-               UIColor(red: 0.97, green: 0.90, blue: 0.97, alpha: 1).cgColor]
+            : UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1)   // #f5f5f7
+        // 玻璃字：深色下白→浅灰的观感靠白色字 + 极淡白色柔光细阴影；
+        // 浅色下 #1d1d1f 深灰字 + 淡黑细阴影。都不带色相。
         word.textColor = dark
-            ? .white
-            : UIColor(red: 0.11, green: 0.13, blue: 0.20, alpha: 1)
-        word.layer.shadowColor = (dark
-            ? UIColor(red: 0.72, green: 0.80, blue: 1, alpha: 1)
-            : UIColor(red: 0.26, green: 0.37, blue: 0.74, alpha: 1)).cgColor
-        word.layer.shadowOpacity = dark ? 0.22 : 0.16
+            ? UIColor.white.withAlphaComponent(0.96)
+            : UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 1)   // #1d1d1f
+        word.layer.shadowColor = (dark ? UIColor.white : UIColor.black).cgColor
+        word.layer.shadowOpacity = dark ? 0.18 : 0.10
+        word.layer.shadowRadius = dark ? 10 : 8
+        word.layer.shadowOffset = dark ? .zero : CGSize(width: 0, height: 1)
         sub.textColor = dark
-            ? UIColor.white.withAlphaComponent(0.40)
-            : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.46)
+            ? UIColor.white.withAlphaComponent(0.45)
+            : UIColor(red: 0.431, green: 0.431, blue: 0.451, alpha: 1)   // #6e6e73
         sub.layer.shadowOpacity = dark ? 0.5 : 0
         failTitle.textColor = dark
             ? .white
-            : UIColor(red: 0.11, green: 0.13, blue: 0.20, alpha: 1)
+            : UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 1)   // #1d1d1f
         failBody.textColor = dark
             ? UIColor.white.withAlphaComponent(0.62)
-            : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.62)
-        failBtn.setTitleColor(dark
-            ? UIColor(red: 0.36, green: 0.62, blue: 1, alpha: 1)
-            : UIColor(red: 0.10, green: 0.34, blue: 0.86, alpha: 1), for: .normal)
+            : UIColor(red: 0.431, green: 0.431, blue: 0.451, alpha: 1)   // #6e6e73
+        failBtn.setTitleColor(
+            UIColor(red: 0, green: 0.443, blue: 0.890, alpha: 1), for: .normal)   // #0071e3
         hint.textColor = dark
             ? UIColor.white.withAlphaComponent(0.34)
-            : UIColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 0.40)
+            : UIColor(red: 0.431, green: 0.431, blue: 0.451, alpha: 0.85)
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -128,7 +116,6 @@ final class BootSplashView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        bg.frame = bounds
         let h: CGFloat = 76
         let w = bounds.width - 72
 
