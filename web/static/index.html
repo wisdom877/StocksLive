@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+<script>/* 安卓壳兜底识别：壳会给 UA 加 YangShell/1.0，即便注入脚本没跑到也能认出来 */
+try{if(!window.__wkShell&&/YangShell|YangAndroid/i.test(navigator.userAgent||""))window.__wkShell=1;if(window.__wkShell){document.documentElement.setAttribute("data-wk-shell","1");/* 安卓系统栏已占位，不需要 iPhone 那 47px 刘海兜底；不依赖壳注入，网页自己压掉 */try{document.documentElement.style.setProperty("--sat-min","0px");document.documentElement.style.setProperty("--sat","0px");}catch(e){}}}catch(e){}</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="color-scheme" content="light dark">
@@ -21,10 +23,10 @@ document.documentElement.setAttribute("data-theme",d?"dark":"light");})();</scri
 <script>/* 玻璃档位先落属性：首帧就用用户选的档，不留一遍默认档的白闪 */
 try{var g=localStorage.getItem("sbGlass");if(g)document.documentElement.setAttribute("data-glass",g)}catch(e){}</script>
 <script>/* HD 壳在文档开始前注入 window.wkHD；iPhone 不注入，下面整段不会执行，也不会加载 HD 样式 */if(window.wkHD){document.documentElement.classList.add("wk-hd");}</script>
-<link rel="stylesheet" href="static/style.css?v=10b3745397">
-<link rel="stylesheet" href="static/glass.css?v=4d90c8ef58">
+<link rel="stylesheet" href="static/style.css?v=6e37b994fa">
+<link rel="stylesheet" href="static/glass.css?v=8e15e32d99">
 <!-- HD 样式也用内容摘要做缓存键，改 style-hd.css 后必须同步改这里的 v -->
-<script>if(window.wkHD){document.write('<link rel="stylesheet" href="static/style-hd.css?v=8a0d65db7a">');}</script>
+<script>if(window.wkHD){document.write('<link rel="stylesheet" href="static/style-hd.css?v=84c82efac3">');}</script>
 </head>
 <body>
 <script>
@@ -58,7 +60,6 @@ window.__bootGuard = setTimeout(function () {
   <div class="auth-card">
     <img class="auth-logo" src="static/icon-180.png" width="88" height="88" alt="黄杨">
     <form id="login-form" class="auth-form">
-      <input id="user" class="auth-input" type="text" placeholder="账号（主人留空）" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false">
       <input id="pw" class="auth-input" type="password" placeholder="访问密码" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
       <button class="auth-btn" type="submit">进入</button>
       <p id="login-err" class="err"></p>
@@ -340,7 +341,9 @@ window.__bootGuard = setTimeout(function () {
       <div class="wka-k"><span class="wka-dot"></span><span id="wka-kind">日程到点</span></div>
       <div class="wka-t" id="wka-title"></div>
       <div class="wka-m" id="wka-meta"></div>
+      <div class="wka-list" id="wka-list"></div>
       <div class="wka-acts">
+        <button type="button" class="btn ghost" data-wka-tray hidden>逐项处理</button>
         <button type="button" class="btn ghost" data-wka-snooze>10 分钟后再提醒</button>
         <button type="button" class="btn primary" data-wka-off>知道了</button>
       </div>
@@ -351,7 +354,7 @@ window.__bootGuard = setTimeout(function () {
     <!-- 资讯页已并入顶栏日历（#btn-cal），底部不再留页签：
     <button data-view="feed" class="on"><i>◎</i><span>资讯</span></button>
     -->
-    <button data-view="hold" id="tab-hold" class="on"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5 9 11l4 4.2 7-7.7" stroke-linecap="round"/><path d="M4 20.5h16" stroke-linecap="round" opacity=".45"/></svg></i><span>行情</span></button>
+    <button data-view="hold" class="on"><i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17.5 9 11l4 4.2 7-7.7" stroke-linecap="round"/><path d="M4 20.5h16" stroke-linecap="round" opacity=".45"/></svg></i><span>行情</span></button>
     <!-- 用户点新闻频率更高：新闻放到底部第三格（原记录的位置），记录入口移到顶栏 ✎ -->
     <button data-view="work" id="tab-work"><i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.4" y="6.6" width="17.2" height="12.8" rx="3"/><path d="M8.6 6.6V4.9h6.8v1.7M3.4 12h17.2" stroke-linecap="round"/></svg></i><span>工作</span></button>
     <button id="tab-news" type="button"><i><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="5" width="16.8" height="14" rx="2.6"/><path d="M6.8 9.4h10M6.8 12.6h10M6.8 15.8h6" stroke-linecap="round"/></svg></i><span>新闻</span></button>
@@ -478,16 +481,15 @@ window.__bootGuard = setTimeout(function () {
 </div>
 
 <div id="toast" class="toast hidden"></div>
-<script src="static/glass.js?v=ad811504"></script>
-<script src="static/app-base.js?v=9ba0a12168" data-app="1"></script>
-<script src="static/app-detail.js?v=9ba0a12168"></script>
-<script src="static/app-note.js?v=9ba0a12168"></script>
-<script src="static/app-tag.js?v=9ba0a12168"></script>
-<script src="static/app-trend.js?v=9ba0a12168"></script>
-<script src="static/app-chart.js?v=9ba0a12168"></script>
-<script src="static/app-work.js?v=9ba0a12168"></script>
-<script src="static/app-standby.js?v=c5489d9b51"></script>
-<script src="static/app-boot.js?v=9ba0a12168"></script>
-<script>if(window.wkHD){var s=document.createElement("script");s.src="static/hd.js?v=dd6d5b36";s.onload=function(){try{if(window.sbLayout)window.sbLayout()}catch(e){}};document.body.appendChild(s);}</script>
+<script src="static/glass.js?v=709540588f"></script>
+<script src="static/app-base.js?v=39fd31354b" data-app="1"></script>
+<script src="static/app-detail.js?v=538ac708c5"></script>
+<script src="static/app-trend.js?v=5603657d1a"></script>
+<script src="static/app-chart.js?v=6828deb714"></script>
+<script src="static/app-boot.js?v=2523635600"></script>
+<!-- 性能批次1：app-note/app-tag/app-work/app-standby 不再首屏同步加载，
+     由 app-base.js 的 ensureLazy 按需注入（空闲时预取，点到对应页/功能时先等它到位）。
+     base/detail/trend/chart/boot 保留首屏：boot() 在 chart、持仓首屏分段与个股弹层在 detail/trend。 -->
+<script>if(window.wkHD){var s=document.createElement("script");s.src="static/hd.js?v=947298796c";s.onload=function(){try{if(window.sbLayout)window.sbLayout()}catch(e){}};document.body.appendChild(s);}</script>
 </body>
 </html>

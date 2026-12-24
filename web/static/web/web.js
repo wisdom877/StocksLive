@@ -5,9 +5,26 @@ window.WEB = window.WEB || {};
   "use strict";
 
   function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  // 日历天数差用 UTC 算，DST 不会差一天；「今天」统一北京时间墙钟
+  function dayDiff(a, b) {
+    var pa = String(a || "").slice(0, 10).split("-"), pb = String(b || "").slice(0, 10).split("-");
+    if (pa.length !== 3 || pb.length !== 3) return null;
+    var ta = Date.UTC(+pa[0], +pa[1] - 1, +pa[2]), tb = Date.UTC(+pb[0], +pb[1] - 1, +pb[2]);
+    if (isNaN(ta) || isNaN(tb)) return null;
+    return Math.round((ta - tb) / 86400000);
+  }
+  function bjTodayKey() { return new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10); }
+  function bjTodayDate() { var p = bjTodayKey().split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]; }); };
+  // URL 协议白名单：新闻原文等外部 URL 进 href 前统一过这里，javascript:/data: 一律丢弃
+  var safeUrl = function (u) {
+    var s = String(u == null ? "" : u).trim();
+    if (!s) return "";
+    try { var url = new URL(s, location.href); return (url.protocol === "http:" || url.protocol === "https:") ? url.href : ""; }
+    catch (e) { return ""; }
+  };
   var num = function (v, d) { var n = Number(v); return isNaN(n) ? (d == null ? 0 : d) : n; };
   var pad = function (n) { return (n < 10 ? "0" : "") + n; };
   var DAY = 864e5;
@@ -18,7 +35,9 @@ window.WEB = window.WEB || {};
       wtab: "feed", trend: null, trendDays: 5, trendSort: "streak", trendDir: -1,
       market: null, mktTab: "quote", hot: null, hotDay: "latest", analysis: null, xmkt: "a",
       rank: null, rankBy: "pct", rankFilters: {}, holdSel: null },
-    kline: { code: null, period: "day", items: [] },
+    // 持仓与自选 K 线状态分离，互不改周期/数据（C-08）
+    klineWatch: { code: null, period: "day", items: [] },
+    klineHold: { code: null, period: "day", items: [] },
     work: { data: null, filter: "all", type: null, sel: new Set(), local: [], day: "", mode: "sch", month: 0, schMonth: 0, edit: null, aiTurns: [], notify: read("web:notify", false), notified: new Set(), focusDone: {} },
     note: { items: [], tags: [], loaded: false, q: "", tag: "", kind: "note", stage: "", dateFrom: "", dateTo: "", sel: null },
 news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, pages: 1, total: 0,
@@ -27,6 +46,13 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   function read(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
   function write(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  // 个人本地键（已读/排序/通知/容量位置等）：退出或换账号时清掉，不串给下一个人
+  function clearPersonalKeys() {
+    try {
+      ["web:read", "web:order", "web:capPos", "web:notify"].forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) {}
+    S.quotes.order = []; S.news.read = new Set(); S.work.notify = false;
+  }
 
   /* ---------------- 通用：toast / 右键菜单 / 帮助 ---------------- */
   var toastT = 0, toastMsg = "", failToastAt = 0;
@@ -73,9 +99,12 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
           resolve(v);
         }, 140);
       };
+      var danger = !!opts.danger || /删除|清空|不可恢复/.test((opts.title || "") + message + (opts.ok || ""));
       var onKey = function (e) {
         if (e.key === "Escape") { e.preventDefault(); done(false); }
-        if (e.key === "Enter") { e.preventDefault(); done(true); }
+        // 危险操作不许 Enter 直达确认，必须明确点按钮
+        if (e.key === "Enter" && !danger) { e.preventDefault(); done(true); }
+        else if (e.key === "Enter" && danger) { e.preventDefault(); }
       };
       document.addEventListener("keydown", onKey, true);
       mask.addEventListener("click", function () { done(false); });
@@ -84,7 +113,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       document.documentElement.classList.add("w-confirm-lock");
       document.body.appendChild(mask); document.body.appendChild(pop);
       requestAnimationFrame(function () { mask.classList.add("in"); pop.classList.add("in"); });
-      setTimeout(function () { var y = pop.querySelector("[data-yes]"); if (y) y.focus(); }, 30);
+      setTimeout(function () { var y = pop.querySelector(danger ? "[data-no]" : "[data-yes]"); if (y) y.focus(); }, 30);
     });
   }
   W.askConfirm = askConfirm;
@@ -145,7 +174,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         var meta = [when, n.source, n.level ? n.level + " 级" : ""].filter(Boolean).map(esc).join(" · ");
         var bd = String(n.body || "").trim();
         var showBody = bd && bd !== n.title && bd !== n.source;
-        var link = n.url ? '<a class="w-reader-link" href="' + esc(n.url) + '" target="_blank" rel="noopener">打开原文 ↗</a>' : "";
+        var su = safeUrl(n.url); var link = su ? '<a class="w-reader-link" href="' + esc(su) + '" target="_blank" rel="noopener">打开原文 ↗</a>' : "";
         return '<article class="w-reader-item"><div class="w-reader-meta">' + (i + 1) + ". " + meta + '</div><h3>' + esc(n.title || "") + "</h3>" +
           (showBody ? '<div class="w-reader-text">' + esc(bd) + "</div>" : '<div class="w-reader-note">实时电报，站点只保存标题与发布时间。</div>') +
           '<div class="w-reader-foot">' + link + "</div></article>";
@@ -156,6 +185,12 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   /* ---------------- 登录门 ---------------- */
   function loginGate() {
+    if (W.__loginGateOn) return; // 已在登录门：别被轮询 401 反复重建表单清掉输入
+    W.__loginGateOn = true;
+    W.__mustChangeOn = false; // 改密门内会话过期回登录门：复位，否则再登录进不了改密门
+    W.__authed = false;
+    if (typeof stopPoll === "function") stopPoll();
+    clearPersonalKeys();
     document.body.className = "w-login";
     document.body.innerHTML =
       '<div class="w-login-card"><h1>黄杨工作台</h1><p>网页模式 · 桌面版</p>' +
@@ -167,7 +202,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var pw = $("#w-pw");
     pw.focus();
     function go() {
-      W.api.login(pw.value, user.value).then(function () {
+      W.api.login(pw.value, user.value).then(function (d) {
+        // 临时口令：先改密再进站，reload 后 boot 接口会被后端 403 拦下
+        if (d && d.must_change) return mustChangeGate();
         location.reload();
       }).catch(function () { $("#w-pwerr").textContent = "账号或密码不正确"; });
     }
@@ -175,6 +212,43 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     pw.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
   }
   W.needLogin = loginGate;
+
+  /* A-09 前端接线：must_change 临时口令强制改密门。
+     登录响应 / me.must_change / 任一接口 403 code=must_change 都进这里；
+     改密成功后 reload 正常进站。__mustChangeOn 期间接口层不弹 fail 门。 */
+  function mustChangeGate() {
+    if (W.__mustChangeOn) return;
+    W.__mustChangeOn = true;
+    W.__loginGateOn = false;
+    if (typeof stopPoll === "function") stopPoll();
+    document.body.className = "w-login";
+    document.body.innerHTML =
+      '<div class="w-login-card"><h1>首次登录请修改密码</h1><p>这是临时密码，改完才能继续使用</p>' +
+      '<input id="w-pw-old" type="password" placeholder="临时密码" autocomplete="current-password">' +
+      '<input id="w-pw-new" type="password" placeholder="新密码（至少 8 位）" autocomplete="new-password" style="margin-top:10px">' +
+      '<input id="w-pw-confirm" type="password" placeholder="再输一次新密码" autocomplete="new-password" style="margin-top:10px">' +
+      '<button class="w-btn" data-tone="primary" id="w-pw-go" type="button">保存并进入</button>' +
+      '<div class="w-login-err" id="w-pwerr"></div></div>';
+    var oldPw = $("#w-pw-old"), newPw = $("#w-pw-new"), confirmPw = $("#w-pw-confirm");
+    oldPw.focus();
+    function go() {
+      var err = $("#w-pwerr");
+      err.textContent = "";
+      if (newPw.value.length < 8) { err.textContent = "新密码至少 8 位"; return; }
+      if (newPw.value !== confirmPw.value) { err.textContent = "两次输入的新密码不一致"; return; }
+      var btn = $("#w-pw-go");
+      btn.disabled = true;
+      W.api.post("password", { old: oldPw.value, new: newPw.value }).then(function () {
+        location.reload();
+      }).catch(function (e) {
+        err.textContent = (e && e.message) || "修改失败";
+        btn.disabled = false;
+      });
+    }
+    $("#w-pw-go").addEventListener("click", go);
+    confirmPw.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+  }
+  W.mustChange = mustChangeGate;
 
   function netGate() {
     document.body.className = "w-login";
@@ -259,14 +333,17 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   /* ---------------- 行情 ---------------- */
   var qRows = [];
+  var _srcStatusMsg = "";
 
   function ensureQuotes() {
     if (qRows.length) return;
     loadQuotes();
   }
 
-  function loadQuotes() {
-    return Promise.all([W.api.get("stocks", { ttl: 5000 }), W.api.get("quotes", { ttl: 2500 })]).then(function (res) {
+  function loadQuotes(force) {
+    var current = W.poll.guard("quotes");
+    return Promise.all([W.api.get("stocks", { ttl: force ? 0 : 5000 }), W.api.get("quotes", { ttl: force ? 0 : 2500 })]).then(function (res) {
+      if (!current()) return;   // 已有更新一轮在途/完成：旧响应丢弃，不回滚列表
       var list = res[0] || [], q = (res[1] && res[1].quotes) || {};
       qRows = list.map(function (s) {
         var x = q[s.code] || {};
@@ -278,9 +355,16 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       });
       var mk = res[1] && res[1].market;
       paintMarket(mk);
+      // 数据源降级提示：同文案只 toast 一次（轮询不刷屏），恢复正常后重置
+      var _ss = res[1] && res[1].source_status;
+      if (_ss && _ss.degraded && _ss.message) {
+        if (_srcStatusMsg !== _ss.message) { _srcStatusMsg = _ss.message; toast(_ss.message); }
+      } else { _srcStatusMsg = ""; }
       if (!S.quotes.sel && qRows[0]) S.quotes.sel = qRows[0].code;
-      renderWatch(); renderHold();
-      return loadDetail(S.quotes.sel);
+      // 只刷当前子页：轮询时别连带拉持仓图+自选详情一整套（C-16）
+      if (S.quotes.mode === "hold") renderHold();
+      else if (S.quotes.mode === "watch" && S.quotes.wtab !== "trend") { renderWatch(); return loadDetail(S.quotes.sel); }
+      else if (S.quotes.mode === "watch") renderWatch();
     }).catch(function () {});
   }
 
@@ -358,7 +442,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var sel = holds.some(function (r) { return r.code === S.quotes.holdSel; }) ? S.quotes.holdSel : holds[0].code;
     S.quotes.holdSel = sel;
     host.innerHTML = '<div class="w-hold-sum">' + tiles.map(function (t) {
-      return '<div class="w-tile"><div class="k">' + t.k + '</div><div class="v ' + (t.cls || "") + '">' + t.v + '</div><div class="s">' + t.s + "</div></div>";
+      return '<div class="w-tile"><div class="k">' + esc(t.k) + '</div><div class="v ' + (t.cls || "") + '">' + esc(t.v) + '</div><div class="s">' + esc(t.s) + "</div></div>";
     }).join("") + "</div>" +
       '<div class="w-hold-main">' +
       '<section class="w-panel w-hold-panel"><div class="w-panel-head"><h3>持仓明细</h3><span class="w-sub">' + holds.length + ' 只</span><div class="w-spacer"></div><span class="w-sub">点一行看走势</span></div>' +
@@ -404,12 +488,12 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       '<span class="chg ' + (pct > 0 ? "w-up" : pct < 0 ? "w-down" : "w-flat") + '">' + W.fmt.pct(q.pct) + '</span>' +
       '<div class="w-chart-tools"><div class="w-seg" role="group" aria-label="周期">' +
       [["min", "分时"], ["day", "日"], ["week", "周"], ["month", "月"]].map(function (p) {
-        return '<button type="button" data-p="' + p[0] + '" aria-pressed="' + (S.kline.period === p[0]) + '">' + p[1] + "</button>";
+        return '<button type="button" data-p="' + p[0] + '" aria-pressed="' + (S.klineHold.period === p[0]) + '">' + p[1] + "</button>";
       }).join("") + "</div></div>";
     $$("#h-head .w-seg button").forEach(function (b) {
       b.addEventListener("click", function () {
-        if (S.kline.period === b.dataset.p) return;
-        S.kline.period = b.dataset.p;
+        if (S.klineHold.period === b.dataset.p) return;
+        S.klineHold.period = b.dataset.p;
         $$("#h-head .w-seg button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
         loadHoldDetail(S.quotes.holdSel);
       });
@@ -431,8 +515,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     renderHoldHead(q0, code);
     drawChart("h");
     var legend = $("#h-legend");
-    if (legend && S.kline.fundSeries) {
-      legend.innerHTML = '<span><i style="background:var(--w-down)"></i>单位净值</span><span><i style="background:var(--w-accent)"></i>阶段节点</span><span>' + S.kline.items.length + ' 个节点 · ' + (S.kline.items[0] ? S.kline.items[0].d : "") + " → " + (S.kline.items.length ? S.kline.items[S.kline.items.length - 1].d : "") + '</span>';
+    if (legend && S.klineHold.fundSeries) {
+      legend.innerHTML = '<span><i style="background:var(--w-down)"></i>单位净值</span><span><i style="background:var(--w-accent)"></i>阶段节点</span><span>' + S.klineHold.items.length + ' 个节点 · ' + (S.klineHold.items[0] ? S.klineHold.items[0].d : "") + " → " + (S.klineHold.items.length ? S.klineHold.items[S.klineHold.items.length - 1].d : "") + '</span>';
     }
     var strip = $("#h-strip");
     if (!strip) return;
@@ -440,7 +524,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     strip.innerHTML = fund
       ? '<div><span>单位净值</span><b>' + W.fmt.price(q0.price) + '</b></div>' +
         '<div><span>净值日期</span><b>' + esc(q0.time || "—") + '</b></div>' +
-        '<div><span>阶段</span><b>' + (S.kline.items.length > 1 ? esc(S.kline.items[0].d + " → " + S.kline.items[S.kline.items.length - 1].d) : "—") + '</b></div>' +
+        '<div><span>阶段</span><b>' + (S.klineHold.items.length > 1 ? esc(S.klineHold.items[0].d + " → " + S.klineHold.items[S.klineHold.items.length - 1].d) : "—") + '</b></div>' +
         '<div class="src">基金阶段收益曲线 · 数据源 ' + esc(q0.source || "fund") + '</div>'
       : '<div><span>开盘</span><b>' + W.fmt.price(q0.open) + '</b></div>' +
         '<div><span>最高</span><b class="w-up">' + W.fmt.price(q0.high) + '</b></div>' +
@@ -452,28 +536,30 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function loadHoldDetail(code) {
     if (!code) return Promise.resolve();
     var seq = S.quotes.holdSeq = (S.quotes.holdSeq || 0) + 1;
+    var period = S.klineHold.period;
     return Promise.all([
       W.api.get("quote/" + encodeURIComponent(code), { ttl: 2000 }),
-      W.api.get("kline/" + encodeURIComponent(code) + "?period=" + S.kline.period + "&limit=160&ind=" + (S.kline.period === "min" ? 0 : 1), { ttl: 20000 })
+      W.api.get("kline/" + encodeURIComponent(code) + "?period=" + period + "&limit=160&ind=" + (period === "min" ? 0 : 1), { ttl: 20000 })
     ]).then(function (r) {
       if (seq !== S.quotes.holdSeq) return;
       var q0 = r[0] || {}, kl = r[1] || {}, items = normalizeK(kl);
-      S.kline.code = code;
-      S.kline.candle = !isFundQuote(q0);
-      S.kline.fundSeries = false;
+      S.klineHold.code = code;
+      S.klineHold.candle = !isFundQuote(q0);
+      S.klineHold.fundSeries = false;
       if (!items.length && isFundQuote(q0)) {
         return W.api.get("fund/" + encodeURIComponent(code), { ttl: 300000 }).then(function (fd) {
           if (seq !== S.quotes.holdSeq) return;
-          S.kline.items = fundSeries(fd);
-          S.kline.fundSeries = true;
-          S.kline.period = "day";
+          S.klineHold.items = fundSeries(fd);
+          S.klineHold.fundSeries = true;
+          // 不改 period：基金阶段曲线只是数据兜底，周期标签保持用户选择
           paintHoldChart(q0, kl, code);
         }).catch(function () {
-          S.kline.items = [];
+          if (seq !== S.quotes.holdSeq) return;
+          S.klineHold.items = [];
           paintHoldChart(q0, kl, code);
         });
       }
-      S.kline.items = items;
+      S.klineHold.items = items;
       paintHoldChart(q0, kl, code);
     }).catch(function () {
       var svg = $("#h-chart");
@@ -494,9 +580,12 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var host = $("#mk-quote"); if (!host) return;
     if (S.quotes.market) { renderMarket(S.quotes.market); return; }
     host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>正在取市场数据</strong><span>指数、成交额、全球与商品</span></div>';
+    var current = W.poll.guard("market");
     W.api.get("market", { ttl: 15000 }).then(function (d) {
+      if (!current()) return;
       S.quotes.market = d || {}; renderMarket(S.quotes.market);
     }).catch(function () {
+      if (!current()) return;
       host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>市场数据没取到</strong><span>点这里重试</span></div>';
       var e = host.querySelector(".w-empty"); if (e) { e.style.cursor = "pointer"; e.addEventListener("click", function () { S.quotes.market = null; loadMarket(); }); }
     });
@@ -534,11 +623,13 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         '<div class="w-cmd-grid">' + items + "</div></section>";
     }).join("");
     host.innerHTML = '<div class="w-hold-sum">' + tiles.map(function (x) {
-      return '<div class="w-tile"><div class="k">' + x.k + '</div><div class="v ' + (x.cls || "") + '">' + x.v + '</div><div class="s">' + x.s + "</div></div>";
+      return '<div class="w-tile"><div class="k">' + esc(x.k) + '</div><div class="v ' + (x.cls || "") + '">' + esc(x.v) + '</div><div class="s">' + esc(x.s) + "</div></div>";
     }).join("") + "</div>" +
       '<div class="w-mkbar"><div class="w-chips" id="xmkt">' + [["a", "A股"], ["hk", "港股"], ["us", "美股"], ["global", "全球"]].map(function (x) {
         return '<button class="w-chip" type="button" data-mk="' + x[0] + '" aria-pressed="' + (mk === x[0]) + '">' + x[1] + "</button>";
-      }).join("") + '</div><span class="w-sub">' + esc(mk === "a" ? d.quotes_at : d.global_at) + "</span></div>" +
+      }).join("") + '</div><span class="w-sub">' + esc(mk === "a" ? d.quotes_at : d.global_at) +
+        ((d.source_status && d.source_status.degraded && d.source_status.message)
+          ? " · " + esc(d.source_status.message) : "") + "</span></div>" +
       '<section class="w-panel"><div class="w-panel-head"><h3>' + (mk === "a" ? "A 股指数" : mk === "hk" ? "港股指数" : mk === "us" ? "美股指数" : "全球指数") + '</h3><span class="w-sub">' + rows.length + ' 个</span></div><div class="w-panel-pad"><div class="w-mkt-grid">' + (idx || '<div class="w-empty">暂无指数</div>') + "</div></div></section>" +
       '<section class="w-panel"><div class="w-panel-head"><h3>排行</h3><span class="w-sub">' + (mk === "a" ? "A股 ETF 全场" : mk === "global" ? "仅指数快照" : "跨市场") + '</span><div class="w-spacer"></div><span class="w-sub" id="rank-at"></span></div>' +
       '<div class="w-rankbar"><div class="w-chips" id="rank-seg">' + [["pct", "涨幅"], ["amount", "成交额"], ["turnover", "换手"]].map(function (x) {
@@ -562,10 +653,13 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     if (f.amt1) qs += "&min_amount=100000000";
     if (f.pe20) qs += "&max_pe=20";
     host.innerHTML = '<div class="w-empty" style="min-height:120px">读取中…</div>';
+    var current = W.poll.guard("rank");
     W.api.get(qs, { ttl: 10000 }).then(function (d) {
+      if (!current()) return;
       S.quotes.rank = d;
       renderRank(d, mk);
     }).catch(function () {
+      if (!current()) return;
       host.innerHTML = '<div class="w-empty" style="min-height:120px"><strong>排行没有取到</strong><span>收盘后榜单由夜间任务生成</span></div>';
     });
   }
@@ -596,8 +690,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var host = $("#mk-hot"); if (!host) return;
     if (S.quotes.hot) { renderHot(S.quotes.hot); return; }
     host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>正在取板块数据</strong><span>涨停分布与主线</span></div>';
-    W.api.get("hot", { ttl: 30000 }).then(function (d) { S.quotes.hot = d || {}; renderHot(S.quotes.hot); })
-      .catch(function () { host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>板块数据没取到</strong><span>点这里重试</span></div>'; });
+    var current = W.poll.guard("hot");
+    W.api.get("hot", { ttl: 30000 }).then(function (d) { if (!current()) return; S.quotes.hot = d || {}; renderHot(S.quotes.hot); })
+      .catch(function () { if (!current()) return; host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>板块数据没取到</strong><span>点这里重试</span></div>'; });
   }
 
   function renderHot(d) {
@@ -612,11 +707,11 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       { k: "跌停", v: tt.dieting != null ? tt.dieting : "—", s: x.day || "" , cls: "w-down" }
     ];
     host.innerHTML = '<div class="w-mkbar"><div class="w-chips" id="hot-seg"><button class="w-chip" data-hd="latest" aria-pressed="' + (day === "latest") + '" type="button">今日</button><button class="w-chip" data-hd="yesterday" aria-pressed="' + (day === "yesterday") + '" type="button">昨日</button></div><span class="w-sub">' + esc((x.day || "") + " " + (x.weekday || "") + " " + (x.at || "")) + "</span></div>" +
-      '<div class="w-hold-sum">' + tiles.map(function (t) { return '<div class="w-tile"><div class="k">' + t.k + '</div><div class="v ' + (t.cls || "") + '">' + t.v + '</div><div class="s">' + esc(t.s) + "</div></div>"; }).join("") + "</div>" +
+      '<div class="w-hold-sum">' + tiles.map(function (t) { return '<div class="w-tile"><div class="k">' + esc(t.k) + '</div><div class="v ' + (t.cls || "") + '">' + esc(t.v) + '</div><div class="s">' + esc(t.s) + "</div></div>"; }).join("") + "</div>" +
       '<section class="w-panel"><div class="w-panel-head"><h3>涨停板块</h3><span class="w-sub">' + secs.length + ' 个题材</span></div><div class="w-panel-body w-scroll">' +
       (secs.length ? '<table class="w-table w-hot-table"><thead><tr><th>板块</th><th class="num">涨停</th><th class="num">最高板</th><th>龙头</th><th class="num">涨幅</th><th class="num">主力(亿)</th><th>逻辑</th></tr></thead><tbody>' +
         secs.map(function (s) {
-          return '<tr><td><b>' + esc(s.name) + '</b>' + (s.tier ? '<span class="tag">' + esc(s.tier) + '</span>' : "") + '</td><td class="num">' + (s.count == null ? "—" : s.count) + '</td><td class="num">' + (s.max_board == null ? "—" : s.max_board) + '</td><td>' + esc(s.leader || s.max_name || "—") + '</td><td class="num ' + clsOf(s.pct) + '">' + (s.pct == null ? "—" : W.fmt.pct(s.pct)) + '</td><td class="num">' + (s.fund == null ? "—" : num(s.fund).toFixed(1)) + '</td><td class="why">' + esc(s.why || "") + "</td></tr>";
+          return '<tr><td><b>' + esc(s.name) + '</b>' + (s.tier ? '<span class="tag">' + esc(s.tier) + '</span>' : "") + '</td><td class="num">' + (s.count == null ? "—" : Number(s.count) || 0) + '</td><td class="num">' + (s.max_board == null ? "—" : Number(s.max_board) || 0) + '</td><td>' + esc(s.leader || s.max_name || "—") + '</td><td class="num ' + clsOf(s.pct) + '">' + (s.pct == null ? "—" : W.fmt.pct(s.pct)) + '</td><td class="num">' + (s.fund == null ? "—" : num(s.fund).toFixed(1)) + '</td><td class="why">' + esc(s.why || "") + "</td></tr>";
         }).join("") + "</tbody></table>" : '<div class="w-empty">今天没有板块数据</div>') + "</div></section>";
     $$("#hot-seg button").forEach(function (b) { b.addEventListener("click", function () { S.quotes.hotDay = b.dataset.hd; renderHot(S.quotes.hot); }); });
   }
@@ -625,8 +720,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var host = $("#mk-analysis"); if (!host) return;
     if (S.quotes.analysis) { renderAnalysis(S.quotes.analysis); return; }
     host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>正在取分析</strong><span>大盘 / 宏观 / 热门板块</span></div>';
-    W.api.get("analysis?limit=3", { ttl: 30000 }).then(function (d) { S.quotes.analysis = d || {}; renderAnalysis(S.quotes.analysis); })
-      .catch(function () { host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>分析没取到</strong><span>点这里重试</span></div>'; });
+    var current = W.poll.guard("analysis");
+    W.api.get("analysis?limit=3", { ttl: 30000 }).then(function (d) { if (!current()) return; S.quotes.analysis = d || {}; renderAnalysis(S.quotes.analysis); })
+      .catch(function () { if (!current()) return; host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>分析没取到</strong><span>点这里重试</span></div>'; });
   }
 
   function anaHtml(text) {
@@ -698,9 +794,13 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var host = $("#q-list"); if (!host) return;
     if (S.quotes.trend && S.quotes.trend._days === S.quotes.trendDays) { renderTrend(S.quotes.trend); return; }
     host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>正在算趋势</strong><span>连涨、站上 MA20、多头排列</span></div>';
-    W.api.get("trend?days=" + S.quotes.trendDays, { ttl: 10000 }).then(function (d) {
-      d._days = S.quotes.trendDays; S.quotes.trend = d; renderTrend(d);
+    var days = S.quotes.trendDays;
+    var current = W.poll.guard("trend");
+    W.api.get("trend?days=" + days, { ttl: 10000 }).then(function (d) {
+      if (!current()) return;
+      d._days = days; S.quotes.trend = d; renderTrend(d);
     }).catch(function () {
+      if (!current()) return;
       host.innerHTML = '<div class="w-empty" style="min-height:240px"><strong>趋势数据没取到</strong><span>点这里重试</span></div>';
       var e = host.querySelector(".w-empty"); if (e) { e.style.cursor = "pointer"; e.addEventListener("click", function () { S.quotes.trend = null; loadTrend(); }); }
     });
@@ -795,11 +895,12 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         e.preventDefault();
         var from = e.dataTransfer.getData("text/plain");
         if (!from || from === tr.dataset.code) return;
-        var codes = orderedRows().map(function (x) { return x.code; });
-        codes = codes.filter(function (c) { return c !== from; });
+        if (S.quotes.filter !== "all" || (S.quotes.q || "").trim()) { toast("筛选/搜索时不能拖拽排序，先清空筛选"); return; }
+        var codes = fullWatchCodes().filter(function (c) { return c !== from; });
         var at = codes.indexOf(tr.dataset.code);
         codes.splice(at, 0, from);
         S.quotes.order = codes; write("web:order", codes);
+        S.quotes.sort = null; // 切手动顺序，否则默认涨幅排序把拖拽盖掉
         renderWatch();
         toast("顺序已调整（本地）");
       });
@@ -813,8 +914,17 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     });
   }
 
+  function fullWatchCodes() {
+    var order = S.quotes.order || [];
+    var codes = qRows.filter(function (r) { return r.bucket !== "hold"; }).map(function (r) { return r.code; });
+    codes.sort(function (a, b) {
+      var ia = order.indexOf(a), ib = order.indexOf(b);
+      if (ia < 0 && ib < 0) return 0; if (ia < 0) return 1; if (ib < 0) return -1; return ia - ib;
+    });
+    return codes;
+  }
   function toTop(code) {
-    var codes = orderedRows().map(function (x) { return x.code; }).filter(function (c) { return c !== code; });
+    var codes = fullWatchCodes().filter(function (c) { return c !== code; });
     codes.unshift(code);
     S.quotes.order = codes; write("web:order", codes);
     S.quotes.sort = null;
@@ -822,7 +932,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   }
 
   function copy(txt) {
-    try { navigator.clipboard.writeText(txt); toast("已复制：" + txt); } catch (e) { toast("复制失败"); }
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { toast("复制失败，请手动复制：" + txt); return; }
+    navigator.clipboard.writeText(txt).then(function () { toast("已复制：" + txt); },
+      function () { toast("复制失败，请手动复制：" + txt); });
   }
 
   function loadExtra(q) {
@@ -851,17 +963,21 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   function loadDetail(code) {
     if (!code) return Promise.resolve();
+    var seq = S.quotes.detailSeq = (S.quotes.detailSeq || 0) + 1;
+    var period = S.klineWatch.period;
     return Promise.all([
       W.api.get("quote/" + encodeURIComponent(code), { ttl: 2000 }),
-      W.api.get("kline/" + encodeURIComponent(code) + "?period=" + S.kline.period + "&limit=160&ind=" + (S.kline.period === "min" ? 0 : 1), { ttl: 20000 }),
+      W.api.get("kline/" + encodeURIComponent(code) + "?period=" + period + "&limit=160&ind=" + (period === "min" ? 0 : 1), { ttl: 20000 }),
       W.api.get("fundflow/" + encodeURIComponent(code), { ttl: 30000 })
     ]).then(function (r) {
+      if (seq !== S.quotes.detailSeq) return;
       var q0 = r[0] || {};
       return loadExtra(q0).then(function (ex) {
+      if (seq !== S.quotes.detailSeq) return;
       renderHead(q0, code);
-      S.kline.items = normalizeK(r[1]);
-      S.kline.code = code;
-      S.kline.candle = !isFundQuote(q0);
+      S.klineWatch.items = normalizeK(r[1]);
+      S.klineWatch.code = code;
+      S.klineWatch.candle = !isFundQuote(q0);
       drawChart();
       renderSide(q0, r[2], ex);
       var d0 = r[0] || {}, kl = r[1] || {};
@@ -900,7 +1016,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       '<span class="chg ' + (pct > 0 ? "w-up" : pct < 0 ? "w-down" : "w-flat") + '">' + W.fmt.pct(q.pct) + "</span>" +
       '<div class="w-chart-tools"><div class="w-seg" role="group" aria-label="周期">' +
       [["min", "分时"], ["day", "日"], ["week", "周"], ["month", "月"]].map(function (p) {
-        return '<button type="button" data-p="' + p[0] + '" aria-pressed="' + (S.kline.period === p[0]) + '">' + p[1] + "</button>";
+        return '<button type="button" data-p="' + p[0] + '" aria-pressed="' + (S.klineWatch.period === p[0]) + '">' + p[1] + "</button>";
       }).join("") + "</div>" +
       '<button type="button" class="w-btn w-sidebtn" data-act="side" aria-label="盘口与资金">盘口</button></div>';
     var sb = $("#q-head .w-sidebtn");
@@ -911,8 +1027,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     });
     $$("#q-head .w-seg button").forEach(function (b) {
       b.addEventListener("click", function () {
-        if (S.kline.period === b.dataset.p) return;
-        S.kline.period = b.dataset.p;
+        if (S.klineWatch.period === b.dataset.p) return;
+        S.klineWatch.period = b.dataset.p;
         $$("#q-head .w-seg button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
         loadDetail(S.quotes.sel);
       });
@@ -943,16 +1059,20 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var items = (flow && flow.items) || [];
     var last5 = items.slice(-5).reverse();
     var mx = 1; last5.forEach(function (y) { mx = Math.max(mx, Math.abs(num(y.main))); });
+    // B-26 前端接线：东财兜底 total=null（无总净额口径），显示 — 不拿主力冒充
+    var todayTotal = flow && flow.today ? flow.today.total : null;
+    var totalTxt = todayTotal == null || isNaN(Number(todayTotal)) ? "—" : (Number(todayTotal) / 1e4).toFixed(1) + "亿";
     return '<section class="w-panel"><div class="w-panel-head"><h3>概览</h3><span class="w-sub">' + esc(q.source || "—") + '</span></div><div class="w-kv">' +
       rows.map(function (r) { return "<div><dt>" + r[0] + "</dt><dd>" + esc(r[1]) + "</dd></div>"; }).join("") + "</div></section>" +
-      (fund ? "" : '<section class="w-panel"><div class="w-panel-head"><h3>资金流</h3><span class="w-sub">近 5 日主力</span></div>' +
+      (fund ? "" : '<section class="w-panel"><div class="w-panel-head"><h3>资金流</h3><span class="w-sub">近 5 日主力 · 今日总净额 ' + totalTxt + '</span></div>' +
       '<div class="w-flow-rows">' + (last5.length ? last5.map(function (x) {
-        var main = num(x.main);
+        var hasMain = x.main != null && !isNaN(Number(x.main));
+        var main = hasMain ? Number(x.main) : 0;
         var w = Math.abs(main) / mx * 100;
         var up = main >= 0;
         return '<div class="w-flow-row"><span class="d">' + esc(String(x.date || "").slice(5)) + '</span>' +
           '<span class="bar"><i style="' + (up ? "left:0;" : "right:0;") + "width:" + w.toFixed(0) + "%;background:" + (up ? "var(--w-up)" : "var(--w-down)") + '"></i></span>' +
-          '<span class="v ' + (up ? "w-up" : "w-down") + '">' + (main / 1e4).toFixed(1) + "亿</span></div>";
+          '<span class="v ' + (hasMain ? (up ? "w-up" : "w-down") : "") + '">' + (hasMain ? (main / 1e4).toFixed(1) + "亿" : "—") + "</span></div>";
       }).join("") : '<div class="w-empty" style="min-height:80px">暂无资金流数据</div>') + "</div></section>") +
       (fund ? "" : (function () {
         var pc = num(q.prev_close), hi = num(q.high), lo = num(q.low), px = num(q.price);
@@ -1016,7 +1136,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       var money = function (v) {
         var raw = String(v == null ? "" : v).replace(/元$/, "");
         var m = raw.match(/^(-?[\d.]+)(.*)$/);
-        return m ? Number(m[1]).toFixed(1) + (m[2] || "") : raw;
+        return m ? Number(m[1]).toFixed(1) + esc(m[2] || "") : esc(raw);
       };
       var period = function (v) { var m = String(v || "").match(/^Q(\d)\s*FY(\d{4})$/); return m ? m[2] + "Q" + m[1] : String(v || "—"); };
       return '<section class="w-panel"><div class="w-panel-head"><h3>财务 · 多期</h3><span class="w-sub">Wind 财务</span></div><div class="w-finrows">' +
@@ -1074,7 +1194,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     return '<section class="w-panel"><div class="w-panel-head"><h3>最新消息</h3><span class="w-sub">' + items.length + ' 条</span></div>' +
       (based.length ? '<div class="w-baseline">' + based.slice(0, 8).map(function (b) { return '<span>' + esc(b.name || b.code) + (b.weight != null ? " " + Number(b.weight).toFixed(1) + "%" : "") + '</span>'; }).join("") + "</div>" : "") +
       '<div class="w-newslist">' + (items.length ? items.map(function (n) {
-        return '<a class="w-newrow" href="' + esc(n.url || "#") + '" target="_blank" rel="noopener"><b>' + esc(n.title || "") + '</b><span><em>' + esc(String(n.time || "").slice(5, 16)) + '</em>' + esc(n.name || "") + '</span></a>';
+        var su = safeUrl(n.url); return '<a class="w-newrow" href="' + esc(su || "#") + '"' + (su ? ' target="_blank" rel="noopener"' : "") + '><b>' + esc(n.title || "") + '</b><span><em>' + esc(String(n.time || "").slice(5, 16)) + '</em>' + esc(n.name || "") + '</span></a>';
       }).join("") : '<div class="w-empty" style="min-height:100px"><strong>暂无消息</strong><span>近 24 小时没有相关新闻</span></div>') + "</div></section>";
   }
 
@@ -1106,8 +1226,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     if (!svg || !wrap) return;
     var wpx = wrap.clientWidth || 600, hpx = wrap.clientHeight || 380;
     svg.setAttribute("viewBox", "0 0 " + wpx + " " + hpx);
-    var items = S.kline.items;
-    var candle = S.kline.candle && S.kline.period !== "min";
+    var KL = root === "h" ? S.klineHold : S.klineWatch;
+    var items = KL.items;
+    var candle = KL.candle && KL.period !== "min" && !KL.fundSeries;
     if (!items.length) {
       svg.innerHTML = '<text x="' + (wpx / 2) + '" y="' + (hpx / 2) + '" text-anchor="middle" fill="var(--w-text-3)" font-size="12">该周期暂无 K 线数据（本地库为空时属正常）</text>';
       svg.dataset.n = "0";
@@ -1152,7 +1273,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       body = '<path d="' + line + '" fill="none" stroke="' + tone + '" stroke-width="1.6" stroke-linejoin="round"/>' +
         '<circle cx="' + X(items.length - 1) + '" cy="' + Y(last) + '" r="3" fill="' + tone + '"/>';
       /* 分时均价：按每分钟成交量加权累计，HD 的分时图同一条口径 */
-      if (S.kline.period === "min") {
+      if (KL.period === "min") {
         var pv = 0, vv = 0, am = [], hasAvg = false;
         items.forEach(function (x, i) {
           var v = num(x.v);
@@ -1162,8 +1283,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         if (hasAvg) {
           var avgD = "M" + am.map(function (v, i) { return X(i) + " " + Y(v); }).join(" L");
           body += '<path d="' + avgD + '" fill="none" stroke="#d9a300" stroke-width="1.1" opacity=".9"/>';
-          S.kline.avg = am[am.length - 1];
-        } else S.kline.avg = null;
+          KL.avg = am[am.length - 1];
+        } else KL.avg = null;
       }
     }
 
@@ -1201,10 +1322,10 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     svg.dataset.n = String(items.length);
     if ($("#" + root + "-legend")) $("#" + root + "-legend").innerHTML = candle
       ? '<span><i style="background:var(--w-up)"></i>阳线</span><span><i style="background:var(--w-down)"></i>阴线</span><span><i style="background:var(--w-accent)"></i>MA5</span><span><i style="background:#d9a300"></i>MA10</span><span><i style="background:#7f8cff"></i>MA20</span><span id="' + root + '-range"></span>'
-      : S.kline.period === "min"
+      : KL.period === "min"
         ? '<span><i style="background:var(--w-accent)"></i>收盘</span><span><i style="background:#d9a300"></i>均价</span><span><i style="background:var(--w-up)"></i>量</span><span id="' + root + '-range"></span>'
         : '<span><i style="background:var(--w-accent)"></i>收盘</span><span><i style="background:var(--w-up)"></i>当日涨</span><span><i style="background:var(--w-down)"></i>当日跌</span><span id="' + root + '-range"></span>';
-    if (root === "h" && S.kline.fundSeries) {
+    if (root === "h" && KL.fundSeries) {
       $("#h-legend").innerHTML = '<span><i style="background:var(--w-down)"></i>单位净值</span><span><i style="background:var(--w-accent)"></i>阶段节点</span><span>' + items.length + ' 个节点 · ' + String(items[0].d).slice(0, 10) + " → " + String(items[items.length - 1].d).slice(0, 10) + '</span>';
     }
     var range = $("#" + root + "-range");
@@ -1221,7 +1342,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       cross.setAttribute("x1", x); cross.setAttribute("x2", x); cross.setAttribute("opacity", "1");
       tip.dataset.on = "true";
       tip.innerHTML = esc(items[i].d) + " · 收 " + items[i].c.toFixed(2) +
-        (S.kline.period === "min" && S.kline.avg != null ? " · 均 " + num(S.kline.avg).toFixed(2) : "") +
+        (KL.period === "min" && KL.avg != null ? " · 均 " + num(KL.avg).toFixed(2) : "") +
         " · 量 " + (items[i].v ? (items[i].v / 1e4).toFixed(1) + "万" : "—");
       tip.style.left = x + "px";
       tip.style.top = (y - 10) + "px";
@@ -1235,7 +1356,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function ensureWork() { if (!S.work.data) loadWork(); }
 
   function loadWork() {
+    var current = W.poll.guard("work");
     return W.api.get("work", { ttl: 4000 }).then(function (d) {
+      if (!current()) return;   // 旧一轮响应不许盖掉新一轮的工作台数据
       S.work.data = d;
       renderWeek(); renderMonthbar(); renderTypes(); renderTasks(); renderNext(); syncFocusRun();
       if (S.work.mode === "shift") renderShift();
@@ -1252,7 +1375,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   function loadFocusDone() {
     var day = bjtStamp().slice(0, 10);
+    var current = W.poll.guard("focusDone");
     return W.api.get("work/focus/done?day=" + day, { ttl: 0 }).then(function (d) {
+      if (!current()) return;
       var m = {};
       ((d && d.items) || []).forEach(function (x) { if (String(x.day).slice(0, 10) === day) m[x.mode_id + "|" + x.step_idx] = 1; });
       S.work.focusDone = m;
@@ -1285,9 +1410,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     if (!ro) return { name: "—" };
     var pat = ro.pattern || [];
     if (!pat.length) return { name: "—", ro: ro.name };
-    var start = new Date(String(ro.start_date || "").slice(0, 10) + "T00:00:00");
-    if (isNaN(start.getTime())) return { name: "—" };
-    var days = Math.floor((new Date(key + "T00:00:00") - start) / DAY);
+    var days = dayDiff(key, String(ro.start_date || "").slice(0, 10));
+    if (days == null) return { name: "—" };
     var idx = ((days % pat.length) + pat.length) % pat.length;
     var sid = pat[idx];
     if (!sid) return { name: "休息", rest: true, ro: ro.name };
@@ -1352,9 +1476,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var isRest = !t || t.kind === "off";
     var seq = 0;
     if (ro && sf.id && t) {
-      var start = new Date(String(ro.start_date || "").slice(0, 10) + "T00:00:00");
       var pat = ro.pattern || [];
-      if (!isNaN(start.getTime()) && pat.length) seq = (((Math.floor((new Date(day + "T00:00:00") - start) / DAY)) % pat.length) + pat.length) % pat.length + 1;
+      var dd = dayDiff(day, String(ro.start_date || "").slice(0, 10));
+      if (dd != null && pat.length) seq = (((dd % pat.length) + pat.length) % pat.length) + 1;
     }
     var timeLine = "";
     if (t && t.kind !== "off") {
@@ -1432,7 +1556,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   }
 
   function renderWeek() {
-    var today = new Date(); today.setHours(0, 0, 0, 0);
+    var today = bjTodayDate();
     var dow = (today.getDay() + 6) % 7;
     var mon = new Date(today.getTime() - dow * DAY);
     var tasks = (S.work.data && S.work.data.tasks) || [];
@@ -1506,7 +1630,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   function renderMonthbar() {
     var host = $("#wk-monthbar"); if (!host) return;
-    var today = new Date();
+    var today = bjTodayDate();
     var base = new Date(today.getFullYear(), today.getMonth() + (S.work.schMonth || 0), 1);
     var y = base.getFullYear(), mo = base.getMonth();
     var n = new Date(y, mo + 1, 0).getDate();
@@ -1547,7 +1671,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function closeMonthPick() { var h = $("#wk-monthpick"); if (h) h.hidden = true; }
   function drawMonthPick() {
     var grid = $("#wmp-grid"), lab = $("#wmp-y"); if (!grid) return;
-    var today = new Date(), base = new Date(today.getFullYear(), today.getMonth() + (S.work.schMonth || 0), 1);
+    var today = bjTodayDate(), base = new Date(today.getFullYear(), today.getMonth() + (S.work.schMonth || 0), 1);
     if (!mpYear) mpYear = base.getFullYear();
     if (lab) lab.textContent = String(mpYear);
     var out = [];
@@ -1559,7 +1683,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   }
   function openMonthPick() {
     var host = $("#wk-monthpick"); if (!host) return;
-    var today = new Date(), base = new Date(today.getFullYear(), today.getMonth() + (S.work.schMonth || 0), 1);
+    var today = bjTodayDate(), base = new Date(today.getFullYear(), today.getMonth() + (S.work.schMonth || 0), 1);
     mpYear = base.getFullYear(); drawMonthPick(); host.hidden = false;
     if (!host.dataset.bound) {
       host.dataset.bound = "1";
@@ -1568,7 +1692,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         var nav = e.target.closest("[data-mpy]");
         if (nav) { mpYear += Number(nav.dataset.mpy); drawMonthPick(); return; }
         var m = e.target.closest("[data-mpm]"); if (!m) return;
-        var today2 = new Date();
+        var today2 = bjTodayDate();
         S.work.schMonth = (mpYear - today2.getFullYear()) * 12 + (Number(m.dataset.mpm) - today2.getMonth());
         S.work.day = "";
         closeMonthPick(); renderMonthbar(); renderTasks();
@@ -1579,7 +1703,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   var setTypes = [], setRosters = [], setSrAll = false, skModesOpen = false, skSubBound = null;
   function skShift() { return (S.work.data && S.work.data.shift) || {}; }
   function skFocusModes() { return (((S.work.data || {}).focus) || {}).modes || []; }
-  function skToday() { return ymd(new Date()); }
+  function skToday() { return bjTodayKey(); }
   function skDurH(min) {
     var m = Math.round(Number(min) || 0), h = m / 60;
     return Number.isInteger(h) ? String(h) : String(Math.round(h * 100) / 100);
@@ -2044,7 +2168,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       if (m <= 0) m += 1440;
       return m;
     }
-    var base = new Date(); base.setHours(0, 0, 0, 0);
+    var base = bjTodayDate();
     base.setDate(1); base.setMonth(base.getMonth() + S.work.month);
     var y = base.getFullYear(), mo = base.getMonth();
     var first = new Date(y, mo, 1); var startPad = (first.getDay() + 6) % 7;
@@ -2061,8 +2185,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       var tcnt = tasks.filter(function (t) { return String(t.due_at || "").slice(0, 10) === key; }).length;
       var label = sf.rest ? "休息" : (!sf.start ? "未排" : (sf.name && sf.name !== "—" ? sf.name : (sf.short || "—")));
       var range = sf.start ? esc(sf.start) + "–" + esc(sf.end || "") : (sf.rest ? "不值班" : "点击排班");
-      cells.push('<div class="w-scell" data-day="' + key + '" data-other="' + (!inMonth) + '" data-today="' + (key === ymd(new Date())) + '" data-kind="' + kind + '">' +
-        '<div class="crow"><span class="dn">' + d.getDate() + '</span>' + (key === ymd(new Date()) ? '<em class="dnow">今天</em>' : "") +
+      cells.push('<div class="w-scell" data-day="' + key + '" data-other="' + (!inMonth) + '" data-today="' + (key === bjTodayKey()) + '" data-kind="' + kind + '">' +
+        '<div class="crow"><span class="dn">' + d.getDate() + '</span>' + (key === bjTodayKey() ? '<em class="dnow">今天</em>' : "") +
         (hrs ? '<span class="hrs">' + hrs + "h</span>" : "") + "</div>" +
         '<div class="sn ' + kind + '">' + esc(label) + "</div>" +
         '<div class="smeta"><span class="st">' + range + "</span>" + (tcnt ? '<span class="tk">' + tcnt + " 项</span>" : "") + "</div>" +
@@ -2071,8 +2195,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var legend = types.filter(function (t) { return String(t.name).indexOf("休") !== 0; }).map(function (t) {
       return '<span class="w-leg">' + esc(t.name) + " " + esc(t.start || "") + "-" + esc(t.end || "") + "</span>";
     }).join("");
-    var ro = pickRoster(ymd(new Date()));
-    var todaySf = rosterShift(new Date()), monthShifts = 0, monthRest = 0, monthMin = 0;
+    var ro = pickRoster(bjTodayKey());
+    var todaySf = rosterShift(bjTodayDate()), monthShifts = 0, monthRest = 0, monthMin = 0;
     var monthDays = [], monthTypeName = "", monthUnset = 0;
     for (var md = 1; md <= days; md++) {
       var mday = new Date(y, mo, md);
@@ -2098,7 +2222,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       '<div><span>本月工时</span><b>' + (monthMin / 60).toFixed(1) + ' 小时</b><i>按班次时长估算</i></div>' +
       '<div><span>未排</span><b>' + monthUnset + ' 天</b><i>点日期补排</i></div>' +
       '<div><span>本月班型</span><b>' + esc(monthName || "—") + "</b><i>" + monthNote + "</i></div></div>";
-    var todayK = ymd(new Date());
+    var todayK = bjTodayKey();
     var todayTasks = tasks.filter(function (t) { return String(t.due_at || "").slice(0, 10) === todayK; })
       .sort(function (a, b) { return String(a.due_at || "").localeCompare(String(b.due_at || "")); });
     var agenda = todayTasks.length ? todayTasks.slice(0, 6).map(function (t) {
@@ -2118,7 +2242,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       fcard = '<div class="w-side-card"><div class="w-side-h"><span>今日专注</span><em>未开始</em></div><p class="w-side-empty">当前没有进行中的模式</p></div>';
     }
     var todayRange = todaySf.start ? esc(todaySf.start) + "–" + esc(todaySf.end || "") + " · " + (shiftMins(todaySf) / 60).toFixed(1) + "h" : "不值班";
-    var sideHead = '<div class="w-side-head"><span>今天 · ' + (new Date().getMonth() + 1) + "月" + new Date().getDate() + '日 周' + ["日", "一", "二", "三", "四", "五", "六"][new Date().getDay()] + '</span><b>' + esc(todaySf.name || "休息") + "</b><i>" + todayRange + "</i></div>";
+    var _bt = bjTodayDate();
+    var sideHead = '<div class="w-side-head"><span>今天 · ' + (_bt.getMonth() + 1) + "月" + _bt.getDate() + '日 周' + ["日", "一", "二", "三", "四", "五", "六"][_bt.getDay()] + '</span><b>' + esc(todaySf.name || "休息") + "</b><i>" + todayRange + "</i></div>";
     host.innerHTML = '<div class="w-shift-wrap"><div class="w-shift-main">' +
       '<div class="w-shift-head"><div class="ttl">' + y + " 年 " + (mo + 1) + ' 月</div>' +
       '<div class="ctl"><button class="w-btn" id="sk-prev" type="button">上月</button><button class="w-btn" id="sk-now" type="button">本月</button><button class="w-btn" id="sk-next" type="button">下月</button><button class="w-btn" id="sk-set" type="button">班次与轮转设置</button></div>' +
@@ -2292,6 +2417,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     paintFmDays();
     fmCalc();
     var db = $("#wk-fm-del"); db.hidden = !m; db.dataset.arm = ""; db.disabled = false; db.textContent = "删除模式";
+    var sb = $("#wk-fm-save"); if (sb) sb.disabled = false;
     host.hidden = false; setTimeout(function () { $("#wk-fm-name").focus(); }, 30);
   }
 
@@ -2316,7 +2442,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     p.then(function () {
       toast(cur ? "模式已保存" : "模式已创建"); closeFocusEditor(); return loadWork();
     }).then(function () { if (S.work.mode === "focus") renderFocusPage(); })
-      .catch(function (e) { btn.disabled = false; toast("没保存成功：" + errText(e)); });
+      .catch(function (e) { toast("没保存成功：" + errText(e)); })
+      .then(function () { btn.disabled = false; });
   }
 
   function deleteFocusMode() {
@@ -2331,8 +2458,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     W.api.del("work/focus/modes/" + cur.id).then(function () {
       toast("模式已删除"); closeFocusEditor(); return loadWork();
     }).then(function () { if (S.work.mode === "focus") renderFocusPage(); }).catch(function () {
-      if (btn) { btn.disabled = false; btn.textContent = "删除模式"; btn.dataset.arm = ""; }
       toast("没删成功");
+    }).then(function () {
+      if (btn) { btn.disabled = false; btn.textContent = "删除模式"; btn.dataset.arm = ""; }
     });
   }
 
@@ -2451,7 +2579,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         return '<button class="w-choose-opt' + (o.primary ? " primary" : "") + '" type="button" data-k="' + esc(o.key) + '"><b>' + esc(o.label) + '</b><span>' + esc(o.desc || "") + "</span></button>";
       }).join("");
       host.hidden = false;
-      var done = function (v) { host.hidden = true; resolve(v); };
+      var done = function (v) { host.hidden = true; host._chooseDone = null; resolve(v); };
+      host._chooseDone = done;
       $$("#wch-a [data-k]").forEach(function (b) { b.onclick = function () { done(b.dataset.k); }; });
       $("#wch-x").onclick = function () { done(null); };
       host.onclick = function (e) { if (e.target === host) done(null); };
@@ -2512,15 +2641,14 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       var steps = run.snapshot || [];
       if (idx + 1 >= steps.length) body = { status: "done" };
       else {
-        var now = new Date();
-        body = { step_idx: idx + 1, cur_start: ymd(now) + " " + pad(now.getHours()) + ":" + pad(now.getMinutes()) };
+        body = { step_idx: idx + 1, cur_start: bjtStamp().slice(0, 16) };
       }
     }
     W.api.patch("work/focus/runs/" + run.id, body).then(function () { loadWork(); })
       .catch(function (e) { toast("操作失败：" + (e.message || "接口无响应")); });
   }
 
-  function openTaskEditor(id) {
+  function openTaskEditor(id, presetTitle) {
     var host = $("#wk-editor"); if (!host) return;
     var task = id ? ((S.work.data && S.work.data.tasks) || []).filter(function (t) { return t.id === id; })[0] : null;
     S.work.edit = { id: id || null, task: task };
@@ -2528,9 +2656,10 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var types = (S.work.data && S.work.data.types) || [];
     $("#wk-ed-type").innerHTML = types.map(function (t) { return '<option value="' + t.id + '">' + esc(t.name) + "</option>"; }).join("");
     if ($("#wk-ed-type").selectedIndex < 0) $("#wk-ed-type").selectedIndex = 0;
-    var dt = String((task && task.due_at) || (ymd(new Date()) + " " + pad(new Date().getHours()) + ":" + pad(new Date().getMinutes()) + ":00"));
-    $("#wk-ed-title").value = (task && task.title) || "";
-    $("#wk-ed-date").value = dt.slice(0, 10) || ymd(new Date());
+    var dt = String((task && task.due_at) || bjtStamp());
+    $("#wk-ed-title").value = (task && task.title) || presetTitle || "";
+    var sv = $("#wk-ed-save"); if (sv) sv.disabled = false;
+    $("#wk-ed-date").value = dt.slice(0, 10) || bjTodayKey();
     $("#wk-ed-time").value = dt.slice(11, 16) || "09:00";
     $("#wk-ed-note").value = (task && task.note) || "";
     if (task && task.type_id != null) $("#wk-ed-type").value = String(task.type_id);
@@ -2585,7 +2714,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     p.then(function () {
       toast(cur && cur.id ? "已保存" : "已新建日程");
       closeTaskEditor(); S.work.local = []; S.work.sel.clear(); loadWork();
-    }).catch(function () { save.disabled = false; toast("没保存成功，稍后再试"); });
+    }).catch(function () { toast("没保存成功，稍后再试"); })
+      .then(function () { save.disabled = false; });
   }
 
   async function deleteTask() {
@@ -2747,16 +2877,14 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function renderNext() {
     var host = $("#wk-next");
     if (!host) return;
-    var now = new Date();
+    var nowStamp = bjtStamp();
     var list = ((S.work.data && S.work.data.tasks) || []).filter(function (t) {
-      if (t.done || !t.due_at) return false;
-      var d = new Date(String(t.due_at).replace(" ", "T"));
-      return !isNaN(d.getTime()) && d >= now;
+      return !t.done && t.due_at && String(t.due_at) >= nowStamp;
     }).sort(function (a, b) { return String(a.due_at).localeCompare(String(b.due_at)); });
     var n = list[0];
     if (!n) { host.hidden = true; host.innerHTML = ""; host.onclick = null; return; }
-    var d = new Date(String(n.due_at).replace(" ", "T"));
-    var key = ymd(d), today = ymd(now), tomorrow = ymd(new Date(now.getTime() + 86400000));
+    var key = String(n.due_at).slice(0, 10), today = bjTodayKey();
+    var tomorrow = new Date(Date.now() + 86400000 + 8 * 3600e3).toISOString().slice(0, 10);
     var day = key === today ? "今天" : key === tomorrow ? "明天" : key.slice(5);
     host.hidden = false;
     host.innerHTML = '<span class="k">下一条</span><b>' + day + " " + String(n.due_at).slice(11, 16) +
@@ -2779,7 +2907,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
 
   function renderTasks() {
     var tasks = ((S.work.data && S.work.data.tasks) || []).slice().sort(function (a, b) { return String(a.due_at).localeCompare(String(b.due_at)); });
-    var todayKey = ymd(new Date());
+    var todayKey = bjTodayKey();
     var f = S.work.filter;
     if (f === "todo") tasks = tasks.filter(function (t) { return !t.done; });
     if (f === "done") tasks = tasks.filter(function (t) { return t.done; });
@@ -2853,7 +2981,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   }
 
   /* 专注计时器：优先跟随工作台里进行中的那一场 */
-  var focus = { left: 1500, total: 1500, timer: 0, on: false, run: null };
+  var focus = { left: 1500, total: 1500, timer: 0, on: false, run: null, pausedKey: "", pausedLeft: 0 };
   function focusRunInfo(run) {
     var steps = (run && run.snapshot) || [];
     var idx = Math.max(0, Number(run && run.step_idx) || 0);
@@ -2878,8 +3006,17 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       focus.left = 1500; focus.total = 1500; paintFocus(); return;
     }
     var info = focusRunInfo(run);
-    focus.left = info.left; focus.total = info.total; focus.on = info.left > 0;
-    clearInterval(focus.timer); focus.timer = setInterval(tickFocus, 1000);
+    focus.total = info.total;
+    var pkey = run.id + "|" + info.idx;
+    if (focus.pausedKey === pkey) {
+      // 本地暂停中：轮询 sync 不冲回运行，剩余时间冻结
+      focus.left = focus.pausedLeft; focus.on = false;
+      clearInterval(focus.timer); focus.timer = 0;
+    } else {
+      focus.pausedKey = "";
+      focus.left = info.left; focus.on = info.left > 0;
+      clearInterval(focus.timer); focus.timer = setInterval(tickFocus, 1000);
+    }
     paintFocus();
   }
   function paintFocus() {
@@ -2903,6 +3040,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       focus.on = false; clearInterval(focus.timer); focus.timer = 0;
       var info = focus.run ? focusRunInfo(focus.run) : null;
       toast(info ? "本步到点：" + ((info.step && info.step.title) || "专注") : "专注结束，休息一下");
+      if (focus.run) focusAdvance("done"); // 到点推进下一步/结束，不只 toast
     }
   }
 
@@ -3246,13 +3384,16 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function ensureNote() { if (!S.note.loaded) loadNotes(); }
 
   function loadNotes() {
+    var current = W.poll.guard("notes");
     return W.api.get("notes", { ttl: 0 }).then(function (d) {
+      if (!current()) return;
       S.note.items = (d && d.items) || [];
       S.note.tags = (d && d.tags) || [];
       S.note.loaded = true;
       renderNotes();
       renderTagManager();
     }).catch(function () {
+      if (S.note.items.length) { toast("记录刷新失败，已保留上一份"); return; }
       $("#nt-count").textContent = "加载失败";
       $("#nt-list").innerHTML = '<div class="w-empty"><strong>记录没取到</strong><span>点这里重试</span></div>';
       var e = $("#nt-list .w-empty"); if (e) e.style.cursor = "pointer", e.addEventListener("click", function () { loadNotes(); });
@@ -3277,14 +3418,16 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var kindOf = function (n) {
       if (kind === "note") return ["idea", "note", "theme"].indexOf(n.kind) >= 0;
       if (kind === "analysis") return n.kind === "analysis";
+      if (kind === "news") return n.kind === "news";
       return n.kind === "mark";
     };
     var inKind = pool.filter(kindOf);
-    var counts = { note: 0, analysis: 0, mark: 0 };
+    var counts = { note: 0, analysis: 0, mark: 0, news: 0 };
     pool.forEach(function (n) {
       if (["idea", "note", "theme"].indexOf(n.kind) >= 0) counts.note++;
       else if (n.kind === "analysis") counts.analysis++;
       else if (n.kind === "mark") counts.mark++;
+      else if (n.kind === "news") counts.news++;
     });
     var tagsSeen = {};
     inKind.forEach(function (n) { (n.tags || []).forEach(function (t) { tagsSeen[t] = (tagsSeen[t] || 0) + 1; }); });
@@ -3297,7 +3440,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     $("#nt-count").textContent = items.length + " 条";
     var khost = $("#nt-kind");
     if (khost) {
-      khost.innerHTML = [["note", "记录"], ["analysis", "分析"], ["mark", "批注"]].map(function (x) {
+      khost.innerHTML = [["note", "记录"], ["analysis", "分析"], ["mark", "批注"], ["news", "资讯"]].map(function (x) {
         return '<button type="button" data-k="' + x[0] + '" aria-pressed="' + (kind === x[0]) + '">' + x[1] + (counts[x[0]] ? " " + counts[x[0]] : "") + "</button>";
       }).join("");
       $$("#nt-kind button").forEach(function (b) {
@@ -3331,14 +3474,18 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       });
     });
     $$("#nt-list .w-note").forEach(function (el) {
-      el.addEventListener("click", function () {
+      el.addEventListener("click", async function () {
         var id = Number(el.dataset.id);
         var n = S.note.items.filter(function (x) { return x.id === id; })[0];
-        if (n) { S.note.sel = n; renderEditor(n); $$("#nt-list .w-note").forEach(function (x) { x.setAttribute("aria-selected", String(x === el)); }); }
+        if (!n) return;
+        if (S.note.dirty && (!S.note.sel || S.note.sel.id !== id)) {
+          if (!(await askConfirm("当前记录有未保存的改动，切换会丢掉。", { title: "未保存改动", ok: "丢弃并切换" }))) return;
+        }
+        S.note.sel = n; renderEditor(n); $$("#nt-list .w-note").forEach(function (x) { x.setAttribute("aria-selected", String(x === el)); });
       });
     });
     $("#nt-side-t").textContent = S.note.sel ? "编辑记录" : "记录";
-    $("#nt-side-s").textContent = S.note.sel ? "改动即时保存" : "选择左侧一条";
+    $("#nt-side-s").textContent = S.note.sel ? "改完点保存" : "选择左侧一条";
     if (!S.note.sel) {
       var ne = $("#nt-edit");
       if (ne) ne.innerHTML = '<div class="w-empty"><strong>选择左侧一条记录</strong><span>标题、正文、标签都能在这里直接改</span></div>';
@@ -3404,7 +3551,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var host = $("#nt-edit"); if (!host) return;
     n = n || { content: "", tags: [] };
     $("#nt-side-t").textContent = n.id ? "编辑记录" : "写一条";
-    $("#nt-side-s").textContent = n.id ? "改动即时保存" : "存到工作台";
+    $("#nt-side-s").textContent = n.id ? "改完点保存" : "存到工作台";
     var curKind = ["analysis", "mark", "news"].indexOf(n.kind) >= 0 ? n.kind : "note";
     var curStage = n.stage || "idea";
     var extra = !!(n.stock_code || n.memo || n.answer || n.pinned);
@@ -3424,6 +3571,11 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       '<button class="w-btn" id="nt-ai" type="button">AI 整理</button><button class="w-btn" data-tone="primary" id="nt-save" type="button">保存</button>' +
       (n.id ? '<button class="w-btn" id="nt-del" type="button">删除</button>' : "") + "</div>";
     var save = $("#nt-save"), del = $("#nt-del"), text = $("#nt-text"), tags = $("#nt-tags");
+    S.note.dirty = false;
+    host.querySelectorAll("textarea, input, select").forEach(function (el) {
+      el.addEventListener("input", function () { S.note.dirty = true; });
+      el.addEventListener("change", function () { S.note.dirty = true; });
+    });
     var kindSel = $("#nt-kind-sel"), stageSel = $("#nt-stage-sel");
     var code = $("#nt-code"), memo = $("#nt-memo"), answer = $("#nt-answer"), pin = $("#nt-pin");
     var pinned = !!n.pinned;
@@ -3459,22 +3611,24 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
         memo: (memo && memo.value.trim()) || "",
         answer: (answer && answer.value.trim()) || "",
         pinned: pinned ? 1 : 0 };
+      var wasNew = !n.id;
       var p = n.id ? W.api.patch("notes/" + n.id, body) : W.api.post("notes", body);
       p.then(function (r) {
         var nid = n.id || (r && r.id);
-        // POST 只落主字段；备注/结论/置顶再用 HD 同一个 PATCH 补齐
-        if (!n.id && nid && (body.memo || body.answer || body.pinned)) {
+        if (wasNew && nid) n.id = nid; // POST 已落库：补丁失败重试只走 PATCH，不重复创建
+        if (wasNew && nid && (body.memo || body.answer || body.pinned)) {
           return W.api.patch("notes/" + nid, body).then(function () { return r; });
         }
         return r;
       }).then(function (r) {
+        S.note.dirty = false;
         toast("已保存"); S.note.loaded = false;
         var nid = n.id || (r && r.id);
         return loadNotes().then(function () {
           var got = S.note.items.filter(function (x) { return x.id === nid; })[0];
           if (got) { S.note.sel = got; renderEditor(got); }
         });
-      }).catch(function () { save.disabled = false; toast("没保存成功，稍后再试"); });
+      }).catch(function () { save.disabled = false; toast(n.id ? "补丁没保存成功，再点保存只补这一段" : "没保存成功，稍后再试"); });
     });
     if (del) del.addEventListener("click", async function () {
       if (!(await askConfirm("删除后不可恢复。", { title: "删除这条记录", ok: "删除" }))) return;
@@ -3492,23 +3646,30 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var at = S.news.filter;
     if (at === "digest") return;
     var only = at === "unread" ? "unread" : at === "read" ? "read" : "all";
+    var current = W.poll.guard("news");
     return W.api.get("news/inbox?only=" + only + "&size=50&page=" + page, { ttl: 15000 }).then(function (d) {
-      if (S.news.filter !== at) return;
+      if (!current() || S.news.filter !== at) return;
       var items = (d && d.items) || [];
       S.news.items = append ? S.news.items.concat(items) : items;
       S.news.page = (d && d.page) || page;
       S.news.pages = (d && d.pages) || 1;
       S.news.total = (d && d.total) || S.news.items.length;
-      renderNews(); $("#nw-count").textContent = S.news.total + " 条";
+      renderNews();
+      var _nss = d && d.source_status;
+      $("#nw-count").textContent = S.news.total + " 条" +
+        ((_nss && _nss.degraded && _nss.message) ? " · " + _nss.message : "");
       var rp = $("#nw-readpage"); if (rp) rp.hidden = S.news.filter !== "unread";
     }).catch(function () {
+      if (S.news.items.length) { toast("资讯刷新失败，已保留已加载内容"); return; }
       $("#nw-count").textContent = "加载失败";
       $("#nw-list").innerHTML = '<div class="w-empty"><strong>资讯没取到</strong><span>点这里重试</span></div>';
       var e = $("#nw-list .w-empty"); if (e) e.style.cursor = "pointer", e.addEventListener("click", function () { $("#nw-count").textContent = "—"; e.remove(); loadNews(1); });
     });
   }
   function loadTopics() {
+    var current = W.poll.guard("topics");
     return W.api.get("tags", { ttl: 20000 }).then(function (d) {
+      if (!current()) return;
       var hot = (d && d.hot) || [];
       $("#nw-topics").innerHTML = hot.length ? hot.slice(0, 14).map(function (t) {
         var p = num(t.pct);
@@ -3556,7 +3717,9 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     var n = Math.max(10, Math.min(60, limit || d.shown || 10));
     $("#nw-count").textContent = "总结加载中…";
     $("#nw-list").innerHTML = '<div class="w-empty"><strong>正在生成总结</strong><span>拉取最近两个时段的摘要</span></div>';
+    var current = W.poll.guard("digest");
     W.api.get("digest?limit=" + n, { ttl: force ? 0 : 300000 }).then(function (r) {
+      if (!current()) return;
       d.items = (r && r.items) || [];
       d.total = num(r && r.total, d.items.length);
       d.shown = d.items.length;
@@ -3581,7 +3744,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       var p = dgParse(it.content);
       var slot = it.slot === "pm" ? "晚" : "早";
       return '<article class="w-digest" data-day="' + esc(it.day || "") + '" data-slot="' + esc(it.slot || "") + '">' +
-        '<header><span class="d">' + esc(String(it.day || "").slice(5)) + " · " + slot + '</span><span class="k">' + esc(slot === "pm" ? "晚间总结" : "早间总结") + '</span><div class="w-spacer"></div><span class="t">' + esc(String(it.window_end || it.updated_at || "").slice(11, 16)) + '</span></header>' +
+        '<header><span class="d">' + esc(String(it.day || "").slice(5)) + " · " + slot + '</span><span class="k">' + esc(it.slot === "pm" ? "晚间总结" : "早间总结") + '</span><div class="w-spacer"></div><span class="t">' + esc(String(it.window_end || it.updated_at || "").slice(11, 16)) + '</span></header>' +
         (p.lead ? '<p class="lead">' + dgHtml(p.lead) + "</p>" : "") +
         p.secs.map(function (s) {
           return '<section class="dg-sec"><h4>' + esc(s.title) + (s.count != null ? '<span class="n">' + s.count + ' 条</span>' : "") + "</h4><ul>" +
@@ -3645,23 +3808,28 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     });
   }
 
-  /* ---------------- 轮询（按页可见 + 文档可见） ---------------- */
+  /* ---------------- 轮询（统一调度，见 web-api.js W.poll） ----------------
+     间隔与原来一致：行情/工作 5 秒、到点检查/资讯 15 秒。
+     统一调度负责：同任务在途不重叠、页面隐藏整表暂停、回前台合并补跑、
+     序号丢弃旧响应；这里只声明每个任务的间隔与生效条件。 */
+  function stopPoll() { W.poll.stop(); }
   function startPoll() {
-    setInterval(function () {
-      if (document.hidden) return;
-      if (S.view === "quotes") { W.api.drop(); loadQuotes(); }
-    }, 5000);
-    setInterval(function () {
-      if (document.hidden) return;
-      if (S.view === "work") loadWork();
-    }, 5000);
-    setInterval(function () {
-      checkDueTasks();
-    }, 15000);
-    setInterval(function () {
-      if (document.hidden) return;
-      if (S.view === "news" && S.news.filter !== "digest") loadNews();
-    }, 15000);
+    var awake = function () { return !W.__loginGateOn; };
+    W.poll.add("quotes", 5000, function () { return loadQuotes(true); },
+      { when: function () { return awake() && S.view === "quotes" && canView("quotes"); } });
+    W.poll.add("work", 5000, function () { return loadWork(); },
+      { when: function () {
+          if (!awake() || S.view !== "work") return false;
+          // 编辑器开着/正在输入时不全量重渲染，免得冲掉编辑状态
+          var ed = $("#wk-editor"), fm = $("#wk-fmode");
+          return !((ed && !ed.hidden) || (fm && !fm.hidden) || editable());
+        } });
+    W.poll.add("due", 15000, function () { checkDueTasks(); },
+      { when: awake });
+    W.poll.add("news", 15000, function () { return loadNews(); },
+      // 已翻到第 2 页以后不轮询重置分页；回到第 1 页/切换筛选时自然刷新
+      { when: function () { return awake() && S.view === "news" && S.news.filter !== "digest" && S.news.page <= 1; } });
+    W.poll.start();
   }
 
   /* ---------------- 键盘与顶栏 ---------------- */
@@ -3828,8 +3996,8 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       var b = e.target.closest("button"); if (!b) return;
       setWorkMode(b.dataset.m || "sch");
     });
-    $("#wk-new").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); openTaskEditor(null); } });
-    $("#wk-newbtn").addEventListener("click", function () { openTaskEditor(null); });
+    $("#wk-new").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); var v = e.target.value.trim(); openTaskEditor(null, v); e.target.value = ""; } });
+    $("#wk-newbtn").addEventListener("click", function () { var inp = $("#wk-new"); var v = inp.value.trim(); openTaskEditor(null, v); inp.value = ""; });
     var ed = $("#wk-editor");
     if (ed) {
       $("#wk-ed-x").addEventListener("click", closeTaskEditor);
@@ -3907,15 +4075,32 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       }).catch(function () { toast("有日程没删成功"); loadWork(); });
     });
     $("#w-fgo").addEventListener("click", function () {
-      focus.on = !focus.on;
-      if (focus.on) focus.timer = setInterval(tickFocus, 1000); else clearInterval(focus.timer);
+      if (focus.run && focus.on) {
+        // 暂停：记下冻结的剩余秒数，syncFocusRun 尊重它
+        var info = focusRunInfo(focus.run);
+        focus.pausedKey = focus.run.id + "|" + info.idx;
+        focus.pausedLeft = focus.left;
+        focus.on = false; clearInterval(focus.timer); focus.timer = 0;
+      } else if (focus.run && focus.pausedKey) {
+        // 继续：把 cur_start 往后挪暂停时长，服务端墙钟口径与剩余时间对齐
+        var used = Math.max(0, focus.total - focus.pausedLeft);
+        focus.pausedKey = "";
+        focus.on = true; focus.timer = setInterval(tickFocus, 1000);
+        W.api.patch("work/focus/runs/" + focus.run.id, { cur_start: bjtStamp(Date.now() - used * 1000).slice(0, 16) })
+          .catch(function () { toast("继续计时没同步上"); });
+      } else {
+        focus.on = !focus.on;
+        if (focus.on) focus.timer = setInterval(tickFocus, 1000); else clearInterval(focus.timer);
+      }
       paintFocus();
     });
     $$("#w-nav button").length || renderNav();
   }
 
   function setDensity(d) {
-    if (!d) return;
+    // 清理历史污染值（带引号累积）并白名单校验
+    try { d = JSON.parse(d); } catch (e) {}
+    if (["compact", "comfortable", "spacious"].indexOf(d) < 0) d = "comfortable";
     document.documentElement.setAttribute("data-w-density", d);
     write("web:density", d);
     $$("#w-density button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.d === d)); });
@@ -3940,13 +4125,14 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     if (!editable() && e.key === "/") { e.preventDefault(); openGlobalSearch(""); return; }
     if (e.key === "Escape") {
       if (pickOpen) { closePick(); return; }
-      closeMenu(); if (!$("#w-gs").hidden) closeGlobalSearch(); if (!$("#nw-reader").hidden) closeNewsReader(); if (!$("#wk-monthpick").hidden) { closeMonthPick(); return; } if (!$("#wk-choose").hidden) { $("#wk-choose").hidden = true; return; } if (!$("#wk-fmode").hidden) { closeFocusEditor(); return; } if (!$("#wk-daysheet").hidden) { closeDaySheet(); return; } if (!$("#wk-editor").hidden) closeTaskEditor(); if (!$("#wk-aipanel").hidden) closeWorkAi(); if (!$("#wk-sksub").hidden) { closeSkSub(); return; } if (!$("#wk-skset").hidden) closeShiftSettings(); return;
+      closeMenu(); if (!$("#w-gs").hidden) closeGlobalSearch(); if (!$("#nw-reader").hidden) closeNewsReader(); if (!$("#wk-monthpick").hidden) { closeMonthPick(); return; } if (!$("#wk-choose").hidden) { var ch = $("#wk-choose"); if (ch._chooseDone) ch._chooseDone(null); else ch.hidden = true; return; } if (!$("#wk-fmode").hidden) { closeFocusEditor(); return; } if (!$("#wk-daysheet").hidden) { closeDaySheet(); return; } if (!$("#wk-editor").hidden) closeTaskEditor(); if (!$("#wk-aipanel").hidden) closeWorkAi(); if (!$("#wk-sksub").hidden) { closeSkSub(); return; } if (!$("#wk-skset").hidden) closeShiftSettings(); return;
     }
   });
 
   function cycleDensity(dir) {
     var ds = ["compact", "comfortable", "spacious"];
     var cur = ds.indexOf(document.documentElement.getAttribute("data-w-density") || "comfortable");
+    if (cur < 0) cur = 1;
     setDensity(ds[Math.max(0, Math.min(2, cur + dir))]);
   }
   function editable() { return /INPUT|TEXTAREA|SELECT/.test((document.activeElement && document.activeElement.tagName) || ""); }
@@ -3984,7 +4170,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   }
 
   function gsRender(d, q) {
-    var stocks = d.stocks || [], news = d.news || [], notes = d.notes || [], marks = d.marks || [];
+    var stocks = canView("quotes") ? (d.stocks || []) : [], news = canView("news") ? (d.news || []) : [], notes = d.notes || [], marks = d.marks || [];
     $("#w-gs-info").textContent = "搜索「" + q + "」 · 个股 " + stocks.length + " · 新闻 " + news.length + " · 记录 " + notes.length + (marks.length ? " · 批注 " + marks.length : "");
     var sec = function (title, arr, html) {
       return '<div class="w-gs-sec"><div class="w-gs-h">' + title + ' <span class="w-sub">' + arr.length + "</span></div>" + html + "</div>";
@@ -4202,10 +4388,17 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
       btn.addEventListener("click", function (e) { e.stopPropagation(); openPick(el, btn); });
     });
   }
+  var pickMoT = 0;
   var pickMo = window.MutationObserver ? new MutationObserver(function (ms) {
     var hit = false;
-    ms.forEach(function (m) { if (m.addedNodes && m.addedNodes.length) hit = true; });
-    if (hit) setTimeout(function () { decoratePickers(); }, 80);
+    ms.forEach(function (m) {
+      if (!m.addedNodes) return;
+      Array.prototype.forEach.call(m.addedNodes, function (n) {
+        if (n.nodeType !== 1) return;
+        if (/^(SELECT|INPUT)$/.test(n.tagName) || (n.querySelector && n.querySelector("select, input[type=date], input[type=time]"))) hit = true;
+      });
+    });
+    if (hit) { clearTimeout(pickMoT); pickMoT = setTimeout(function () { decoratePickers(); }, 120); }
   }) : null;
 
   function boot() {
@@ -4229,7 +4422,7 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
     decoratePickers();
     if (pickMo) pickMo.observe(document.body, { childList: true, subtree: true });
     if (chartObs) chartObs.observe($("#q-wrap"));
-    ensureQuotes();
+    if (canView("quotes")) ensureQuotes();
     loadWork();          // 日程与班表首屏先拿到
     startPoll();
   }
@@ -4237,9 +4430,23 @@ news: { items: [], filter: "all", read: new Set(read("web:read", [])), page: 0, 
   function start() {
     W.api.session().then(function (s) {
       if (!s || !s.authed) return loginGate();
-      // /me 带 perms 与用户名：拿不到就按全开处理，不把主人挡在外面
-      return W.api.get("me", { ttl: 0 }).catch(function () { return null; }).then(function (me) {
+      W.__authed = true;
+      // 换账号检测：本地个人键属于上一个人就清掉
+      try {
+        var prevUid = localStorage.getItem("web:uid");
+        if (s.uid && prevUid && prevUid !== String(s.uid)) clearPersonalKeys();
+        if (s.uid) localStorage.setItem("web:uid", String(s.uid));
+      } catch (e) {}
+      return W.api.get("me", { ttl: 0 }).catch(function () {
+        return W.api.get("me", { ttl: 0 }).catch(function () { return null; });
+      }).then(function (me) {
+        if (me && me.must_change) return mustChangeGate();
         if (me && me.perms) W.perms = me.perms;
+        else {
+          // perms 拿不到按最小权限降级，不全开；刷新可重试
+          W.perms = { quotes: 0, news: 0 };
+          setTimeout(function () { toast("权限没取到，已按最小权限显示，刷新重试"); }, 600);
+        }
         if (me && me.username) W.user = me.username;
         document.body.className = "";
         W.__ok = true;

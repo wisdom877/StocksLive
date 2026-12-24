@@ -6,13 +6,13 @@
 <title>黄杨工作台 · 网页模式</title>
 <meta name="description" content="黄杨工作台网页模式：桌面化行情、工作、新闻与记录">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="web-tokens.css?v=8f31c2a470">
-<link rel="stylesheet" href="web-shell.css?v=8f31c2a470">
-<link rel="stylesheet" href="web-pages.css?v=8f31c2a470">
+<link rel="stylesheet" href="web-tokens.css?v=b0d558299d">
+<link rel="stylesheet" href="web-shell.css?v=cf733084a5">
+<link rel="stylesheet" href="web-pages.css?v=88c64c370a">
 <script>
 /* 首屏前定主题，避免白闪；键名一律 web: 前缀，不与两端冲突 */
 try { var t = localStorage.getItem("web:theme"); if (t) { try { t = JSON.parse(t); } catch (e2) {} if (t === "light" || t === "dark") document.documentElement.setAttribute("data-w-theme", t); } } catch (e) {}
-try { var d = localStorage.getItem("web:density"); if (d) document.documentElement.setAttribute("data-w-density", d); } catch (e) {}
+try { var d = localStorage.getItem("web:density"); if (d) { try { d = JSON.parse(d); } catch (e2) {} if (d === "compact" || d === "comfortable" || d === "spacious") document.documentElement.setAttribute("data-w-density", d); } } catch (e) {}
 </script>
 </head>
 <body data-w-view="quotes">
@@ -328,7 +328,7 @@ try { var d = localStorage.getItem("web:density"); if (d) document.documentEleme
   </div>
 
 
-<script src="web-api.js?v=8f31c2a470"></script>
-<script src="web.js?v=8f31c2a470"></script>
+<script src="web-api.js?v=c263776c71"></script>
+<script src="web.js?v=ad82ec78d1"></script>
 </body>
 </html>

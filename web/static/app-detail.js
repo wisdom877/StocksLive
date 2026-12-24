@@ -23,7 +23,7 @@ function paintSheetQuote(q) {
   paintQuoteDetail(q);
   const note = $("#sq-note");
   if (note) {
-    note.textContent = [q.stale ? "延迟" : "", q.source === "sina" ? "备用源" : ""]
+    note.textContent = [q.stale ? "延迟" : "", (q.source === "sina" || q.source === "eastmoney") ? "备用源" : ""]
       .filter(Boolean).join(" · ");
   }
 }
@@ -52,7 +52,9 @@ function startSheetQuote(code) {
   // 以前两路同时跑，同一标的每 3 秒白拿两份数据。
   const pollFallback = () => {
     if (sheetQuoteCode !== code || sheetQuoteTimer) return;
-    if (marketOpen()) sheetQuoteTimer = setInterval(() => { sheetQuoteTick(code); }, 3000);
+    // SSE 断了：3 秒轮询兜底，20 秒后试着重连 SSE（startSheetQuote 会先停轮询）
+    sheetQuoteTimer = setInterval(() => { sheetQuoteTick(code); }, 3000);
+    setTimeout(() => { if (sheetQuoteCode === code && sheetQuoteTimer) startSheetQuote(code); }, 20000);
   };
   if (typeof EventSource === "undefined") { pollFallback(); return; }
   try {
@@ -77,6 +79,7 @@ function startSheetQuote(code) {
     };
   } catch (err) {
     sheetEventSource = null;
+    pollFallback();
   }
 }
 
@@ -173,7 +176,7 @@ function openSheet(title, html) {
   // 待机层在最上面：弹层/提醒要出现时先把待机收掉，否则会开在看不见的下面
   if (typeof sbIsOn === "function" && sbIsOn()) sbClose(true);
   stopSheetQuote();
-  sheetCloseHook = null;
+  if (sheetCloseHook) { const h = sheetCloseHook; sheetCloseHook = null; try { h(); } catch (e) {} }
   const sh = $("#sheet");
   // 从全局搜索或新闻面板里打开（编辑记录/个股详情）时，弹层要压在上层全屏面板之上，
   // 否则看着就是「点了没反应」（新闻面板点搜索→点个股时，#gsearch 已先关掉，只剩 #digest）
@@ -312,7 +315,7 @@ function openStockNote(code) {
   const s = state.board.stocks.find((x) => x.code === code);
   if (!s) return;
   openSheet(
-    `${esc(s.name)} · ${s.code}`,
+    `${s.name} · ${s.code}`,
     `<div class="field"><label>备注（留空可清除）</label><textarea id="note-input" rows="6" placeholder="买入理由、盯盘要点、止损位…">${esc(s.note || "")}</textarea></div>
      <div class="sheet-actions">
        <button class="btn primary" id="note-save">保存</button>
@@ -348,7 +351,7 @@ function openStockAnalysis(code) {
   const s = state.board.stocks.find((x) => x.code === code);
   if (!s) return;
   const list = s.analysis || [];
-  openSheet(`${esc(s.name)} · 个股分析`,
+  openSheet(`${s.name} · 个股分析`,
     list.length ? list.map((a, i) => `<div class="ana-sheet-item${i ? " old" : ""}">
         <div class="ana-head"><b>${esc(a.label || "")}</b><span class="tiny muted">${i ? "历史" : "最新"}</span></div>
         <div class="ana-body">${fmtReport(a.content)}</div>
@@ -375,7 +378,7 @@ function openStockFocus(code) {
           <div class="ana-body">${fmtReport(a.content)}</div>
         </div>`).join("")}</div>`
     : (s.analysis === undefined ? "" : `<div class="tiny muted" style="margin:6px 2px 10px">这只股还没有报告分析（只分析持仓 + 优先级 A/B 的关注股）</div>`);
-  openSheet(`${esc(s.name)} · 关注`,
+  openSheet(`${s.name} · 关注`,
     `<div class="field"><label>关注（点保存后以手动为准）</label>
        <textarea id="focus-input" rows="4" maxlength="500" placeholder="例如：若冲高回落跌破 10.16 元，说明是分歧转一致失败">${esc(cur)}</textarea></div>
      <div class="tiny muted" style="margin:-4px 2px 8px;line-height:1.5">${hint}</div>
@@ -535,6 +538,7 @@ function bindOpenStock(box) {
 }
 
 function openAnyStock(code) {
+  if (!lazyReady(["tag"])) { ensureLazy(["tag"]).then(() => openAnyStock(code)).catch(lazyFailToast); return; }
   if (trackedOf(code)) openStock(code);
   else openHeatStock(code, stockNameOf(code) || code);
 }
@@ -544,7 +548,7 @@ function openStockTags(code) {
   const s = state.board.stocks.find((x) => x.code === code);
   if (!s) return;
   openSheet(
-    `${esc(s.name)} · ${s.code}`,
+    `${s.name} · ${s.code}`,
     `<div class="field"><label>自定义标签（可多个，逗号分隔）</label>${customTagsInput(s)}</div>
      <div class="sheet-actions">
        <button class="btn primary" id="ct-save">保存</button>
@@ -589,8 +593,7 @@ async function loadWindFundamentals(code) {
   if (!box) return;
   box.innerHTML = "";
   try {
-    const r = await fetch(`${API}/wind/fundamentals?code=${encodeURIComponent(code)}`, { cache: "no-store" });
-    const d = await r.json();
+    const d = await api(`wind/fundamentals?code=${encodeURIComponent(code)}`, { noRetry: true }, 15000);
     if (!d || !d.ok) return;
     const seriesRaw = (d.trend && d.trend.series) || [];
     // 缓存里可能还是旧顺序（旧 → 新）：按报告期倒序，最新一期必须在最前
@@ -1550,12 +1553,13 @@ function bindFundHoldBlock(code) {
 }
 
 function openFundSheet(code, name, opts = {}) {
+  if (!lazyReady(["tag"])) { ensureLazy(["tag"]).then(() => openFundSheet(code, name, opts)).catch(lazyFailToast); return; }
   markFund(code);
   const tracked = trackedOf(code);
   const s = state.board.stocks.find((x) => x.code === code);
   const nm = name || (s && s.name) || code;
   openSheet(
-    `${esc(nm)} · ${code}`,
+    `${nm} · ${code}`,
     `${stockTabsHtml("fund")}
      <div id="stock-tab-chart">
        <div class="sheet-quote"><span class="q" id="sq-price">${s && s.price ? Number(s.price).toFixed(4) : "—"}</span>
@@ -1608,6 +1612,7 @@ function openFundSheet(code, name, opts = {}) {
 }
 
 function openStock(code) {
+  if (!lazyReady(["tag"])) { ensureLazy(["tag"]).then(() => openStock(code)).catch(lazyFailToast); return; }
   const s = state.board.stocks.find((x) => x.code === code);
   if (!s) return;
   if (isFundCode(code) || s.source === "fund_nav") return openFundSheet(code, s.name);
@@ -1615,7 +1620,7 @@ function openStock(code) {
   const glb = !etf && isGlobalCode(code);
   const mode = etf ? "etf" : glb ? "global" : "";
   openSheet(
-    `${esc(s.name)} · ${s.code}`,
+    `${s.name} · ${s.code}`,
     `${stockTabsHtml(etf)}
      <div id="stock-tab-chart">
        <div class="sheet-quote"><span class="q" id="sq-price">${px(s.price)}</span>

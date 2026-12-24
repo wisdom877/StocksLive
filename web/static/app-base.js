@@ -6,6 +6,153 @@ if (typeof window.wkNativeAlarm !== "function") {
 const API = "api/v1";
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+/* ---------- 分区懒加载（性能批次1） ----------
+   首屏只同步加载 base/detail/trend/chart/boot（boot() 在 chart 里调用，
+   持仓首屏的分段切换在 trend、个股弹层在 detail，都是首屏立即依赖）。
+   note/tag/work/standby 改为动态注入：空闲时按原顺序预取，
+   用户先点到对应页面/功能时由各入口 ensureLazy 等它到位再继续，
+   保证全局函数依赖顺序与原来整包加载一致（note→tag、work→standby）。 */
+const LAZY_PARTS = { note: "app-note.js", tag: "app-tag.js", work: "app-work.js", standby: "app-standby.js" };
+const LAZY_DEPS = { note: ["note"], tag: ["note", "tag"], work: ["work"], standby: ["work", "standby"] };
+const _lazyState = {};   // name -> { status: "loading"|"done", promise }
+function lazyReady(names) {
+  return (names || []).every((n) => (LAZY_DEPS[n] || [n]).every(
+    (d) => _lazyState[d] && _lazyState[d].status === "done"));
+}
+function _lazyScriptUrl(file) {
+  // 版本号与首屏分区同源（服务端注入的整包哈希）：任一分区改了整包版本就变，
+  // 懒加载文件照样吃 immutable 长缓存，不会拿到旧分区配新首屏。
+  const tag = document.querySelector("script[data-app]");
+  const m = tag && /[?&]v=([\w.-]+)/.exec(tag.src || "");
+  return "static/" + file + (m ? "?v=" + m[1] : "");
+}
+function _onLazyLoaded(name) {
+  // 分区到位后补上首屏阶段被守卫跳过的同步动作
+  try {
+    if (name === "tag") {
+      if (typeof syncFollowButtons === "function") syncFollowButtons();
+      if (typeof syncHoldButtons === "function") syncHoldButtons();
+      ["hold", "watch"].forEach((b) => {
+        const box = document.getElementById(b + "-tags");
+        if (box && typeof bindTagLongPress === "function") bindTagLongPress(box, b);
+      });
+    }
+    if (name === "work") {
+      if (typeof renderFocus === "function" && state && state.focusItems) renderFocus(state.focusItems);
+      if (typeof wkRenderNext === "function") wkRenderNext();
+    }
+    if (name === "standby" && typeof window.sbForeground === "function" && !window.__wkHoldResumeHooked) {
+      // app-boot 里给 sbForeground 套 wkHoldResume 的那层：standby 晚到，这里补套
+      window.__wkHoldResumeHooked = true;
+      const sbFg = window.sbForeground;
+      window.sbForeground = function () {
+        const r = sbFg.apply(this, arguments);
+        try { if (typeof window.wkHoldResume === "function") window.wkHoldResume(); } catch (e) { /* 同 boot */ }
+        return r;
+      };
+    }
+  } catch (e) { /* 补同步失败不挡分区本身可用 */ }
+}
+function loadLazyPart(name) {
+  const st = _lazyState[name];
+  if (st && st.status === "done") return Promise.resolve();
+  if (st && st.promise) return st.promise;   // 并发入口合并到同一次注入
+  const promise = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = _lazyScriptUrl(LAZY_PARTS[name]);
+    s.onload = () => { _lazyState[name] = { status: "done", promise: null }; _onLazyLoaded(name); resolve(); };
+    s.onerror = () => { delete _lazyState[name]; s.remove(); reject(new Error("分区加载失败：" + name)); };
+    document.body.appendChild(s);
+  });
+  _lazyState[name] = { status: "loading", promise };
+  return promise;
+}
+function ensureLazy(names) {
+  const want = new Set();
+  (names || []).forEach((n) => (LAZY_DEPS[n] || [n]).forEach((d) => want.add(d)));
+  // 固定按原整包顺序串行注入，依赖顺序不乱
+  return ["note", "tag", "work", "standby"].filter((n) => want.has(n))
+    .reduce((p, n) => p.then(() => loadLazyPart(n)), Promise.resolve());
+}
+function lazyFailToast() { try { toast("功能加载失败，检查网络后重试"); } catch (e) {} }
+/* 空闲预取：首屏画完、主线程闲下来就把其余分区补齐，之后切页与原来无异；
+   最迟 2.5 秒也开始（闹钟布防/待机恢复不能无限等空闲）。 */
+(function scheduleLazyPrefetch() {
+  const go = () => { ensureLazy(["note", "tag", "work", "standby"]).catch(() => {}); };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(go, { timeout: 2500 });
+  else setTimeout(go, 1200);
+})();
+/* 壳在分区到位前推来的回调先攒最后一帧，分区到了再补放（与 wkNativeAlarm 的队列同思路） */
+[["sbHrSample", "standby"], ["sbBattery", "standby"], ["sbHealthSnapshot", "standby"],
+ ["sbHealthState", "standby"], ["sbMusicTracks", "standby"], ["sbMusicLib", "standby"],
+ ["sbMusicSongs", "standby"], ["sbHrScan", "standby"], ["sbForeground", "standby"],
+ ["wkToneResult", "work"], ["wkNativeState", "work"], ["wkNativeMinute", "work"],
+ ["wkAlarmAction", "work"], ["wkLagWatch", "work"]].forEach(([fn, part]) => {
+  if (typeof window[fn] === "function") return;
+  const stub = function () {
+    const args = arguments;
+    ensureLazy([part]).then(() => {
+      if (typeof window[fn] === "function" && window[fn] !== stub) {
+        try { window[fn].apply(null, args); } catch (e) {}
+      }
+    }).catch(() => {});
+  };
+  window[fn] = stub;
+});
+/* 首屏可达、但处理器在懒分区里的两个入口：分区没到时先加载再执行 */
+document.addEventListener("click", (e) => {
+  const seg = e.target && e.target.closest && e.target.closest("#watch-seg button");
+  if (seg && !lazyReady(["tag"])) {
+    const tab = seg.dataset.tab;
+    const same = typeof state !== "undefined" && state.watchTab === tab;
+    ensureLazy(["tag"]).then(() => {
+      setWatchTab(tab);
+      if (same) refreshPane(tab === "trend" ? "trend" : tab === "tag" ? "tag" : "watch");
+    }).catch(lazyFailToast);
+    return;
+  }
+  if (e.target && e.target.closest && e.target.closest("#top-mid") && !lazyReady(["standby"])) {
+    ensureLazy(["standby"]).catch(lazyFailToast);
+  }
+});
+/* --topbar-h 原由 app-tag 的 syncChrome 首帧写入；tag 懒加载后首帧先在这里对齐，
+   tag 到位后仍由它自己的 resize/orientation 监听维护，数值口径不变。 */
+try {
+  const _tb = document.querySelector(".topbar");
+  if (_tb) document.documentElement.style.setProperty("--topbar-h", _tb.offsetHeight + "px");
+} catch (e) {}
+
+/* 覆盖层（新闻/搜索/详情弹层）打开时锁住底层页面滚动：iOS 上必须用 body 固定 + 记录偏移，
+   否则手势会把背后的列表滚走，而覆盖层里的内容不动。
+   用 owner 集合计数，嵌套打开（新闻里再开个股详情）不会互相解锁。
+   （性能批次1 从 app-tag 上移到 base：个股弹层/全局搜索首屏就要用，不能等 tag 懒加载。） */
+const _pageLocks = new Set();
+let _pageLockY = 0;
+function lockPageScroll(on, owner = "page") {
+  const b = document.body;
+  const de = document.documentElement;
+  if (on) {
+    if (_pageLocks.size === 0) {
+      _pageLockY = window.scrollY || window.pageYOffset || 0;
+      b.style.top = `-${_pageLockY}px`;
+      try { window.scrollTo(0, 0); } catch (e) {}
+    }
+    _pageLocks.add(owner);
+  } else {
+    _pageLocks.delete(owner);
+    if (_pageLocks.size === 0) {
+      b.style.top = "";
+      const y = _pageLockY;
+      window.scrollTo(0, y);
+      requestAnimationFrame(() => window.scrollTo(0, y));
+      setTimeout(() => { if (_pageLocks.size === 0) window.scrollTo(0, y); }, 120);
+    }
+  }
+  const locked = _pageLocks.size > 0;
+  b.classList.toggle("scroll-lock", locked);
+  de.classList.toggle("scroll-lock", locked);
+}
+
 
 /* ── 外观：跟随系统 / 浅色 / 深色 ─────────────────────────────
    以前主题完全挂在 prefers-color-scheme 上，WebView 不上报这个信号时就「切了没反应」。
@@ -58,15 +205,19 @@ function openGlassSheet() {
 }
 /* GLASS:END */
 
-/* 修改访问密码：先验原密码，再写新密码；成功后当前会话继续有效 */
-function openPasswordSheet() {
-  openSheet("修改密码", `<form id="pw-form" class="pw-form" autocomplete="off">
-    <div class="field"><label>原密码</label><input id="pw-old" type="password" autocomplete="current-password" placeholder="先验证当前密码" required></div>
+/* 修改访问密码：先验原密码，再写新密码；当前设备另发新会话保持登录，
+   其他设备的旧会话（含旧版 cookie）全部失效、需重新登录（A-11）。
+   mustChange 模式（A-09 前端接线）：临时口令首次登录强制改密——
+   无取消按钮、说明改完才能继续用，成功后重新 boot 拉数据。 */
+function openPasswordSheet(opts) {
+  const mustChange = !!(opts && opts.mustChange);
+  openSheet(mustChange ? "首次登录请修改密码" : "修改密码", `<form id="pw-form" class="pw-form" autocomplete="off">
+    <div class="field"><label>${mustChange ? "临时密码" : "原密码"}</label><input id="pw-old" type="password" autocomplete="current-password" placeholder="${mustChange ? "输入管理员给的临时密码" : "先验证当前密码"}" required></div>
     <div class="field"><label>新密码</label><input id="pw-new" type="password" autocomplete="new-password" placeholder="至少 8 位" required></div>
     <div class="field"><label>确认新密码</label><input id="pw-confirm" type="password" autocomplete="new-password" placeholder="再输一次" required></div>
     <p class="pw-err" id="pw-err"></p>
-    <p class="pw-note">改完不用重新登录，新密码下次登录时生效。</p>
-    <div class="sheet-actions"><button type="button" class="btn ghost" data-close>取消</button><button type="submit" class="btn primary" id="pw-save">保存</button></div>
+    <p class="pw-note">${mustChange ? "这是临时密码，改完才能继续使用。" : "当前设备保持登录；其他设备的旧登录将失效，需要用新密码重新登录。"}</p>
+    <div class="sheet-actions">${mustChange ? "" : `<button type="button" class="btn ghost" data-close>取消</button>`}<button type="submit" class="btn primary" id="pw-save">保存</button></div>
   </form>`);
   setTimeout(() => { try { $("#pw-old").focus(); } catch (e) {} }, 80);
   $("#pw-form").addEventListener("submit", async (e) => {
@@ -85,12 +236,27 @@ function openPasswordSheet() {
       try { document.activeElement && document.activeElement.blur(); } catch (e) {}
       closeSheet();
       toast("密码已更新");
+      // 强制改密前 boot 被 403 拦下没拉到数据，改完重新走一遍启动
+      if (mustChange && typeof boot === "function") boot().catch(() => {});
     } catch (ex) {
       err.textContent = ex.message || "修改失败";
       btn.disabled = false;
       btn.textContent = "保存";
     }
   });
+}
+/* A-09 前端接线：后端对 must_change 账号除改密/登出/查自己外一律 403
+   code=must_change。任一接口撞到就引导改密（弹层已开着不重复弹，
+   5 秒节流防轮询连环触发；关掉弹层后下一次 403 还会再引导）。 */
+let __mustChangeAt = 0;
+function promptMustChange() {
+  if (document.querySelector("#pw-form")) return;
+  const now = Date.now();
+  if (now - __mustChangeAt < 5000) return;
+  __mustChangeAt = now;
+  try { showApp(); } catch (e) {}
+  toast("首次登录请先修改密码");
+  openPasswordSheet({ mustChange: true });
 }
 /* 有些 WebView 不派发 prefers-color-scheme 的 change 事件，切了系统外观页面就一直停在旧色。
    这里在「跟随系统」时自己做兜底：回到前台时对齐一次，平时每 2 秒比一次，不一致才重算。 */
@@ -249,6 +415,17 @@ const state = {
 /* ---------- helpers ---------- */
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+/* URL 协议白名单：新闻/封面/外链等外部数据进 href/style/window.open 前统一过这里，
+   javascript:/data:/file: 等一律返回空串，调用方据此不渲染链接（C-02/C-03）。 */
+function safeUrl(u, extraSchemes) {
+  const s = String(u ?? "").trim();
+  if (!s) return "";
+  try {
+    const url = new URL(s, location.href);
+    const ok = ["http:", "https:"].concat(extraSchemes || []);
+    return ok.includes(url.protocol) ? url.href : "";
+  } catch (e) { return ""; }
 }
 function num(v, d = 2) {
   if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return "—";
@@ -489,6 +666,7 @@ async function api(path, opts = {}, timeout = 15000) {
 }
 
 async function _apiOnce(path, opts = {}, timeout = 15000) {
+  path = String(path).replace(/^\/+/, ""); // 归一化：api("/release") 不再拼出 api/v1//release
   const method = (opts.method || "GET").toUpperCase();
   const isGet = method === "GET";
   const idem = isGet || !!opts.idempotent;
@@ -516,7 +694,18 @@ async function _apiOnce(path, opts = {}, timeout = 15000) {
       });
     } catch (e) {
       clearTimeout(tid);
-      lastErr = new Error(e.name === "AbortError" ? "网络超时，请重试" : "网络错误");
+      lastErr = new Error(e && e.name === "AbortError" ? "网络超时，请重试" : "网络错误");
+      if (i + 1 < tries) { await new Promise((ok) => setTimeout(ok, i === 0 ? 800 : 2400)); continue; }
+      if (!isGet) logErr(`write:${path}`, lastErr);
+      throw lastErr;
+    }
+    // 超时要覆盖 body 读取：响应头到了但 body 卡住时同样 abort，别让 promise 无限悬挂
+    let data;
+    try {
+      data = r.status === 304 ? null : await r.json().catch((e) => { if (e && e.name === "AbortError") throw e; return {}; });
+    } catch (e) {
+      clearTimeout(tid);
+      lastErr = new Error(e && e.name === "AbortError" ? "网络超时，请重试" : "网络错误");
       if (i + 1 < tries) { await new Promise((ok) => setTimeout(ok, i === 0 ? 800 : 2400)); continue; }
       if (!isGet) logErr(`write:${path}`, lastErr);
       throw lastErr;
@@ -530,9 +719,15 @@ async function _apiOnce(path, opts = {}, timeout = 15000) {
       if (cached) return cached.data;
       throw new Error("缓存状态异常，请刷新重试");
     }
-    const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const err = new Error(data.error || data.detail || `请求失败（${r.status}）`);
+      // 多用户权限位：新账号没开行情/新闻时后端回 403，别让页面满屏「获取失败」
+      const code = String(data.code || "");
+      const friendly = code === "perm_quotes" ? "该账号未开通行情页面"
+        : code === "perm_news" ? "该账号未开通新闻页面"
+        : (data.error || data.detail || `请求失败（${r.status}）`);
+      const err = new Error(friendly);
+      err.code = code; err.status = r.status;
+      if (code === "must_change" && path !== "password") promptMustChange();
       if (!isGet) logErr(`write:${path}`, err);
       throw err;
     }
@@ -561,14 +756,86 @@ function hideSplash() {
     setTimeout(() => { if (sp.parentNode) sp.remove(); }, 480);
   }, left);
 }
+/* 退出/401 统一 teardown：关弹层/搜索/待机，停 SSE 与长期定时器，清内存缓存与个人本地键。
+   否则 sheet 盖在登录页上、旧账号数据留在本地，下一个账号首屏就看到（C-04/C-12/C-42）。 */
+const PERSONAL_KEYS = ["astock.boot.v1", "wkSeen", "wkStepDone", "wkStepDoneSrv", "wkAutoRun",
+  "sbMuHist", "gs.recent.v1", "tagPurity"];
+function clearPersonalData() {
+  try { PERSONAL_KEYS.forEach((k) => localStorage.removeItem(k)); } catch (e) {}
+  try { _memo.clear(); _httpCache.clear(); _inflightGet.clear(); } catch (e) {}
+  if (typeof fundProfileMemo !== "undefined") { try { fundProfileMemo.clear(); } catch (e) {} }
+}
+function teardownSession() {
+  stopPoll();
+  if (typeof autoNoteTimer !== "undefined" && autoNoteTimer) { clearInterval(autoNoteTimer); autoNoteTimer = null; }
+  try { if (typeof closeSheet === "function") closeSheet(); } catch (e) {}
+  try { if (typeof sbClose === "function" && typeof sbIsOn === "function" && sbIsOn()) sbClose(true); } catch (e) {}
+  try { if (typeof closeDigestPanel === "function") closeDigestPanel(); } catch (e) {}
+  try { if (typeof stopSheetQuote === "function") stopSheetQuote(); } catch (e) {}
+  try { if (typeof stopKlineTimer === "function") stopKlineTimer(); } catch (e) {}
+  try { if (typeof stopInboxPoll === "function") stopInboxPoll(); } catch (e) {}
+  try { if (typeof ttsStop === "function") ttsStop(); } catch (e) {}
+  if (state.klineTimer) { clearInterval(state.klineTimer); state.klineTimer = null; }
+  ["#sheet", "#gsearch", "#digest"].forEach((sel) => { const el = $(sel); if (el) el.classList.add("hidden"); });
+  document.body.classList.remove("sheet-open", "digest-open", "gsearch-open");
+  stopPoll(); // closeSheet 可能 schedulePoll，teardown 后再停一次，登录页不轮询
+  clearPersonalData();
+}
 function showLogin() {
   if (window.__bootGuard) { clearTimeout(window.__bootGuard); try { sessionStorage.removeItem("bootReload"); } catch (e) {} }
   hideSplash();
+  teardownSession();
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
-  stopPoll();
-  setTimeout(() => { try { ($("#user") && $("#user").value === "" ? $("#user") : $("#pw")).focus(); } catch (e) {} }, 120);
+  wkLoginShellUi();
 }
+
+/* 安卓返回键：壳先问前端关顶层浮层，关了返回 true，没浮层才走历史/退出 */
+window.wkBack = function () {
+  try {
+    const vis = (sel) => { const el = $(sel); return el && !el.classList.contains("hidden"); };
+    if (vis("#sheet2") && typeof closeSubSheet === "function") { closeSubSheet(); return true; }
+    if (vis("#sheet") && typeof closeSheet === "function") { closeSheet(); return true; }
+    if (vis("#gsearch")) { $("#gsearch").classList.add("hidden"); return true; }
+    if (vis("#digest") && typeof closeDigestPanel === "function") { closeDigestPanel(); return true; }
+    if (typeof sbIsOn === "function" && sbIsOn() && typeof sbClose === "function") { sbClose(); return true; }
+  } catch (e) {}
+  return false;
+};
+
+/* 安卓/iOS 壳的登录页：光一个密码框看不出要填「账户密钥」。
+   壳内补一行说明 + 一个「账户 · 填写密钥」入口，填完回来自动重试登录。 */
+function wkLoginShellUi() {
+  try {
+    if (!window.__wkShell) return;
+    const form = $("#login-form");
+    if (!form || form.dataset.shellUi === "1") return;
+    form.dataset.shellUi = "1";
+    const pw = $("#pw");
+    if (pw) pw.placeholder = "账户密钥（或访问密码）";
+    const tip = document.createElement("p");
+    tip.textContent = "首次使用：点下方「账户 · 填写密钥」，保存后会自动登录";
+    tip.style.cssText = "font-size:12.5px;line-height:1.55;color:#8a8a8e;margin:0 2px 10px;text-align:center";
+    form.insertBefore(tip, pw ? pw : form.firstChild);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "auth-btn";
+    btn.textContent = "账户 · 填写密钥";
+    btn.style.cssText = "margin-top:10px;background:transparent;color:inherit;box-shadow:none;border:1px solid rgba(127,127,127,.32)";
+    btn.onclick = () => { try { if (window.Native && window.Native.account) window.Native.account(); } catch (e) {} };
+    form.appendChild(btn);
+  } catch (e) {}
+}
+
+/* 从账户页回前台：还在登录页就再用一次 cookie 试试，能进就进 */
+document.addEventListener("visibilitychange", () => {
+  try {
+    if (document.hidden || !window.__wkShell) return;
+    const lg = $("#login");
+    if (!lg || lg.classList.contains("hidden")) return;
+    api("session").then((d) => { if (d && d.authed) boot(); }).catch(() => {});
+  } catch (e) {}
+});
 function showApp() {
   if (window.__bootGuard) { clearTimeout(window.__bootGuard); try { sessionStorage.removeItem("bootReload"); } catch (e) {} }
   hideSplash();
@@ -580,17 +847,14 @@ $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("#login-err").textContent = "";
   try {
-    const who = ($("#user") || {}).value ? $("#user").value.trim() : "";
-    const body = { password: $("#pw").value };
-    if (who) body.username = who;
-    const r = await api("login", { method: "POST", body });
+    const d = await api("login", { method: "POST", body: { password: $("#pw").value } });
     $("#pw").value = "";
-    $("#user") && ($("#user").value = "");
-    if (r && r.must_change) toast("这是首次登录，记得在「更多 → 修改密码」里换成自己的密码");
-    if (r && r.perms) applyPerms(r.perms);
+    // 临时口令登录：先引导改密，boot 会被后端 403 拦下，改完再 boot
+    if (d && d.must_change) { showApp(); promptMustChange(); return; }
     await boot();
   } catch (err) {
-    $("#login-err").textContent = err.message;
+    const msg = err && err.message ? err.message : "登录失败";
+    $("#login-err").textContent = window.__wkShell ? msg + "（安卓：请点「账户 · 填写密钥」核对密钥）" : msg;
   }
 });
 $("#logout").addEventListener("click", async () => {
@@ -604,7 +868,9 @@ const TRASH_ORDER = [["stock", "个股"], ["note", "记录"], ["news", "新闻"]
 $("#trash").addEventListener("click", () => openTrash().catch((e) => toast(e.message)));
 
 async function openTrash() {
-  const d = await api("trash").catch(() => ({ items: [] }));
+  let d;
+  try { d = await api("trash"); }
+  catch (e) { openSheet("回收站", `<div class="empty">回收站读取失败，稍后再试</div>`); return; }
   renderTrash(d.items || [], d.days || state.trashDays || 7);
 }
 
@@ -637,10 +903,21 @@ function renderTrash(items, days = state.trashDays || 7) {
       b.disabled = true;
       try {
         const r = await api(`trash/${b.dataset.restore}/restore`, { method: "POST", idempotent: true });
+        if (r && (r.conflict || r.ok === false)) {
+          // 冲突：已有同名条目，未恢复，条目仍在回收站（兼容旧后端 200 形状）
+          toast("已有同名条目，未恢复（回收站里仍保留）");
+          await openTrash();
+          return;
+        }
         toast(`已恢复：${r.title || ""}`);
         await refreshAfterRestore(r.kind);
         await openTrash();
-      } catch (e) { toast(e.message); b.disabled = false; }
+      } catch (e) {
+        if (e && e.code === "trash_conflict") {
+          toast("已有同名条目，未恢复（回收站里仍保留）");
+          await openTrash().catch(() => { b.disabled = false; });
+        } else { toast(e.message); b.disabled = false; }
+      }
     };
   });
   $$("#sheet [data-purge]").forEach((b) => {
@@ -667,6 +944,10 @@ function renderTrash(items, days = state.trashDays || 7) {
   };
 }
 
+/* 北京时间今天（YYYY-MM-DD）：created_at 等服务端时间是北京墙钟，判「今天」不能用设备本地日期 */
+function bjToday() {
+  return new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+}
 function bjTime(s) {
   if (!s) return "";
   const t = new Date(s.replace(" ", "T") + "Z");
@@ -676,7 +957,7 @@ function bjTime(s) {
 
 async function refreshAfterRestore(kind) {
   if (kind === "stock") await loadBoard(true).catch(() => {});
-  else if (kind === "note") { await loadNotes().catch(() => {}); await loadBoard(true).catch(() => {}); }
+  else if (kind === "note") { await ensureLazy(["note", "tag"]).then(() => loadNotes()).catch(() => {}); await loadBoard(true).catch(() => {}); }
   else if (kind === "news" || kind === "report") { await loadFeed(true).catch(() => {}); }
 }
 
@@ -731,6 +1012,9 @@ let autoNoteTimer = null;
 function watchAutoNotes() {
   if (autoNoteTimer) return;
   autoNoteTimer = setInterval(async () => {
+    if (state.view !== "note" || !$("#login").classList.contains("hidden")) {
+      clearInterval(autoNoteTimer); autoNoteTimer = null; return;
+    }
     const ae = document.activeElement;
     if (ae && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) return;
     const sh = $("#sheet");
@@ -740,7 +1024,7 @@ function watchAutoNotes() {
       const items = (d && (d.items || d.notes)) || [];
       const newest = items.reduce((m, n) => Math.max(m, Number(n.id) || 0), 0);
       const cur = (state.notes || []).reduce((m, n) => Math.max(m, Number(n.id) || 0), 0);
-      if (newest > cur) { await loadNotes(); toast("已同步新的自动记录"); }
+      if (newest > cur) { await ensureLazy(["note", "tag"]); await loadNotes(); toast("已同步新的自动记录"); }
     } catch (e) { /* 静默失败 */ }
   }, 180000);
 }
@@ -751,7 +1035,7 @@ function openTopPage(v) {
   if (v === "note") watchAutoNotes();
   if (state.view === v) {
     // 新闻面板压在同一页上时，先收起面板露出这一页，别把整页关掉
-    if (dgOpen) closeDigestPanel();
+    if (dgOpen) { if (typeof closeDigestPanel === "function") closeDigestPanel(); }
     else closeTopPage(v);
     return false;
   }
@@ -808,10 +1092,19 @@ function restoreDigest(s) {
   schedulePoll();
 }
 function isWatchPane() { return state.view === "hold" && state.holdTab === "watch"; }
+let _viewSeq = 0;
 function setView(v) {
   if (v === "watch") { activateView("hold"); setHoldTab("watch"); return; }
+  // 工作/记录页的渲染在懒分区里：没到位先等它（已到位走同步老路，不改变时序）
+  const need = v === "work" ? ["work"] : v === "note" ? ["note", "tag"] : null;
+  if (need && !lazyReady(need)) {
+    const tok = ++_viewSeq;
+    ensureLazy(need).then(() => { if (tok === _viewSeq) setView(v); }).catch(lazyFailToast);
+    return;
+  }
+  _viewSeq++;
   // 切页时退出标签排序模式（顺序在松手时已存，这里只负责关掉抖动）
-  closeDigestPanel();
+  if (typeof closeDigestPanel === "function") closeDigestPanel();
   if (state.tagSorting) exitTagSort(state.tagSorting, "", true);
   // 从全局搜索点进来也算一次跳转，先关搜索层
   closeGlobalSearch({ keepInput: true });
@@ -819,7 +1112,9 @@ function setView(v) {
   if (v === "feed") loadFeed().catch(() => {});
   if (v === "hold") {
     if (state.holdTab === "market") { if (state.mktTab === "hot") loadHot().catch(() => {}); else loadMarket(); }
-    else if (state.holdTab === "watch") (state.watchTab === "trend" ? loadTrend(false, state.trendDate) : loadBoard().catch(() => {}));
+    else if (state.holdTab === "watch") (state.watchTab === "trend"
+      ? ensureLazy(["tag"]).then(() => loadTrend(false, state.trendDate)).catch(() => {})
+      : loadBoard().catch(() => {}));
     else loadBoard().catch(() => {});
   }
   if (v === "work") { renderWork(); loadWork().catch(() => {}); }
@@ -844,9 +1139,10 @@ async function refreshPane(scope) {
     if (scope === "analysis") { await loadAnalysis(true); toast("已刷新"); return; }
     if (scope === "hot") { await loadHot(true, true); toast("已刷新为实时数据"); return; }
     if (scope === "watch") { _memo.delete("board"); await loadBoard(); toast("已刷新"); return; }
-    if (scope === "trend") { await loadTrend(true, state.trendDate); toast("已刷新"); return; }
+    if (scope === "trend") { await ensureLazy(["tag"]); await loadTrend(true, state.trendDate); toast("已刷新"); return; }
     // if (scope === "heat") { await loadHeat(state.heatSrc, true); toast("已刷新"); return; }   // 热度榜已下线
     if (scope === "tag") {
+      await ensureLazy(["tag"]);
       const box = $("#tag-chips");
       if (box) delete box.dataset.ready;
       await loadTagPick();
@@ -855,7 +1151,7 @@ async function refreshPane(scope) {
       toast("已刷新");
       return;
     }
-    if (scope === "note") { _memo.delete("notes"); await loadNotes(); toast("已刷新"); return; }
+    if (scope === "note") { _memo.delete("notes"); await ensureLazy(["note", "tag"]); await loadNotes(); toast("已刷新"); return; }
   } catch (e) { toast(`刷新失败：${e.message}`); }
 }
 
@@ -1041,8 +1337,8 @@ $$(".tabbar button").forEach((b) => {
 /* 入口互换：底部「新闻」打开 / 再点收起总结面板，顶栏「记录」直达记录页 */
 $("#tab-news").addEventListener("click", () => {
   const box = $("#digest");
-  if (box && !box.classList.contains("hidden")) closeDigestPanel();
-  else openDigestPanel();
+  if (box && !box.classList.contains("hidden")) { if (typeof closeDigestPanel === "function") closeDigestPanel(); }
+  else ensureLazy(["note", "tag"]).then(() => openDigestPanel()).catch(lazyFailToast);
 });
 /* 记录：再点一次顶栏 ✎ 关闭，回到打开前的页面 */
 $("#btn-notes").addEventListener("click", () => openTopPage("note"));
@@ -1264,7 +1560,7 @@ function reportCards(txt) {
 }
 
 async function loadFeed(silent) {
-  loadDigests().catch(() => {});
+  ensureLazy(["note", "tag"]).then(() => loadDigests()).catch(() => {});
   const hit = !silent && memoFresh("feed", liveTtl(30000));
   if (hit) {
     if (state.feed !== hit) applyFeed(hit);
@@ -1319,7 +1615,7 @@ function applyFeed(d) {
   // 需关注 = 关键日程（可编辑） + 你自己添加的条目
   state.focusItems = d.focus || [];
   if (typeof d.saved_count === "number") state.favCount = d.saved_count;
-  renderFocus(state.focusItems);
+  if (typeof renderFocus === "function") renderFocus(state.focusItems);
 
   // 实时新闻：日期选择（默认今天；已选跨天区间时 liveDay 为空，别被 feed 重置回今天）
   if ((d.live_days || []).length) state.liveDays = d.live_days;
@@ -1376,13 +1672,13 @@ if (calBtn) calBtn.addEventListener("click", () => {
   const dgOpen = !!(dg && !dg.classList.contains("hidden"));
   if (state.view === "feed" && state.infoTab === "focus") {
     // 新闻面板压在日程页上：先收起面板，仍留在日程页
-    if (dgOpen) closeDigestPanel();
+    if (dgOpen) { if (typeof closeDigestPanel === "function") closeDigestPanel(); }
     else closeTopPage("feed");
     return;
   }
   // 已在日程页只是切到「需关注」时，不用改返回目标
   if (state.view !== "feed") openTopPage("feed");
-  else if (dgOpen) closeDigestPanel();
+  else if (dgOpen) { if (typeof closeDigestPanel === "function") closeDigestPanel(); }
   setInfoTab("focus");
 });
 const infoSeg = $("#info-seg");
@@ -1470,15 +1766,15 @@ function renderHot() {
     : "";
 
   let html = `<div class="hot-tot">
-      <div class="cell"><div class="v up">${totals.total ?? "—"}</div><div class="k">涨停</div></div>
-      <div class="cell"><div class="v">${totals.lian ?? "—"}</div><div class="k">连板</div></div>
-      <div class="cell"><div class="v">${totals.max_board ?? "—"}</div><div class="k">最高板</div></div>
-      <div class="cell"><div class="v">${totals.zhaban_rate != null ? totals.zhaban_rate + "%" : "—"}</div><div class="k">炸板率</div></div>
+      <div class="cell"><div class="v up">${totals.total != null ? Number(totals.total) || 0 : "—"}</div><div class="k">涨停</div></div>
+      <div class="cell"><div class="v">${totals.lian != null ? Number(totals.lian) || 0 : "—"}</div><div class="k">连板</div></div>
+      <div class="cell"><div class="v">${totals.max_board != null ? Number(totals.max_board) || 0 : "—"}</div><div class="k">最高板</div></div>
+      <div class="cell"><div class="v">${totals.zhaban_rate != null ? num(totals.zhaban_rate, 1) + "%" : "—"}</div><div class="k">炸板率</div></div>
     </div>
     <div class="hot-note">${[
       esc(amNote),
       totals.max_name ? `最高板 ${esc(totals.max_name)}` : "",
-      totals.zhaban != null ? `炸板 ${totals.zhaban} 家` : "",
+      totals.zhaban != null ? `炸板 ${Number(totals.zhaban) || 0} 家` : "",
     ].filter(Boolean).join(" · ")}</div>
     ${flowHtml}`;
 
@@ -1510,7 +1806,7 @@ function renderHot() {
         }
       }
       const pct = (x.pct === null || x.pct === undefined) ? ""
-        : `<span class="hs-pct ${x.pct > 0 ? "up" : x.pct < 0 ? "down" : "flat"}">${x.pct > 0 ? "+" : ""}${x.pct}%</span>`;
+        : `<span class="hs-pct ${Number(x.pct) > 0 ? "up" : Number(x.pct) < 0 ? "down" : "flat"}">${Number(x.pct) > 0 ? "+" : ""}${num(x.pct, 2)}%</span>`;
       return `<div class="hs-row" data-sec="${esc(x.name)}" data-tierrow="${tier}">
         <div class="hs-h"><b>${esc(x.name)}</b>${pct}${deltaHtml}</div>
         <div class="hs-s">${x.count} 家涨停${x.max_board > 1 ? ` · 最高 ${x.max_board} 板${x.max_name ? "(" + esc(x.max_name) + ")" : ""}` : " · 首板"}${
@@ -2105,7 +2401,7 @@ function favItemHtml(n) {
   const src = n.source === "live" ? "" : (n.source === "report" ? "报告" : "人工");
   return `<div class="live-item live-search-item selable" data-id="${n.id}">
     <div class="lt" data-copy="${esc(day)}${time ? " " + esc(time) : ""}"><span class="d">${esc(day)}</span>${time ? `<span class="t">${esc(time)}</span>` : ""}</div>
-    <div class="lc">${lv ? `<span class="badge lv-${lv}">${esc(lv)}</span>` : ""}${n.alert ? '<span class="badge alert">重点</span>' : ""}
+    <div class="lc">${lv ? `<span class="badge lv-${esc(lv)}">${esc(lv)}</span>` : ""}${n.alert ? '<span class="badge alert">重点</span>' : ""}
       <span class="lc-line"><span class="badge ${CAT_CLASS[cat] || (cat === "宏观" ? "policy" : "")}">${esc(cat)}</span>${src ? `<span class="tag-label">${src}</span>` : ""}</span></div>
     <div class="lx clamp${clampOpen(n)}">${esc(n.title)}</div>
     <div class="lacts">
@@ -2261,12 +2557,14 @@ function renderLive(items, at) {
     dgBtn.onclick = async () => {
       state.liveDigest = !state.liveDigest;
       if (!state.liveDigest) return renderLive(state.liveItems, at);
+      await ensureLazy(["note", "tag"]).catch(() => {});
       if (!digestN || (state.digests || []).length < digestN) await loadDigests(true, true).catch(() => {});
       renderDigests();
     };
   }
   if (state.liveDigest) {
-    renderDigests();
+    if (typeof renderDigests === "function") renderDigests();
+    else ensureLazy(["note", "tag"]).then(() => renderDigests()).catch(() => {});
     return;
   }
 
@@ -2287,7 +2585,7 @@ function renderLive(items, at) {
     ? shown
         .map((n) => `<div class="live-item selable${n.saved ? " saved" : ""}" data-id="${n.id}">
           <div class="lt">${esc((n.published_at || "").slice(11, 16))}</div>
-          <div class="lc"><span class="badge lv-${(n.level || "C").toUpperCase()}">${esc((n.level || "C").toUpperCase())}</span>${n.alert ? '<span class="badge alert">重点</span>' : ""}
+          <div class="lc"><span class="badge lv-${esc((n.level || "C").toUpperCase())}">${esc((n.level || "C").toUpperCase())}</span>${n.alert ? '<span class="badge alert">重点</span>' : ""}
             <button class="badge ${CAT_CLASS[n.category] || (n.category === "宏观" ? "policy" : "")}" data-lcat="${esc(n.category)}">${esc(n.category)}</button></div>
           <div class="lx clamp${clampOpen(n)}">${esc(n.title)}</div>
           <div class="lacts">
@@ -2455,10 +2753,17 @@ function fallbackCopy(t) {
 function copyText(text) {
   const t = String(text || "").trim();
   if (!t) return Promise.resolve(false);
+  try { if (window.Native && window.Native.copy) { window.Native.copy(t); return Promise.resolve(true); } } catch (e) {}
+  // C-34: 兜底有限重试——剪贴板 API 最多试 2 次（间隔 300ms），
+  // 再退回 execCommand 兜底最多 2 次，仍失败就如实返回 false，不无限重试。
+  const fallback = () => fallbackCopy(t) || fallbackCopy(t);
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    return navigator.clipboard.writeText(t).then(() => true).catch(() => fallbackCopy(t));
+    return navigator.clipboard.writeText(t).then(() => true)
+      .catch(() => new Promise((ok) => setTimeout(ok, 300)))
+      .then((r) => (r === true ? true : navigator.clipboard.writeText(t).then(() => true)))
+      .catch(() => fallback());
   }
-  return Promise.resolve(fallbackCopy(t));
+  return Promise.resolve(fallback());
 }
 /* 直接复制失败时（安卓 WebView 偶尔拒绝剪贴板权限）：弹出可选中文本框，点按钮再复制一次 */
 function openCopySheet(text) {
@@ -2475,11 +2780,7 @@ function openCopySheet(text) {
       if (ta) { ta.focus(); ta.select(); }
       toast("长按框内文字可手动复制");
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(val).then(done).catch(() => (fallbackCopy(val) ? done() : fail()));
-    } else {
-      if (fallbackCopy(val)) done(); else fail();
-    }
+    copyText(val).then((ok) => (ok ? done() : fail()));   // C-34: 走统一有限重试
   };
 }
 /* 记录页卡片：长按复制正文（多选入口在各分类的分段按钮上） */
@@ -2531,7 +2832,7 @@ async function favoriteLiveNews(el) {
     else { state.favCount = Math.max(0, (state.favCount || 0) + 1); syncFavCount(); }
     if (btn) paintSaveBtn(btn, 1);
     item.classList.add("saved");
-    refreshSavedNews().catch(() => {});
+    ensureLazy(["tag"]).then(() => refreshSavedNews()).catch(() => {});
   } catch (e) { toast(e.message); }
 }
 
@@ -2698,13 +2999,10 @@ $("#btn-more").addEventListener("click", () => {
       <svg class="more-hr-wave" viewBox="0 0 320 44" preserveAspectRatio="none" aria-hidden="true"><path id="more-hr-path" d=""/></svg>
       <span class="more-hr-f" id="more-hr-foot">手表蓝牙 · 每秒一个点</span>
     </button>
-    <button type="button" class="more-row" id="more-account">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M5.2 20a6.8 6.8 0 0 1 13.6 0"/></svg>
-      <span>账号</span><span class="more-sub" id="more-account-sub">—</span></button>
     <button type="button" class="more-row" id="more-trash">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l.9 12.2A2 2 0 0 0 9.4 21h5.2a2 2 0 0 0 2-1.8L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
       <span>回收站</span><span class="more-sub">${state.trashDays || 7} 天内删除的内容</span></button>
-    <button type="button" class="more-row" data-perm="quotes" id="more-alerts">
+    <button type="button" class="more-row" id="more-alerts">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6.4 9.2a5.6 5.6 0 0 1 11.2 0c0 4.2 1.4 5.6 1.4 5.6H5s1.4-1.4 1.4-5.6"/><path d="M9.8 18.4a2.4 2.4 0 0 0 4.4 0"/></svg>
       <span>提醒中心</span><span class="more-sub" id="more-alerts-sub">价格 / 涨跌幅提醒</span></button>
     <button type="button" class="more-row" id="more-ring">
@@ -2713,10 +3011,10 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-marks">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 19.8l.9-4L15.8 5.1a2.4 2.4 0 0 1 3.4 3.4L8.4 18.9z"/><path d="M14.4 6.6l3 3"/></svg>
       <span>批注</span><span class="more-sub" id="more-marks-sub">按天记，和数据总览连着</span></button>
-    <button type="button" class="more-row" data-perm="quotes" id="more-health">
+    <button type="button" class="more-row" id="more-health">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h4l2.4-6 4 12 2.2-6H21"/></svg>
       <span>数据健康</span><span class="more-sub" id="more-health-sub">行情源与 K 线巡检</span></button>
-    <button type="button" class="more-row" data-perm="quotes" id="more-khealth">
+    <button type="button" class="more-row" id="more-khealth">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 12h4l2.4-6 3.6 12 2.4-6h4.4"/></svg>
       <span>K线自检</span><span class="more-sub" id="more-khealth-sub">数据源与各周期可用性</span></button>
     <button type="button" class="more-row" id="more-errlog">
@@ -2738,6 +3036,15 @@ $("#btn-more").addEventListener("click", () => {
     <button type="button" class="more-row" id="more-glass">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="6.8" width="11.4" height="11.4" rx="3.2"/><path d="M8.2 6.8V5.6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-1.2"/></svg>
       <span>玻璃质感</span><span class="more-sub" id="more-glass-sub">${window.GLASS ? GLASS.name[GLASS.get()] : "标准"}</span></button>
+    <button type="button" class="more-row" id="more-account">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c.5-3.6 3.4-5.6 7.2-5.6s6.7 2 7.2 5.6"/></svg>
+      <span>账户</span><span class="more-sub">${window.Native && window.Native.account ? "密钥 · 站点 · 退出登录" : "登录密码"}</span></button>
+    <button type="button" class="more-row" id="more-devices">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.8" width="10" height="18.4" rx="2.6"/><path d="M10.8 18.6h2.4"/></svg>
+      <span>设备与推送</span><span class="more-sub">配对码 · 已配对设备 · Bark / ntfy</span></button>
+    <button type="button" class="more-row" id="more-env">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.6" y="5.2" width="16.8" height="12.4" rx="3"/><path d="M8.4 20.4h7.2"/><path d="M12 17.6v2.8"/></svg>
+      <span>运行环境</span><span class="more-sub" id="more-env-sub">${envLabelNow()}</span></button>
     <button type="button" class="more-row" id="more-password">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="7.2" cy="12" r="3.2"/><path d="M10.4 12h9.6M17 12v3.2M20 12v2.2"/></svg>
       <span>修改密码</span><span class="more-sub">需要先验证原密码</span></button>
@@ -2745,37 +3052,13 @@ $("#btn-more").addEventListener("click", () => {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3.5v8"/><path d="M7.1 6.5a7.5 7.5 0 1 0 9.8 0"/></svg>
       <span>退出登录</span><span class="more-sub">需要重新输入访问密码</span></button>
   </div>`);
-  applyPermRows();
   paintVerTags().catch(() => {});
-  const accRow = $("#more-account");
-  if (accRow) {
-    // 账号行只给主人当入口：普通成员看到的就是「我是谁」，不给「切换账号」，
-    // 免得点了就跳去管理别人、或被引导误触。
-    accRow.onclick = () => {
-      if (!window.__isOwner) return;
-      closeSheet();
-      openAccounts().catch((e) => toast(e.message));
-    };
-    api("me", { noRetry: true }, 6000).then((d) => {
-      const sub = $("#more-account-sub");
-      window.__isOwner = !!(d && d.owner);
-      if (!sub || !d) return;
-      if (d.owner) {
-        sub.textContent = `${d.username || d.uid} · 主人 · 管理账号`;
-      } else {
-        sub.textContent = `${d.username || d.uid} · 本账号`;
-        accRow.classList.add("static");
-        accRow.setAttribute("aria-disabled", "true");
-        accRow.tabIndex = -1;
-      }
-    }).catch(() => {});
-  }
   $("#more-trash").onclick = () => { closeSheet(); $("#trash").click(); };
   const aiBtn = $("#more-ai");
-  if (aiBtn) aiBtn.onclick = () => { closeSheet(); openAiCfg(); };
+  if (aiBtn) aiBtn.onclick = () => { closeSheet(); ensureLazy(["work"]).then(() => openAiCfg()).catch(lazyFailToast); };
   api("ai/config", { noRetry: true }, 8000).then((d) => {
     const sub = $("#more-ai-sub");
-    if (sub && d) sub.textContent = d.configured ? `DeepSeek · 本账号 ${d.hint}` : "DeepSeek · 未配 · 走本地规则";
+    if (sub && d) sub.textContent = d.configured ? `DeepSeek · 已配置 ${d.hint}` : "DeepSeek · 未配置";
   }).catch(() => {});
   const awBtn = $("#more-awake");
   if (awBtn) {
@@ -2787,8 +3070,8 @@ $("#btn-more").addEventListener("click", () => {
     paint();
     awBtn.onclick = () => {
       const on = !((typeof sbAwakeOn === "function") ? sbAwakeOn() : true);
-      if (typeof sbAwakeSet === "function") sbAwakeSet(on);
-      paint();
+      if (typeof sbAwakeSet === "function") { sbAwakeSet(on); paint(); }
+      else ensureLazy(["standby"]).then(() => { sbAwakeSet(on); paint(); }).catch(lazyFailToast);
     };
   }
   const hrCard = $("#more-hr-card");
@@ -2816,8 +3099,22 @@ $("#btn-more").addEventListener("click", () => {
   const pwBtn = $("#more-password");
   if (pwBtn) pwBtn.onclick = () => { closeSheet(); openPasswordSheet(); };
   $("#more-logout").onclick = () => { $("#logout").click(); };
+  const accBtn = $("#more-account");
+  if (accBtn) accBtn.onclick = () => {
+    const fn = window.Native && window.Native.account;
+    // 网页端没有原生账户页：直接进「修改密码」，别弹一句「仅 App 内可用」把人堵回来
+    if (!fn) {
+      try { if (typeof closeSheet === "function") closeSheet(); } catch (e) {}
+      try { openPasswordSheet(); } catch (e) {}
+      return;
+    }
+    try { if (typeof closeSheet === "function") closeSheet(); } catch (e) {}
+    try { fn.call(window.Native); } catch (e) {}
+  };
+  const devBtn = $("#more-devices");
+  if (devBtn) devBtn.onclick = () => { closeSheet(); openDevicesSheet(); };
   const ringBtn = $("#more-ring");
-  if (ringBtn) ringBtn.onclick = () => { if (typeof openWkRemindSettings === "function") openWkRemindSettings(); };
+  if (ringBtn) ringBtn.onclick = () => { ensureLazy(["work"]).then(() => openWkRemindSettings()).catch(lazyFailToast); };
   const alBtn = $("#more-alerts");
   if (alBtn) alBtn.onclick = () => openAlertCenter();
   api("price-alerts", { noRetry: true }, 10000).then((d) => {
@@ -2827,7 +3124,7 @@ $("#btn-more").addEventListener("click", () => {
     sub.textContent = n ? `${n} 条在用${u ? ` · ${u} 条新触发` : ""}` : "还没有设置提醒";
   }).catch(() => {});
   const mkBtn = $("#more-marks");
-  if (mkBtn) mkBtn.onclick = () => { closeSheet(); if (typeof openMarkList === "function") openMarkList(); };
+  if (mkBtn) mkBtn.onclick = () => { closeSheet(); ensureLazy(["work"]).then(() => openMarkList()).catch(lazyFailToast); };
   const hBtn = $("#more-health");
   if (hBtn) hBtn.onclick = () => openDataHealthSheet();
   const khBtn = $("#more-khealth");
@@ -2954,11 +3251,13 @@ function lrcParse(text) {
   return body.length ? body : sorted;
 }
 
+const _muRetry = {};   // C-34: 封面/歌词兜底失败有限重试计数（按歌 key）
 function muFetchCover(m) {
   if (!m.title) return;
   const key = muKey(m);
-  // 失败过也别永久放弃：隔 20 秒允许再试一次（QQ 那边偶发超时很常见）
+  // 失败过也别永久放弃：隔 20 秒允许再试（QQ 偶发超时常见），但同一首最多 3 次
   const now = Date.now();
+  if ((_muRetry["cover:" + key] || 0) >= 3) return;
   if (state.coverBusy === key && !(state.coverAt && now - state.coverAt > 20000)) return;
   state.coverBusy = key;
   state.coverAt = now;
@@ -2966,25 +3265,33 @@ function muFetchCover(m) {
   api(q, { noRetry: true }, 9000).then((d) => {
     if (d && d.ok && d.url) {
       state.coverBusy = "";
+      delete _muRetry["cover:" + key];
       state.musicArt = { key, url: d.url };
       if (typeof sbMuPaint === "function") sbMuPaint();
+    } else {
+      _muRetry["cover:" + key] = (_muRetry["cover:" + key] || 0) + 1;
     }
-  }).catch(() => {});
+  }).catch(() => { _muRetry["cover:" + key] = (_muRetry["cover:" + key] || 0) + 1; });
 }
 
 function muFetchLyric(m) {
   if (!m.title) return;
   const key = muKey(m);
   if (state.lyricKey === key) return;
+  if ((_muRetry["lyric:" + key] || 0) >= 3) return;   // C-34: 同一首最多试 3 次
   state.lyricKey = key;
   const q = `lyric?title=${encodeURIComponent(m.title)}&artist=${encodeURIComponent(m.artist || "")}&dur=${Math.round(Number(m.dur) || 0)}`;
   api(q, { noRetry: true }, 12000).then((d) => {
+    if (d && d.ok && d.hit) delete _muRetry["lyric:" + key];
+    else _muRetry["lyric:" + key] = (_muRetry["lyric:" + key] || 0) + 1;
     state.lyric = (d && d.ok && d.hit) ? { key, entries: lrcParse(d.lrc), msg: "" }
       : { key, entries: [], msg: (d && d.error) || "没匹配到歌词" };
     if (typeof sbMuPaint === "function") sbMuPaint();
     // 歌词一到就重画歌词层：以前只靠待机 1 秒 tick 顺带刷，节流后首开要等下一拍
     if (typeof sbLyrPaint === "function") { try { sbLyrPaint(); } catch (e) {} }
   }).catch(() => {
+    _muRetry["lyric:" + key] = (_muRetry["lyric:" + key] || 0) + 1;
+    if ((_muRetry["lyric:" + key] || 0) < 3) state.lyricKey = "";   // 允许下次有限重试
     state.lyric = { key, entries: [], msg: "歌词接口取不到" };
     if (typeof sbMuPaint === "function") sbMuPaint();
     if (typeof sbLyrPaint === "function") { try { sbLyrPaint(); } catch (e) {} }
@@ -3038,6 +3345,163 @@ function hrAgo(ms) {
   return "很久没收到";
 }
 
+/* ---------- 设备与推送：配对码 / 已配对设备 / bark·ntfy 配置 ---------- */
+function fmtExpiry(v) {
+  if (v === null || v === undefined || v === "") return "";
+  let t = Number(v);
+  if (!Number.isNaN(t) && t > 0) {
+    if (t < 1e12) t *= 1000;               // 秒级 epoch
+    return new Date(t).toLocaleString("zh-CN", { hour12: false });
+  }
+  return String(v);
+}
+/* notify_status 形状容错：{enabled,channels,bark:{...},ntfy:{...}} 或包一层 notify/config。
+   密钥只会拿到掩码（key_masked/masked_key/key_hint 或带 * 的 key），原文不下发。 */
+function notifyCfgFrom(d) {
+  const c = (d && (d.notify || d.config)) || d || {};
+  const bark = c.bark || {}, ntfy = c.ntfy || {};
+  const masked = (o, names) => {
+    for (const n of names) if (o[n]) return String(o[n]);
+    for (const n of names) if (c[n]) return String(c[n]);   // 扁平 bark_key_masked 等
+    const raw = o.key || o.topic || "";
+    return /[*•]/.test(raw) ? String(raw) : "";
+  };
+  const channels = c.channels || [];
+  return {
+    enabled: !!c.enabled,
+    bark: {
+      url: bark.url || "", urlMasked: c.bark_url_masked || bark.url_masked || "", group: bark.group || "",
+      masked: masked(bark, ["key_masked", "masked_key", "key_hint"]),
+      configured: bark.configured !== undefined ? !!bark.configured
+        : !!(c.bark_key_configured || c.bark_key_masked || masked(bark, ["key_masked", "masked_key", "key_hint"]) || channels.includes("bark")),
+    },
+    ntfy: {
+      server: ntfy.server || "", serverMasked: c.ntfy_server_masked || ntfy.server_masked || "", priority: ntfy.priority || "",
+      masked: masked(ntfy, ["topic_masked", "masked_topic", "topic_hint"]),
+      configured: ntfy.configured !== undefined ? !!ntfy.configured
+        : !!(c.ntfy_topic_configured || c.ntfy_topic_masked || masked(ntfy, ["topic_masked", "masked_topic", "topic_hint"]) || channels.includes("ntfy")),
+    },
+  };
+}
+function openDevicesSheet() {
+  openSheet("设备与推送", `<div class="wk-form">
+    <div class="wk-tip">新设备不用输密码：在已登录设备上生成配对码，在新设备上输入即可配对（配对码短期有效、只能用一次）。吊销后该设备立刻失效。</div>
+    <div class="sheet-actions"><button type="button" class="btn primary" id="dev-pair">生成配对码</button></div>
+    <div id="dev-pair-out"></div>
+    <div class="field" style="margin-top:16px"><label>已配对设备</label><div id="dev-list"><div class="empty">读取中…</div></div></div>
+    <div class="field" style="margin-top:8px"><label>推送通知（bark / ntfy）</label><div id="dev-notify"><div class="empty">读取中…</div></div></div>
+  </div>`);
+  const pairBtn = $("#dev-pair");
+  if (pairBtn) pairBtn.onclick = async () => {
+    pairBtn.disabled = true;
+    try {
+      const d = await api("devices/pair-code", { method: "POST", body: {}, noRetry: true });
+      const out = $("#dev-pair-out");
+      if (out) out.innerHTML = `<div class="wk-tip" style="text-align:center">
+        <div style="font-size:28px;font-weight:700;letter-spacing:3px">${esc(d.code || "")}</div>
+        <div>在新设备上输入这个配对码${d.expires_at ? ` · 有效期至 ${esc(fmtExpiry(d.expires_at))}` : ""}，过期重新生成。</div></div>`;
+    } catch (e) { toast(e.message || "生成失败"); }
+    pairBtn.disabled = false;
+  };
+  loadDeviceList();
+  loadNotifyForm();
+}
+async function loadDeviceList() {
+  const box = $("#dev-list");
+  if (!box) return;
+  try {
+    const d = await api("devices", { noRetry: true }, 10000);
+    const items = (d && (d.devices || d.items)) || [];
+    if (!box.isConnected) return;
+    if (!items.length) { box.innerHTML = `<div class="wk-tip">还没有配对设备。</div>`; return; }
+    box.innerHTML = `<div class="wk-typelist">${items.map((it) => {
+      const name = it.device_name || it.name || "未命名设备";
+      const meta = [it.created_at ? `配对 ${fmtExpiry(it.created_at)}` : "",
+                    it.last_used_at || it.last_seen_at || it.last_seen ? `最近 ${fmtExpiry(it.last_used_at || it.last_seen_at || it.last_seen)}` : "",
+                    it.revoked ? "已吊销" : ""]
+        .filter(Boolean).join(" · ");
+      return `<div class="wk-typerow"><span class="wk-tn">${esc(name)}</span>
+        <span class="wk-tc">${esc(meta)}</span>
+        ${it.revoked ? "" : `<button type="button" class="btn ghost" data-dev-revoke="${esc(String(it.id ?? it.device_id ?? ""))}" style="padding:6px 12px;font-size:13px">吊销</button>`}</div>`;
+    }).join("")}</div>`;
+    $$("[data-dev-revoke]", box).forEach((b) => {
+      b.onclick = async () => {
+        if (!armAsk(b, "再点一次确认吊销")) return;
+        b.disabled = true;
+        try {
+          await api(`devices/${encodeURIComponent(b.dataset.devRevoke)}`, { method: "DELETE", noRetry: true });
+          toast("设备已吊销");
+          loadDeviceList();
+        } catch (e) { toast(e.message || "吊销失败"); b.disabled = false; }
+      };
+    });
+  } catch (e) {
+    if (box.isConnected) box.innerHTML = `<div class="wk-tip">设备列表读取失败：${esc(e.message || "")}</div>`;
+  }
+}
+async function loadNotifyForm() {
+  const box = $("#dev-notify");
+  if (!box) return;
+  let cfg;
+  try {
+    cfg = notifyCfgFrom(await api("me/notify", { noRetry: true }, 10000));
+  } catch (e) {
+    if (box.isConnected) box.innerHTML = `<div class="wk-tip">推送配置读取失败：${esc(e.message || "")}</div>`;
+    return;
+  }
+  if (!box.isConnected) return;
+  const barkPh = cfg.bark.configured
+    ? `已配置 ${cfg.bark.masked || "****"}，留空不改` : "Bark key（在 Bark App 里复制）";
+  const ntfyPh = cfg.ntfy.configured
+    ? `已配置 ${cfg.ntfy.masked || "****"}，留空不改` : "ntfy topic（自己起一个难猜的名字）";
+  box.innerHTML = `
+    <div class="field"><label>Bark 服务地址</label>
+      <input id="nf-bark-url" type="url" autocomplete="off" placeholder="${esc(cfg.bark.urlMasked ? `已配置 ${cfg.bark.urlMasked}，留空不改` : "https://api.day.app（可留空用默认）")}"></div>
+    <div class="field"><label>Bark key</label>
+      <input id="nf-bark-key" type="password" autocomplete="new-password" placeholder="${esc(barkPh)}"></div>
+    ${cfg.bark.configured ? `<label class="tiny muted" style="display:flex;align-items:center;gap:8px;margin:-6px 0 12px">
+      <input type="checkbox" id="nf-bark-clear" style="width:auto">清空已保存的 Bark key</label>` : ""}
+    <div class="field"><label>ntfy 服务地址</label>
+      <input id="nf-ntfy-server" type="url" autocomplete="off" placeholder="${esc(cfg.ntfy.serverMasked ? `已配置 ${cfg.ntfy.serverMasked}，留空不改` : "https://ntfy.sh")}"></div>
+    <div class="field"><label>ntfy topic</label>
+      <input id="nf-ntfy-topic" type="password" autocomplete="new-password" placeholder="${esc(ntfyPh)}"></div>
+    ${cfg.ntfy.configured ? `<label class="tiny muted" style="display:flex;align-items:center;gap:8px;margin:-6px 0 12px">
+      <input type="checkbox" id="nf-ntfy-clear" style="width:auto">清空已保存的 ntfy topic</label>` : ""}
+    <div class="sheet-actions">
+      <button type="button" class="btn ghost" id="nf-test">发测试</button>
+      <button type="button" class="btn primary" id="nf-save">保存推送配置</button>
+    </div>
+    <p class="tiny muted" style="margin:10px 2px 0;line-height:1.55">key / topic 只保存在服务器上，页面上只显示掩码；输入框留空表示不修改已保存的值。填了任一通道即启用个人推送。</p>`;
+  const saveBtn = $("#nf-save"), testBtn = $("#nf-test");
+  if (saveBtn) saveBtn.onclick = async () => {
+    const bark = {}; const bu = $("#nf-bark-url").value.trim(); if (bu) bark.url = bu;
+    const bk = $("#nf-bark-key").value.trim();
+    if (bk) bark.key = bk;                       // 留空不传，服务端保留旧值
+    const ntfy = {}; const ns = $("#nf-ntfy-server").value.trim(); if (ns) ntfy.server = ns;
+    const tp = $("#nf-ntfy-topic").value.trim();
+    if (tp) ntfy.topic = tp;
+    const body = { bark, ntfy };
+    const bc = $("#nf-bark-clear"), nc = $("#nf-ntfy-clear");
+    if (bc && bc.checked) body.clear_bark_key = true;
+    if (nc && nc.checked) body.clear_ntfy_topic = true;
+    saveBtn.disabled = true;
+    try {
+      await api("me/notify", { method: "PUT", body, noRetry: true });
+      toast("推送配置已保存");
+      loadNotifyForm();
+    } catch (e) { toast(e.message || "保存失败"); saveBtn.disabled = false; }
+  };
+  if (testBtn) testBtn.onclick = async () => {
+    testBtn.disabled = true;
+    try {
+      const d = await api("me/notify/test", { method: "POST", body: {}, noRetry: true }, 15000);
+      const ch = (d && d.channels) || [];
+      toast(ch.length ? `测试已发送（${ch.join(" / ")}）` : "测试已发送");
+    } catch (e) { toast(e.message || "发送失败，先保存配置再试"); }
+    testBtn.disabled = false;
+  };
+}
+
 function openHrSheet() {
   // 2026-11-29 性能：心率扫描改成按需，打开这张卡时才让壳去扫
   if (typeof window.sbHrScan === "function") window.sbHrScan(true);
@@ -3052,6 +3516,7 @@ function openHrSheet() {
     <div class="hr-step"><b>2</b><span><em>快捷指令（备用）</em>：手表 App 装不了时用——新建「获取健康样本」（心率，最近 1 条），接「获取 URL 内容」：方法 POST、请求体 <code>{"bpm": 心率}</code>，地址用下面这段；自动化里挂到体能训练开始时跑。</span></div>
     <div class="hr-url" id="hr-url">读取中…</div>
     <button type="button" class="hr-copy" id="hr-copy">复制地址</button>
+    <p class="hr-tip" id="hr-exp">链接带的是仅限心率接口的令牌（不是账号密钥）。</p>
     <p class="hr-tip">当前状态：${esc(status)}。没有数据时不画假波形。</p>
   </div>`);
   const box = $("#hr-url");
@@ -3061,6 +3526,9 @@ function openHrSheet() {
     let url = d.url;
     try { url = new URL(d.path || d.url, location.href).href; } catch (e) {}
     box.textContent = url;
+    const exp = $("#hr-exp");
+    if (exp) exp.textContent = (d.note || "链接带的是仅限心率接口的令牌（不是账号密钥）。")
+      + (d.expires_at ? ` 有效期至 ${fmtExpiry(d.expires_at)}，到期后重新复制新链接更新快捷指令。` : "");
     if (btn) btn.onclick = () => {
       const t = url;
       const done = () => { btn.textContent = "已复制"; setTimeout(() => { btn.textContent = "复制地址"; }, 1600); };
@@ -3102,7 +3570,7 @@ function openVerSheet() {
    与充值页同一套兜底）。链接必须带 /stocks 前缀：nginx 只代理这个前缀，裸 /dl/ 会 404。 */
 function verPkgLoad(box, act) {
   if (!box || !act) return;
-  api("/release").then((d) => {
+  api("release").then((d) => {
     if (!box.isConnected) return;
     const rel = (d && d.release) || null;
     if (!rel) {
@@ -3110,22 +3578,25 @@ function verPkgLoad(box, act) {
       act.innerHTML = `<div class="wk-tip">还没有登记新包；打包上传后这里会出现下载按钮。</div>`;
       return;
     }
-    // 安卓壳：window.AstockAndroid 由原生注入（与 iOS 的 wkNative 同层），取 release.android
-    const isAndroid = !!(window.AstockAndroid && window.AstockAndroid.platform);
     const isPad = !!window.wkHD;
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
     const plat = isAndroid ? "android" : (isPad ? "ipad" : "iphone");
     const label = isAndroid ? "Android" : (isPad ? "iPad" : "iPhone");
-    const item = isAndroid ? (rel.android || null) : (rel.ipa || {})[plat];
+    // 安卓包登记在 release.android（顶层），不在 release.ipa 里
+    const item = isAndroid
+      ? (rel.android || (rel.ipa || {}).android)
+      : (rel.ipa || {})[plat];
     // 展示名以发布清单里的 label 为准（黄杨科技 / 黄杨科技 HD），缺省时按端兜底
-    const brand = (item && item.label) || (isAndroid ? "黄杨科技" : (isPad ? "黄杨科技 HD" : "黄杨科技"));
-    // 每端可能单独出包（安卓先行），构建号/版本号优先取本端登记，缺省回落整版
-    const bno = (item && item.build) || rel.build;
-    const vno = (item && item.version) || rel.version;
-    const cmit = (item && item.commit) || rel.commit;
-    const tag = `b${esc(String(bno || "—"))}${cmit ? ` · ${esc(String(cmit).slice(0, 7))}` : ""}`;
-    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(vno || "—")} · ${esc(brand)}</b></div>`
+    const brand = (item && item.label) || (isPad ? "黄杨科技 HD" : "黄杨科技");
+    // 版本/构建/发布时间优先取本端条目，整版字段只作兜底
+    const verTxt = (item && (item.version || item.version_name)) || rel.version;
+    const bno = (item && (item.build != null ? item.build : item.version_code)) || rel.build;
+    const cmt = (item && item.commit) || rel.commit;
+    const pubAt = (item && item.published_at) || rel.published_at;
+    const tag = `b${esc(String(bno || "—"))}${cmt ? ` · ${esc(String(cmt).slice(0, 7))}` : ""}`;
+    box.innerHTML = `<div class="wk-kvr"><span>安装包</span><b>${esc(verTxt || "—")} · ${esc(brand)}</b></div>`
       + `<div class="wk-kvr"><span>构建</span><b>${tag}</b></div>`
-      + `<div class="wk-kvr"><span>发布</span><b>${esc(rel.published_at || "—")}</b></div>`;
+      + `<div class="wk-kvr"><span>发布</span><b>${esc(pubAt || "—")}</b></div>`;
     if (!item || !item.path) {
       act.innerHTML = `<div class="wk-tip">这一端还没有登记安装包。</div>`;
       return;
@@ -3138,16 +3609,10 @@ function verPkgLoad(box, act) {
     btn.onclick = () => {
       // 文件名含中文（黄杨科技-0.0.3-b4.ipa），逐段编码后再交给 Safari，避免裸中文 404
       const u = location.origin + "/stocks" + String(item.path).split("/").map(encodeURIComponent).join("/");
-      const h = wkNativeHandler();
+      const h = typeof wkNativeHandler === "function" ? wkNativeHandler() : null;
       if (h) { try { h.postMessage({ cmd: "open", url: u }); return; } catch (e) {} }
-      // 安卓壳：直接走系统下载器，下完自动拉安装器
-      if (window.AstockAndroid && window.AstockAndroid.download) {
-        try {
-          const fn = `${brand}-${vno || ""}-b${bno || ""}.apk`;
-          window.AstockAndroid.download(u, fn);
-          return;
-        } catch (e) {}
-      }
+      // 安卓壳：交给系统浏览器/下载器，WebView 自己下不了 apk
+      try { if (window.Native && window.Native.openExternal) { window.Native.openExternal(u); return; } } catch (e) {}
       window.open(u, "_blank");
     };
   }).catch(() => {
@@ -3249,14 +3714,14 @@ async function checkAlerts(silent) {
 setInterval(() => {
   // 待机整屏时不查：价格提醒只在主站提示，待机的到期卡片走 wkCheckDue
   if (typeof sbIsOn === "function" && sbIsOn()) return;
-  if (document.visibilityState === "visible" && state.view !== "login") checkAlerts(false);
+  if (document.visibilityState === "visible" && $("#login").classList.contains("hidden")) checkAlerts(false);
 }, 60000);
 
 /* 三档提醒：涨到 / 跌到 / 日涨跌幅超。留空＝关掉该档。 */
 async function openAlertSheet(code, name) {
   const cur = (() => { const x = (state.board.stocks || []).find((s) => s.code === code); return x ? Number(x.price) : null; })();
   const ph = (v) => (v ? String(v) : "");
-  openSheet(`${esc(name) || code} · 提醒`, `<div class="al-form">
+  openSheet(`${name || code} · 提醒`, `<div class="al-form">
     <div class="al-row"><label>涨到（元）</label><input id="al-up" type="number" step="0.001" inputmode="decimal" placeholder="${ph(cur)}"></div>
     <div class="al-row"><label>跌到（元）</label><input id="al-down" type="number" step="0.001" inputmode="decimal" placeholder="${ph(cur)}"></div>
     <div class="al-row"><label>日涨跌幅超（%）</label><input id="al-pct" type="number" step="0.1" inputmode="decimal" placeholder="5"></div>
@@ -3416,7 +3881,7 @@ async function perfSetRange(r) {
   if (stat) {
     stat.innerHTML = `区间 <b class="${cls(d.cur)}">${d.cur === null ? "—" : (d.cur > 0 ? "+" : "") + num(d.cur, 2) + "%"}</b>
       · 最大回撤 <b class="down">${num(d.maxdd, 2)}%</b>${d.dd_at ? `（${esc(d.dd_at.slice(5))}）` : ""}
-      · 成本 ${num(d.cost, 2)}`;
+      · 成本 ${num(d.cost, 2)}${(d.cost_missing || []).length ? `（${d.cost_missing.length} 只未填成本）` : ""}`;
   }
   if (box) {
     box.innerHTML = (d.contrib || []).map((c) => `<div class="pf-c-row">
@@ -3835,7 +4300,7 @@ function fundMetsText(code) {
   // 基金净值天然滞后一天以上（QDII 更久），带日期，别让周末看的人当实时价
   const nd = d.nav_date ? String(d.nav_date).slice(5) : "";
   // 前面的价格已经是单位净值，这里只标截止日和规模，不再重复「净值」两个字
-  return `截至 ${nd || "—"} · ${acc}${scale} · ${d.sgzt || "申购状态 —"}`;
+  return `截至 ${esc(nd || "—")} · ${acc}${scale} · ${esc(d.sgzt || "申购状态 —")}`;
 }
 const FUND_MEMO_MS = 10 * 60000;
 const fundMemoAt = new Map();
@@ -3892,9 +4357,10 @@ function loadFundMets(code) {
 }
 const fundInflight = new Set();
 function metsLineHtml(s) {
-  const flags = [s.stale ? "延迟" : "", s.source === "sina" ? "备用源" : ""].filter(Boolean).join(" · ");
+  const flags = [s.stale ? "延迟" : "", (s.source === "sina" || s.source === "eastmoney") ? "备用源" : ""].filter(Boolean).join(" · ");
   if (s.source === "fund_nav") {
-    const quote = `<span class="m-quote"><span class="m-k">净值</span><span class="m-px">${Number(s.price).toFixed(4)}</span></span>`;
+    const pv = (s.price === null || s.price === undefined || s.price === "" || Number.isNaN(Number(s.price))) ? "—" : Number(s.price).toFixed(4);
+    const quote = `<span class="m-quote"><span class="m-k">净值</span><span class="m-px">${pv}</span></span>`;
     return `${quote}<span>${fundMetsText(s.code)}</span>${flags ? `<span class="muted">${flags}</span>` : ""}`;
   }
   const quote = `<span class="m-quote"><span class="m-px">${px(s.price)}</span></span>`;
@@ -3923,6 +4389,16 @@ function patchBoardQuotes(d) {
 
 function applyBoard(d) {
   state.board = d;
+  // 数据源降级提示：同文案只 toast 一次（轮询不刷屏），恢复正常后重置
+  const _ss = d.source_status;
+  if (_ss && _ss.degraded && _ss.message) {
+    if (state._srcStatusMsg !== _ss.message) {
+      state._srcStatusMsg = _ss.message;
+      try { toast(_ss.message); } catch (e) {}
+    }
+  } else {
+    state._srcStatusMsg = "";
+  }
   if (d.tag_order && typeof d.tag_order === "object") {
     state.tagOrder.hold = d.tag_order.hold || [];
     state.tagOrder.watch = d.tag_order.watch || [];
@@ -3954,8 +4430,8 @@ function applyBoard(d) {
     renderBucket("watch");
   }
   state.boardSig = sig;
-  syncFollowButtons();
-  syncHoldButtons();
+  if (typeof syncFollowButtons === "function") syncFollowButtons();
+  if (typeof syncHoldButtons === "function") syncHoldButtons();
   // 卡片重建后徽标是空的：持有清单已就绪就补画一次（不必等汇总条的异步流程）
   if (state.holdRows && state.holdRows.length) requestAnimationFrame(() => paintPositionBadges());
 }
@@ -4207,17 +4683,17 @@ function renderBucket(bucket) {
     tagBox.appendChild(mgr);
   }
   $$("[data-tagmgr]", tagBox).forEach((b) => {
-    b.onclick = () => openTagManager(b.dataset.tagmgr || bucket);
+    b.onclick = () => ensureLazy(["tag"]).then(() => openTagManager(b.dataset.tagmgr || bucket)).catch(lazyFailToast);
   });
   const doneBtn = $("[data-sortdone]", tagBox);
-  if (doneBtn) doneBtn.onclick = () => exitTagSort(bucket, tagBox);
+  if (doneBtn) doneBtn.onclick = () => { if (typeof exitTagSort === "function") exitTagSort(bucket, tagBox); };
   $$("button[data-tag]", tagBox).forEach((b) => {
     b.onclick = () => {
-      if (Date.now() - (tagPressAt || 0) < 700) return;   // 刚长按/拖完，别再触发筛选
-      onTagChipClick(bucket, b.dataset.tag);
+      if (typeof tagPressAt !== "undefined" && Date.now() - (tagPressAt || 0) < 700) return;   // 刚长按/拖完，别再触发筛选
+      ensureLazy(["tag"]).then(() => onTagChipClick(bucket, b.dataset.tag)).catch(lazyFailToast);
     };
   });
-  bindTagLongPress(tagBox, bucket);   // 长按进入排序模式（全部抖动）；双击标签改名
+  if (typeof bindTagLongPress === "function") bindTagLongPress(tagBox, bucket);   // 长按进入排序模式；tag 到位后由加载器补绑
 
   let list = active
     ? all.filter((s) => active === UNTAGGED ? !customTagsOf(s).length : customTagsOf(s).includes(active))
@@ -4352,7 +4828,7 @@ async function deleteStockFlow(code) {
     ? `<button class="btn danger" id="del-stock-notes">一起删除（含 ${linked} 条笔记）</button>
        <button class="btn primary" id="del-stock-only">只删个股</button>`
     : `<button class="btn danger" id="del-stock-only">确认删除</button>`;
-  openSheet(`${esc(name)} · 删除`, `${head}<div class="sheet-actions">${btns}<button class="btn ghost" data-close>取消</button></div>`);
+  openSheet(`${name} · 删除`, `${head}<div class="sheet-actions">${btns}<button class="btn ghost" data-close>取消</button></div>`);
   $("#del-stock-only").onclick = () => doDeleteStock(code, false);
   if (linked) $("#del-stock-notes").onclick = () => doDeleteStock(code, true);
 }
@@ -4372,168 +4848,14 @@ let sheetQuoteTimer = null;
 let sheetQuoteCode = "";
 let sheetEventSource = null;
 let sheetSseAt = 0;
-/* ---------- 页面权限（多用户）：行情 / 新闻按账号开放 ---------- */
-window.__perms = { quotes: 1, news: 1 };
-/* 页面权限：把标了 data-perm 的行按权限隐藏（弹层动态生成，需要每次打开再扫一遍） */
-function applyPermRows(root) {
-  const p = window.__perms || { quotes: 1, news: 1 };
-  (root || document).querySelectorAll("[data-perm]").forEach((el) => {
-    const k = el.getAttribute("data-perm");
-    if (k === "quotes" || k === "news") el.classList.toggle("hidden", !p[k]);
-  });
+
+/* 运行环境：给安卓排查用——一眼看出壳有没有识别上、是不是 HD */
+function envLabelNow() {
+  try {
+    var ua = navigator.userAgent || "";
+    var os = /Android/i.test(ua) ? "安卓" : (/iPhone|iPad|iPod/i.test(ua) ? "iOS" : "浏览器");
+    var part = [os, window.__wkShell ? "壳" : "网页"];
+    if (window.wkHD || document.documentElement.classList.contains("wk-hd")) part.push("HD");
+    return part.join(" · ");
+  } catch (e) { return "未知"; }
 }
-
-function applyPerms(p) {
-  if (!p) return;
-  window.__perms = { quotes: p.quotes ? 1 : 0, news: p.news ? 1 : 0 };
-  const q = $("#tab-hold"), n = $("#tab-news");
-  if (q) q.classList.toggle("hidden", !window.__perms.quotes);
-  if (n) n.classList.toggle("hidden", !window.__perms.news);
-  const tb = document.querySelector(".tabbar");
-  if (tb) {
-    const vis = [...tb.children].filter((b) => !b.classList.contains("hidden")).length;
-    tb.classList.toggle("few", vis < 3);
-  }
-  if (!window.__perms.quotes && state.view === "hold") {
-    try { setView("work"); } catch (e) { try { activateView("work"); } catch (e2) {} }
-  }
-  if (!window.__perms.news) { const dg = $("#digest"); if (dg) dg.classList.add("hidden"); }
-  applyPermRows();
-}
-
-/* ---------- 账号管理（多用户）---------- */
-function accMeta(u) {
-  const tag = u.uid === "u0001" ? "主人" : (u.role === "admin" ? "管理员" : "成员");
-  const bits = [tag, u.active ? "在用" : "已停用"];
-  const p = [];
-  if (u.perm_quotes) p.push("行情");
-  if (u.perm_news) p.push("新闻");
-  bits.push(p.length ? p.join(" · ") : "无页面权限");
-  return bits.join(" · ");
-}
-
-async function openAccounts() {
-  const html = `<div class="acc-wrap">
-    <p class="acc-note">给每个账号分配能看到的页面。关掉页面权限只影响该账号自己的界面，他的自选、笔记、工作数据都还在。</p>
-    <div id="acc-list" class="acc-list"></div>
-    <div class="acc-sep"></div>
-    <p class="acc-add-title">新建账号</p>
-    <form id="acc-add" class="pw-form" autocomplete="off">
-      <input id="acc-name" class="auth-input" type="text" placeholder="新账号（英文或数字）" autocapitalize="off" autocorrect="off" spellcheck="false">
-      <input id="acc-pw" class="auth-input" type="password" placeholder="初始密码（至少 8 位）" autocomplete="new-password">
-      <button class="auth-btn" type="submit">新建账号</button>
-      <p id="acc-err" class="err"></p>
-    </form>
-  </div>`;
-  openSheet("账号", html);
-  const err = (m) => { const e = $("#acc-err"); if (e) e.textContent = m || ""; };
-
-  async function paint() {
-    const box = $("#acc-list");
-    if (!box) return;
-    let d;
-    try { d = await api("users"); }
-    catch (e) { box.innerHTML = `<div class="acc-note">读取失败：${e.message}</div>`; return; }
-    const me = await api("me", { noRetry: true }).catch(() => ({}));
-    if (me && me.perms) applyPerms(me.perms);
-    box.innerHTML = (d.users || []).map((u) => `
-      <button type="button" class="acc-item" data-uid="${u.uid}">
-        <span class="acc-avatar">${(u.username || "?").slice(0, 1).toUpperCase()}</span>
-        <span class="acc-line">
-          <b class="acc-name">${u.username}</b>
-          <i class="acc-meta">${accMeta(u)}</i>
-        </span>
-        <span class="acc-chev">›</span>
-      </button>`).join("") || `<div class="acc-note">还没有其它账号</div>`;
-    box.querySelectorAll(".acc-item").forEach((b) => {
-      b.onclick = () => openAccountDetail(b.dataset.uid).catch((e) => err(e.message));
-    });
-  }
-
-  $("#acc-add").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    err("");
-    const un = ($("#acc-name").value || "").trim(), pw0 = $("#acc-pw").value || "";
-    if (!/^[A-Za-z0-9_.-]{2,24}$/.test(un)) return err("账号 2-24 位，只用英文、数字或 _ . -");
-    if (pw0.length < 8) return err("初始密码至少 8 位");
-    try {
-      await api("users", { method: "POST", body: { username: un, password: pw0 } });
-      $("#acc-name").value = ""; $("#acc-pw").value = "";
-      await paint();
-    } catch (e2) { err(e2.message); }
-  });
-
-  paint();
-}
-
-async function openAccountDetail(uid) {
-  const d = await api("users");
-  const u = (d.users || []).find((x) => x.uid === uid);
-  if (!u) throw new Error("账号不存在");
-  const owner = u.uid === "u0001";
-  const sw = (key, on) =>
-    `<button type="button" class="acc-sw" data-perm="${key}" aria-pressed="${on ? 1 : 0}" aria-label="${key === "quotes" ? "行情页面" : "新闻页面"}" ${owner ? "disabled" : ""}></button>`;
-  const html = `<div class="acc-wrap">
-    <div class="acc-head">
-      <span class="acc-avatar">${(u.username || "?").slice(0, 1).toUpperCase()}</span>
-      <span class="acc-line"><b class="acc-name">${u.username}</b><i class="acc-meta">${accMeta(u)}</i></span>
-    </div>
-    <div class="acc-card">
-      <div class="acc-line-row"><span>行情页面</span>${sw("quotes", u.perm_quotes)}</div>
-      <div class="acc-line-row"><span>新闻页面</span>${sw("news", u.perm_news)}</div>
-    </div>
-    <p class="acc-note">${owner ? "主人账号始终全部开放。" : "关掉后该账号看不到对应页签，直接调接口也会被拒绝。"}</p>
-    <div class="acc-card">
-      <div class="acc-line-row"><span>AI 助手</span><i class="acc-meta">${u.ai_has ? "已配自己的 Key" : "未配 · 记录用本地规则"}</i></div>
-    </div>
-    <div class="acc-card">
-      ${owner ? `<div class="acc-line-row"><span style="color:var(--muted)">当前在用</span></div>`
-        : `<button type="button" class="acc-act" id="acc-active">${u.active ? "停用该账号" : "启用该账号"}</button>
-           <button type="button" class="acc-act danger" id="acc-del">删除账号</button>`}
-    </div>
-    <button type="button" class="acc-back" id="acc-back">返回账号列表</button>
-    <p id="acc-err" class="err"></p>
-  </div>`;
-  openSheet("账号设置", html);
-  const err = (m) => { const e = $("#acc-err"); if (e) e.textContent = m || ""; };
-
-  $("#acc-back").onclick = () => openAccounts();
-
-  document.querySelectorAll("#sheet-content .acc-sw").forEach((b) => {
-    b.onclick = async () => {
-      if (b.disabled) return;
-      const on = b.getAttribute("aria-pressed") === "1";
-      b.disabled = true;
-      try {
-        const r = await api(`users/${uid}`, { method: "PATCH", body: { perm: b.dataset.perm, value: on ? 0 : 1 } });
-        b.setAttribute("aria-pressed", on ? 0 : 1);
-        u[b.dataset.perm === "quotes" ? "perm_quotes" : "perm_news"] = on ? 0 : 1;
-        const metaEl = document.querySelector("#sheet-content .acc-meta");
-        if (metaEl) metaEl.textContent = accMeta(u);
-        const me2 = await api("me", { noRetry: true }).catch(() => null);
-        if (me2 && me2.uid === uid) applyPerms(me2.perms || me2);
-        else if (r && r.perms) applyPerms(r.perms);
-      } catch (e) { err(e.message); }
-      b.disabled = false;
-    };
-  });
-
-  const act = $("#acc-active");
-  if (act) act.onclick = async () => {
-    act.disabled = true;
-    try {
-      await api(`users/${uid}`, { method: "PATCH", body: { active: u.active ? 0 : 1 } });
-      await openAccountDetail(uid);
-    } catch (e) { err(e.message); act.disabled = false; }
-  };
-
-  const del = $("#acc-del");
-  if (del) del.onclick = async () => {
-    if (!armAsk(del, "确认删除")) return;
-    try {
-      await api(`users/${uid}`, { method: "DELETE" });
-      await openAccounts();
-    } catch (e) { err(e.message); }
-  };
-}
-window.openAccounts = openAccounts;

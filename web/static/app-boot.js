@@ -20,7 +20,7 @@ if (!window.__wkTickStarted) {
   };
   window.__wkTickRun = () => { if (!window.__wkTickAlive) tickLoop(); };
   setTimeout(tickLoop, 1000);
-  setTimeout(() => { wkRenderNext(); }, 800);
+  setTimeout(() => { if (typeof wkRenderNext === "function") wkRenderNext(); }, 800);
   state.wkNowPlay = !!window.wkNowPlayReady;
 }
 

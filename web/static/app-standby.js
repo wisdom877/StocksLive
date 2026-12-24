@@ -5,6 +5,7 @@ var SB_MID_HOLD = 1200;
 var sbMidHeld = false;
 var SB_DIM_AFTER = 30000;            // 待机闲置 30 秒后降亮，碰一下立刻恢复
 var SB_STILL_AFTER = 30000;          // 与降亮同一档：闲置 30 秒进静态帧（停动画；秒/剩余换横杠，一碰即回）
+var SB_STILL_TICK = 60000;           // 静态帧里只剩每分钟一次时钟刷新
 
 /* 长按进入待机的手感：越接近闭合，脉冲越密、越重；闭合那一下单独来一记重击。
    iPhone 壳里走 wkHaptic（UIImpactFeedbackGenerator），没有桥接的浏览器不硬震。 */
@@ -40,13 +41,28 @@ function sbHoldHaptic(style, intensity) {
     const h = document.createElement("span");
     h.className = "sb-hint";
     // 顶栏这一段只留「待机 ›」：心率不占顶栏（2026-11-29 13:xx 总裁指出左上角那条心率不是他要的）。
-    h.innerHTML = `<span class="sb-hint-l">待机 <i>›</i></span>`;
+    const shellLive = !!window.__wkShell;
+    h.innerHTML = shellLive
+      ? `<span class="sb-hint-l wk-top-live" id="wk-top-live"><b>—</b></span>`
+      : `<span class="sb-hint-l">待机 <i>›</i></span>`;
+    if (shellLive) h.classList.add("is-live");
     mid.appendChild(h);
     const ring = document.createElement("i");
     ring.className = "sb-mid-ring";
     ring.id = "sb-mid-ring";
     mid.appendChild(ring);
-    sbBindMidHold(mid);
+    if (shellLive) {
+      // 安卓壳：顶栏这一格只报当前事项，长按不进待机（安卓没有待机模式）
+      mid.style.cursor = "pointer";
+      mid.addEventListener("click", (e) => {
+        if (!e.target.closest(".sb-hint")) return;
+        try { wkOpenItem(wkNextNow()); } catch (err) {}
+      });
+      const kick = () => { try { wkRenderNext(); } catch (e) { setTimeout(kick, 300); } };
+      setTimeout(kick, 300);
+    } else {
+      sbBindMidHold(mid);
+    }
     // 没新样本时也要把「已经停了」画出来，所以慢拍重绘一次。
     // 原来是死 15 秒一拍（240 次/小时）：没样本、待机也没开时这一拍什么都画不出来，
     // 却要查 10 个节点、写 4 条 path、跑两遍子绘制。改成自排队按需：
@@ -221,7 +237,7 @@ function sbState() {
   if (!state.sb) {
     state.sb = {
       built: false, prefsLoaded: false, on: false, page: 0, flip: false, land: false,
-      pinned: false, pinTimer: null, swipeTimer: null,
+      pinned: false, pinAuto: false, pinTimer: null, swipeTimer: null, cpClosing: false,
       day: "", tickTimer: null, idleTimer: null, dimTimer: null, dimmed: false,
       still: false, stillTimer: null, lockTimer: null, healAt: 0,
       lockAfter: (function () { try { return Number(localStorage.getItem("sbLockAfter")) || 5; } catch (e) { return 5; } })(),
@@ -240,6 +256,18 @@ function sbState() {
 function sbIsOn() { return !!(state.sb && state.sb.on); }
 
 /* ---------- 建 DOM（只建一次） ---------- */
+
+/* 壳报上来的能力位：目前只有 stage（原生画面能跟手滑出 / 滑回）。旧壳没有这一位，
+   网页就退回原来「一把收起」的做法，不能对着不认识的壳发新指令。 */
+
+/* 读不到系统 SSID 时的占位网络名：壳的 ReceiverConfiguration 只要求非空且 ≤32 字节。 */
+
+
+/* 现场取证：长按到连接这条链上每一步都发一个 1px 请求，落到 nginx access log，
+   这样不必靠猜——哪一步没打出来，断点就是哪一步。目标路径是 404，不影响业务。 */
+
+
+
 
 function sbTyping() {
   const ae = document.activeElement;
@@ -276,38 +304,78 @@ document.addEventListener("focusout", () => {
 }, true);
 
 
-function sbPaintBackMode() {
-  const b = $("#sb-back");
-  if (b) {
-    b.classList.remove("is-x");
-    b.setAttribute("aria-label", "长按退出待机");
-  }
-  // 兜底：给四颗 chrome 清掉可能残留的内联可见性，确保返回 / 固定 / 翻转 / 设置都在。
-  const top = $("#sb .sb-top");
-  const chrome = [b, $("#sb-pin"), $("#sb-flip"), $("#sb-set-btn")];
-  if (top) { top.style.opacity = ""; top.style.visibility = ""; top.style.pointerEvents = ""; top.style.zIndex = ""; }
-  chrome.forEach((el) => {
-    if (!el) return;
-    el.style.opacity = ""; el.style.visibility = ""; el.style.pointerEvents = ""; el.style.zIndex = "";
-  });
-}
 
-/* ---------- 固定：唯一语义是手动点「固定」= 冻住整站（禁翻页、禁轮播、收圆点/翻转/返回）。 ---------- */
+
+
+
+
+
+function sbPaintBackMode() { /* chrome 常显 */ }
+
+
+
+
+/* iPad 横屏的心率一律用网页那条。壳在 beginReceiver / beginRemote 时会把 railShow 重置回 true，
+   光在 video 回调里发一次 show:0 不够——新会话一开原生条又会冒出来跟网页条叠一起。
+   这里在视频期间每 8 秒幂等补一次，离开视频自己停。 */
+
+
+
+/* 断网 / 对端先停 / 系统杀会话之后的重连：不要求人再滑回本页长按。
+   前台退避 3–6 秒（前 20 次），之后 20 秒、>24 次 60 秒；后台统一放慢到 15 秒一次。 */
+
+
+
+
+
+
+
+
+
+
+
+document.addEventListener("visibilitychange", function () {
+  if (!document.hidden) return;
+  clearTimeout(void 0); __sbGoneVar = 0;
+});
+
+
+
+/* 连接失败：三记短促重击，明显区别于成功时的那一下收尾 */
+
+
+/* 第 7 页的 Hello 长按进入：不叠按钮，长按 1 秒才算数 */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 /* 固定以 localStorage 为准：即使状态对象被某次异步回调短暂重置，用户点过的固定也不能失效。 */
 function sbLocked() {
   const s = sbState();
-  if (s.pinned) return true;
+  if (s.pinned || s.pinAuto) return true;
   try { return localStorage.getItem("sbPin") === "1"; } catch (e) { return false; }
 }
 
 function sbPinSave() {
   const s = sbState();
   try {
-    // 只持久化用户手动点过的固定。
-    localStorage.setItem("sbPin", s.pinned ? "1" : "0");
+    // 绝不能写进 localStorage，否则自动固定一解除，sbLocked() 仍然为真、
+    localStorage.setItem("sbPin", (s.pinned && !s.pinAuto) ? "1" : "0");
     localStorage.setItem("sbPage", String(s.page));
   } catch (e) {}
 }
+
+
 
 function sbPaintPin() {
   const s = sbState();
@@ -316,8 +384,13 @@ function sbPaintPin() {
     try { if (localStorage.getItem("sbPin") === "1") s.pinned = true; } catch (e) {}
   }
   const box = $("#sb"), b = $("#sb-pin");
-  // sb-pinned 会顺带藏掉圆点/翻转/返回，这里只跟随用户手动固定
-  if (box) box.classList.toggle("sb-pinned", !!s.pinned);
+  // 例外：用户之前手动固定过（从别页带过来/开机恢复），按钮必须留着当解除入口，不能把人锁死。
+  // 只在「没有任何锁定」时才收起：手动固定、自动固定、或 localStorage 里还留着的手动固定，
+  // 都必须把解除入口挂在屏上，不能出现「锁着但没按钮」。
+
+  if (box) {
+    box.classList.toggle("sb-pinned", !!s.pinned);
+  }
   if (b) {
     b.classList.toggle("on", !!s.pinned);
     b.classList.remove("locked");
@@ -344,8 +417,32 @@ function sbPinHold() {
   if (s.pinned) { sbPinPing(); s.pinTimer = setInterval(sbPinPing, 30000); }
 }
 
+function sbPinAuto(on) {
+  const s = sbState();
+  const wasAuto = s.pinAuto;
+  s.pinAuto = !!on;
+  if (on) {
+    s.pinned = true;
+    sbPinHold();
+  } else {
+    clearInterval(s.pinTimer); s.pinTimer = null;
+    // 只解除“系统自动固定”，不能把用户手动点过的固定顺手清掉。
+    if (wasAuto) s.pinned = false;
+  }
+  sbPinSave();
+  sbPaintPin();
+}
+
 function sbPin() {
   const s = sbState();
+  if (s.pinAuto) {
+    s.pinAuto = false;
+    s.pinned = false;
+    sbPinSave();
+    sbPaintPin();
+    sbIdleReset();
+    return;
+  }
   s.pinned = !s.pinned;
   clearInterval(s.pinTimer);
   s.pinTimer = null;
@@ -395,7 +492,6 @@ function sbBuild() {
           <circle class="sb-ring-fg" id="sb-ring-fg" cx="20" cy="20" r="18.5"/>
         </svg>
       </button>
-      <button type="button" class="sb-set-btn" id="sb-set-btn" aria-label="打开设置">设置</button>
 
       <button type="button" class="sb-focus" id="sb-focus" hidden>
         <i class="sb-fdot"></i><span id="sb-focus-t"></span>
@@ -538,6 +634,9 @@ function sbBuild() {
     <button type="button" class="sb-flip" id="sb-flip" aria-label="翻转屏幕方向">翻转</button>
     <button type="button" class="sb-pin" id="sb-pin" aria-pressed="false">固定</button>
     <div class="sb-dots" id="sb-dots"></div>
+    <!-- iPad 横屏底栏：设置在左、翻转紧随其后，右侧整段留给心率。
+         心率改用网页自绘的同一颗胶囊（与设置/翻转共用 --sb-fill / --sb-rim / --sb-pill-sh），
+         原生 HeartRateRailView 由网页发 rail show:0 收起，避免两颗材质不一样的胶囊并排。 -->
   </div>
 
     <div class="sb-mlyr hidden" id="sb-mlyr">
@@ -593,14 +692,6 @@ function sbBuild() {
       </div>
     </div>
 
-    <div class="sb-set hidden" id="sb-set">
-      <div class="sheet-body">
-        <div class="sheet-head">
-          <b>设置</b>
-        </div>
-        <div class="sb-set-scroll" id="sb-set-scroll"></div>
-      </div>
-    </div>
 
     <div class="sb-due hidden" id="sb-due">
       <div class="sheet-body">
@@ -620,7 +711,7 @@ function sbBuild() {
 
   document.body.appendChild(box);
   // 两颗胶囊挂在 #sb 根上：翻转时只转文字，不跟着舞台整体位移
-  ["#sb-back", "#sb-flip", "#sb-pin", "#sb-awake", "#sb-set-btn"].forEach((sel) => {
+  ["#sb-back", "#sb-flip", "#sb-pin", "#sb-awake"].forEach((sel) => {
     const b = box.querySelector(sel);
     if (b) box.appendChild(b);
   });
@@ -629,19 +720,7 @@ function sbBuild() {
   // 有面板打开时，单击还是先关面板（那一层本来就不需要防误触）。
   sbBindBackHold();
   $("#sb-flip").addEventListener("click", (e) => { e.stopPropagation(); sbFlip(); });
-  const setBtn = $("#sb-set-btn");
-  if (setBtn) setBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const box = $("#sb-set");
-    // 设置键自己就是返回键：面板开着时再点一次收起。
-    if (box && !box.classList.contains("hidden") && box.classList.contains("on")) {
-      sbSetClose();
-      return;
-    }
-    sbSetOpen();
-  });
-  const setBox = $("#sb-set");
-  if (setBox) setBox.addEventListener("pointerdown", (e) => e.stopPropagation(), true);
+
   box.addEventListener("click", (e) => {
     const hit = e.target.closest("[data-sb-lyr]");
     if (hit && sbState().page === 4) {
@@ -830,9 +909,6 @@ function sbHrScan(on) {
 }
 window.sbHrScan = sbHrScan;
 
-/* 心率扫描按页开关：只有真的会显示心率的页才让蓝牙中心去扫/重试。
-   页面 0 日历、1 今日、3 体能有心率；2 数字钟、4 正在播放、5 钟+日程没有。
-   壳里的 stop 只停扫描，已连上的设备继续收 notify，不会把心率掐断；切回心率页再 start。 */
 function sbHrNeed() {
   const s = sbState();
   if (!s.on || document.hidden) return false;
@@ -1065,11 +1141,17 @@ function sbLayout() {
 /* ---------- 返回键：长按退出 ---------- */
 var SB_BACK_HOLD = 1200;            // 一圈走完要按住多久（ms）
 
+
 function sbBindBackHold() {
   const btn = $("#sb-back");
   const fg = $("#sb-ring-fg");
   if (!btn) return;
   let raf = 0, t0 = 0, done = false;
+  const cpVideo = () => {
+    const page = document.querySelector('#sb .sb-p[data-p="6"]');
+    return !!page && page.dataset.cp === "video";
+  };
+
   const paint = (p) => {
     if (!fg) return;
     // 18.5 半径的周长 ≈ 116.24，dashoffset 从满到 0 就是「走一圈」
@@ -1089,7 +1171,6 @@ function sbBindBackHold() {
       done = true;
       btn.classList.remove("press");
       try { navigator.vibrate && navigator.vibrate(28); } catch (e) {}
-      // 所有页面同一套：长按走满一圈退出待机。
       sbClose();
       return;
     }
@@ -1099,8 +1180,7 @@ function sbBindBackHold() {
   btn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    // 固定时返回键不响应长按
-    if (sbState().pinned) return;
+    if (!cpVideo() && sbState().pinned) return;
     const pk = $("#sb-peek"), due = $("#sb-due");
     if ((pk && !pk.classList.contains("hidden")) || (due && !due.classList.contains("hidden"))) {
       done = false;
@@ -1137,9 +1217,9 @@ function sbBindBackHold() {
 
 function sbFlip() {
   const s = sbState();
-  // 固定锁的是“页”，不是屏幕方向。
   s.flip = !s.flip;
   sbLayout();
+  if (void 0 === 6) void 0;
   sbIdleReset();
 }
 
@@ -1251,6 +1331,9 @@ function sbRestorePrefs() {
     if (isFinite(p) && p >= 0 && p < SB_PAGES) s.page = p;
     s.pinned = localStorage.getItem("sbPin") === "1";
   } catch (e) {}
+  if (void 0) {
+    s.page = 6;
+  }
 }
 
 function sbOpen() {
@@ -1258,6 +1341,7 @@ function sbOpen() {
   sbBuild();
   sbExitAbort();
   if (s.on) return;
+  if (!void 0) { try { void 0; } catch (e) {} }
   sbRestorePrefs();
   const n = sbNow();
   s.day = n.day;
@@ -1289,6 +1373,7 @@ function sbOpen() {
     if (!s.on) return;
     sbGo(s.page, true);   // 等舞台真正有宽度后再落位，避免开在第二页时停在中间
   });
+  if (void 0) setTimeout(() => { if (s.on) void 0; }, 900);
   // 壳转屏是异步的，转完尺寸才会变：这里再补一次落位，免得停在转屏前算出来的竖屏尺寸
   setTimeout(() => { if (s.on) { sbLayout(); sbPaintAll(); } }, 420);
   // 还竖着说明那一拍没转成功，再补一次（壳里第二拍一定会走 geometry 请求）
@@ -1314,16 +1399,29 @@ function sbClose(instant) {
   const s = sbState();
   if (!s.on) return;
   s.pinned = false;
+  s.pinAuto = false;
   clearInterval(s.pinTimer); s.pinTimer = null;
+  const cpLive = void 0 || void 0;
+  // 本机显示（local）没有对端可留：退出待机后没有任何页面承载它，原生画面会直接
+  // 盖在主界面上（2026-11-29 实测）。所以先收画面，再按下面那条 stop 收掉会话。
+  const cpLocalNow = !void 0 && void 0;
+  if (cpLocalNow && cpLive) void 0;
+  // iPhone 远程主机退出待机不该拆会话：它不负责画面，拆了以后对端会静默挂死，
+  // 而且重连入口都挂在待机页上。保留意图、留着重试，回到待机页再自动续上。
+  const cpKeep = cpLive && !void 0 && !cpLocalNow;
+  if (cpKeep) {
+  } else {
+    void 0;
+  }
   sbPinSave();
   sbPaintPin();
+  if (!cpKeep && (void 0 === 6 || cpLive)) void 0;
   s.on = false;
   sbBootAbort();
   sbDimOff();
   if (typeof muSend === "function") muSend("stop");
   s.muOn = false;          // 原生定时器已经被我们自己关掉，本地状态跟着归零，重开待机会重新 start
   sbDueHide();
-  sbSetClose(true);
   sbLyrClose(true);
   if (typeof sbMuPaneClose === "function") sbMuPaneClose(true);
   sbAwakeStop();
@@ -1357,6 +1455,7 @@ function sbClose(instant) {
     box.setAttribute("aria-hidden", "true");
     box.classList.add("hidden");
     box.classList.remove("sb-incog");
+    sbOrient(0);
     return;
   }
   // 非瞬时退出：先让品牌退场层淡入压黑，再撤待机、转回竖屏，最后淡出露出主界面
@@ -1375,11 +1474,10 @@ function sbClose(instant) {
   }, 240);
 }
 
-/* 自动轮播下一次该翻的时间（毫秒）。被弹层/歌词挡住时返回大值，避免 1 秒空转。 */
 function sbAutoWait() {
   const s = sbState();
   if (!s.on || (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open)) return 3600e3;
-  if (sbLocked() || !sbAutoOn() || sbSetIsOpen()) return 3600e3;
+  if (sbLocked() || !sbAutoOn() || void 0) return 3600e3;
   const pk = $("#sb-peek"), due = $("#sb-due"), set = $("#sb-set");
   if (pk && !pk.classList.contains("hidden")) return 3600e3;
   if (due && !due.classList.contains("hidden")) return 3600e3;
@@ -1423,9 +1521,9 @@ function sbBuildCheck(force) {
       SB_BUILD_ETAG = { value: fp, at: Date.now() };
       SB_BUILD_BUSY = false;
       if (!allOk) return;
-      // 歌词正看着：不 reload（会打断歌词），只更新基线
       const lyrOn = (typeof SB_LYR !== "undefined" && SB_LYR && SB_LYR.open);
-      if (prev && prev !== fp && !lyrOn) location.reload();
+      const cpBusy = (typeof void 0 === "function" && void 0) || void 0;
+      if (prev && prev !== fp && !cpBusy && !lyrOn) location.reload();
     }).catch(function () {
       SB_BUILD_BUSY = false;
       SB_BUILD_ETAG = { value: SB_BUILD_ETAG.value, at: Date.now() };
@@ -1486,7 +1584,9 @@ function sbMuSync() {
   // 正在放歌时不能发 stop：原生那侧 stop 会连带 restoreAudioAfterRing -> idleAudioSession，
   // 把本机 MusicNow 正在用的音频会话降级，歌会被掐掉。只有「没在放」才允许停这路 1Hz。
   const playing = !!(typeof state !== "undefined" && state.music && state.music.state === "playing");
-  const want = !!(s.on && (playing || (!s.still && (s.page === 4 || lyr))));
+  const cp = (typeof void 0 === "function" && void 0)
+    || (typeof void 0 === "function" && void 0);
+  const want = !!(s.on && (playing || cp || (!s.still && (s.page === 4 || lyr))));
   if (s.muOn === want) return;
   s.muOn = want;
   try { muSend(want ? "start" : "stop"); } catch (e) {}
@@ -1502,6 +1602,7 @@ function sbStillOn(force) {
   // 兜底再判一次：只要 SB_STILL_AFTER 内有任何操作（触摸/滑动/按键），绝不进静帧。
   // force=true 只给「降亮到点」用——那一刻已经明确闲置满档，不受这条兜底干扰。
   if (!force && Date.now() - (s.lastAct || 0) < SB_STILL_AFTER) { sbStillArm(); return; }
+  if (typeof void 0 === "function" && void 0) return;  // 只有画面真的在放才不冻
   s.still = true;
   document.documentElement.setAttribute("data-sb", "still");
   // 立刻把秒/剩余换成横杠，不等 60 秒后的下一拍
@@ -1526,10 +1627,10 @@ function sbStillOff() {
 function sbStillArm() {
   const s = sbState();
   if (s.stillTimer) { clearTimeout(s.stillTimer); s.stillTimer = null; }
-  if (!s.on || document.hidden) { sbStillOff(); return; }
+  if (!s.on || document.hidden || (typeof void 0 === "function" && void 0)) { sbStillOff(); return; }
   s.stillTimer = setTimeout(() => {
     s.stillTimer = null;
-    if (!s.on || document.hidden) return;
+    if (!s.on || document.hidden || (typeof void 0 === "function" && void 0)) return;
     sbStillOn();
     sbLockArm();
   }, SB_STILL_AFTER);
@@ -1578,6 +1679,7 @@ function sbVis() {
     // 切屏回来视口可能被系统改窄过，重算一次并强制落回当前页，否则右栏会停在卡片外
     setTimeout(() => { if (s.on) sbLayout(); }, 80);
     setTimeout(() => { if (s.on) sbLayout(); }, 260);
+    if (void 0) setTimeout(() => { if (sbState().on) void 0; }, 520);
   }
 }
 
@@ -1666,6 +1768,7 @@ window.sbForeground = function () {
   // 这条自排队要立刻接回来，否则看门狗 60 秒才补，秒针会晚 1 分钟才动。
   try { if (sbState().on) sbStartTimers(); } catch (e) {}
   if (sbBoot && !sbBoot.finished && sbBoot.minOk && window.innerWidth > window.innerHeight + 1) sbBootFinish();
+  if (void 0) setTimeout(() => { if (!document.hidden) void 0; }, 600);
 };
 
 function sbKey(e) {
@@ -1673,7 +1776,7 @@ function sbKey(e) {
   if (!s.on) return;
   if (e.key === "Escape") {
     const set = $("#sb-set");
-    if (set && !set.classList.contains("hidden")) { sbSetClose(); return; }
+    if (set && !set.classList.contains("hidden")) { void 0; return; }
     const pk = $("#sb-peek");
     if (pk && !pk.classList.contains("hidden")) { sbPeekClose(); return; }
     sbClose(); return;
@@ -1696,6 +1799,34 @@ function sbAutoSec() {
   const n = Number(sbPref("sbAutoSec"));
   return [8, 12, 20].includes(n) ? n : 12;
 }
+
+
+
+
+
+
+
+
+
+
+
+/* HD（iPad）只做接收端；iPhone 默认投到 iPad，也可以切回本机显示。 */
+
+
+/* iPhone 投 iPad（远程主机）：会话的存活、重连与超时全部交给原生壳——
+   壳有 0.8 秒心跳、7001 应答即连、recover 指令，握手最长 3 秒就自己重发。
+   网页这边若同时按 5 秒超时 + 退避重试，两套定时器会互拆会话（真机就是每 5～6 秒一轮）。
+   所以 remote 意愿下网页只兜「壳明确放弃（failed）」这一种，别抢壳的动作。 */
+  /* 默认本机显示；要投 iPad 才去设置里切 */
+
+
+/* 壳在局域网里问「谁在等连」，iPad 把自己的真实地址回过来，这里自动填上。
+   只在「本来就没连上」时接管并重启一次：已经出画面的会话绝不打断。
+   地址来源是壳的实时应答，所以热点重开、DHCP 换号也能自己纠正。 */
+
+
+
+
 function sbBlurActive() {
   try {
     var el = document.activeElement;
@@ -1705,17 +1836,29 @@ function sbBlurActive() {
 }
 
 
+
 /* ---------- 连接信息（SSID / 密码 / iPad 地址·端口）----------
    以前只有长按 Hello 弹出的连接 sheet 能填，连过一次就改不了。
    这里在设置页给一块常驻编辑区，存 localStorage 做显示缓存，真值交原生：
    SSID 与密码进钥匙串，地址端口同时写进本轮 remoteTarget。 */
+
+
+
+
+
 /* 只在真改了东西时点亮「保存」：空值不算改动，密码只看有没有新输入（不回显）。 */
+
+
+
+
+
+
+
 
 
 function sbAutoTurn() {
   const s = sbState();
-  if (!s.on || sbLocked() || !sbAutoOn()) return;
-  if (sbSetIsOpen()) return;                      // 设置页开着不要自动翻页
+  if (!s.on || sbLocked() || !sbAutoOn()) return;                      // 设置页开着不要自动翻页
   const now = Date.now();
   if (now - (s.lastTouch || 0) < SB_AUTO_IDLE) return;
   if (now - (s.lastTurn || 0) < sbAutoSec() * 1000) return;
@@ -1738,6 +1881,14 @@ function sbGo(i, silent, auto) {
   const track = $("#sb-track");
   if (!track) return;
   const idx = Math.max(0, Math.min(SB_PAGES - 1, i));
+  // 点圆点 / 自动轮播跨相邻页：原生画面也走同一段曲线滑出去或滑回来，别在落页那一刻闪掉。
+  if (!silent && void 0 && void 0 && Math.abs(idx - s.page) === 1) {
+    const pw = track.clientWidth || 1;
+    const dur = Math.min(360, 150 + pw / 3);
+    s.cpSettling = true;
+    void 0;
+    setTimeout(() => { s.cpSettling = false; }, dur + 80);
+  }
   sbPageSet(idx);
   // 翻页一律走自己的短动画：浏览器 smooth 一旦被打断（手指落下、写 scrollLeft、
   // 舞台重排）就会停在两张之间，而 s.page / 圆点已经指向目标页，谁也把它拉不回来。
@@ -1758,8 +1909,14 @@ function sbPageSet(idx) {
   sbPaintDots();
   if (idx === 1) sbLoadPack();
   if (idx === 5) sbLoadWork();
+  // 落页是唯一真相：手指拖动（sbDragEnd）和点圆点（sbGo）都经过这里，
   try { sbHrSync(); } catch (e) {}
   sbPaintPin();
+  try {
+    if (idx === 6) {
+      sbStillOff();
+    } else if (prevPage === 6) { sbDimArm(); sbStillArm(); }
+  } catch (e) {}
 }
 
 function sbScroll() {
@@ -1795,6 +1952,7 @@ function sbDragStart(e) {
   if (!track) return;
   clearTimeout(s.swipeTimer);
   $("#sb").classList.add("sb-swipe");
+  // 手指一落下，右下那两颗心率胶囊跟返回/设置/固定/翻转一起让位；落页后再回来。
   const t = e.touches[0];
   s.drag = true;
   s.dragMoved = false;
@@ -1832,6 +1990,7 @@ function sbDragEnd() {
   s.drag = false;
   clearTimeout(s.swipeTimer);
   if (!track || !s.dragMoved) {
+    // 只是点了一下没拖动：原生层若已经 grab 抬起，要原样放回，不能留在屏外悬着。
     $("#sb").classList.remove("sb-swipe");
     sbHealPage();
     return;
@@ -1847,6 +2006,8 @@ function sbDragEnd() {
     page = moved > 0 || v > 0 ? Math.floor(s.dragLeft / w) + 1 : Math.ceil(s.dragLeft / w) - 1;
   }
   page = Math.max(0, Math.min(SB_PAGES - 1, page));
+  // 松手：原生画面沿着手指方向补完剩下的距离（和 sbGlide 同一条曲线、同一时长），
+  // 滑出屏幕后才收起，所以不会再出现「页面滑完了画面才闪掉」。
   sbPageSet(page);
   s.scrollingAt = Date.now();
   sbGlide(page);
@@ -1960,7 +2121,6 @@ function sbTap(e) {
   sbIdleReset();
 }
 
-/* 闲置降亮：任何操作都先还原，再重新计时。 */
 function sbDimOff() {
   const s = sbState();
   clearTimeout(s.dimTimer); s.dimTimer = null;
@@ -1972,10 +2132,10 @@ function sbDimOff() {
 function sbDimArm() {
   const s = sbState();
   clearTimeout(s.dimTimer); s.dimTimer = null;
-  if (!s.on) { sbDimOff(); return; }
+  if (!s.on || void 0) { sbDimOff(); return; }
   s.dimTimer = setTimeout(() => {
     s.dimTimer = null;
-    if (!s.on || document.hidden) return;
+    if (!s.on || document.hidden || void 0) return;
     // 兜底：定时器排队/节流期间只要还有操作，就不算闲置，顺延而不是降亮。
     if (Date.now() - (s.lastAct || 0) < SB_DIM_AFTER) { sbDimArm(); return; }
     if (typeof window.wkBrightness !== "function") return;
@@ -2076,75 +2236,54 @@ function sbPeekClose(after) {
   setTimeout(() => { box.classList.add("hidden"); if (after) after(); }, 150);
 }
 
-function sbSetSwitch(key, label, on) {
-  return `<div class="sb-set-row"><span>${label}</span>`
-    + `<button type="button" class="sb-set-sw${on ? " on" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" data-sb-sw="${key}" aria-label="${label}"><i></i></button></div>`;
-}
-function sbSetSeg(items, cur, attr) {
-  return `<div class="sb-set-seg">${items.map(([v, t]) =>
-    `<button type="button" data-${attr}="${v}" class="${String(cur) === String(v) ? "on" : ""}">${t}</button>`).join("")}</div>`;
-}
-function sbSetHtml() {
-  return `<div class="sb-set-grid">
-    <section class="sb-set-card">
-      <div class="sb-set-eyebrow">常亮与省电</div>
-      <div class="sb-set-row"><span>自动锁屏</span>${sbSetSeg([[0, "不锁"], [10, "10 分钟"], [30, "30 分钟"]], sbState().lockAfter, "sb-lockafter")}</div>
-      <div class="sb-set-hint">闲置两分钟后进静态帧（动画全停、只走分钟）；选了自动锁屏会再等这段时间把常亮还给系统</div>
-    </section>
-  </div>`;
-}
-function sbSetPaint() {
-  const s = sbState();
-  if (!s.on) return;
-  const scroll = $("#sb-set-scroll");
-  if (!scroll) return;
-  const top = scroll.scrollTop;
-  scroll.innerHTML = sbSetHtml();
-  scroll.scrollTop = top;
-  scroll.querySelectorAll("[data-sb-lockafter]").forEach((b) => {
-    b.onclick = (e) => {
-      e.stopPropagation();
-      const st = sbState();
-      st.lockAfter = Number(b.dataset.sbLockafter) || 0;
-      try { localStorage.setItem("sbLockAfter", String(st.lockAfter)); } catch (err) {}
-      sbLockArm();
-      sbSetPaint();
-    };
-  });
-}
-function sbSetIsOpen() {
-  const box = $("#sb-set");
-  return !!box && !box.classList.contains("hidden") && box.classList.contains("on");
-}
-function sbSetOpen() {
-  const s = sbState();
-  if (!s.on) return;
-  const box = $("#sb-set");
-  if (!box) return;
-  sbSetPaint();
-  box.classList.remove("hidden");
-  box.setAttribute("aria-hidden", "false");
-  const root = $("#sb");
-  if (root) root.classList.add("sb-set-open");
-  requestAnimationFrame(() => { if (box && !box.classList.contains("hidden")) box.classList.add("on"); });
-  sbIdleReset();
-}
-function sbSetClose(instant) {
-  sbBlurActive();
-  const box = $("#sb-set");
-  if (!box || box.classList.contains("hidden")) return;
-  box.classList.remove("on");
-  box.setAttribute("aria-hidden", "true");
-  const root = $("#sb");
-  if (root) root.classList.remove("sb-set-open");
-  if (instant) { box.classList.add("hidden"); return; }
-  setTimeout(() => { if (box && !box.classList.contains("on")) box.classList.add("hidden"); }, 160);
-  sbIdleReset();
-}
+
+
+/* 连接信息卡只给手机端（投 iPad 的主机）。iPad 接收端不填地址端口，SSID/密码也不归它管，整张卡不出。 */
+
+
+
+
+
+
 
 /* ---------- 待处理：到点时待机自己上滑，不退出待机 ----------
    以前一到点就 sbClose 掉待机、整屏切到工作页，用户手上正看着待机就被弹走；
    现在改成底部上滑一张面板，当前这条能直接「稍后 / 知道了」，下面顺带列出今天还没做的事。 */
+
+
+(function () {
+  if (!window.MutationObserver) return;
+  var timer = 0;
+  new MutationObserver(function () {
+    if (timer) return;
+    timer = setTimeout(function () {
+      timer = 0;
+      try { void 0; } catch (e) {}
+    }, 300);
+  }).observe(document.body, {
+    subtree: true, attributes: true, childList: true,
+    attributeFilter: ["class", "style", "hidden", "open"]
+  });
+  // 网页重载/重新进站时壳侧的 sheetCover 可能还停在上一轮：先归零一次，
+  // 否则画面会一直不显，而网页这边根本不知道。只在没有弹层时归零。
+  setTimeout(function () {
+    try {
+      if (!void 0 || void 0) return;
+      __sbGoneVar = null;
+    } catch (e) {}
+  }, 1200);
+})();
+
+
+
+
+
+
+(function () {
+  if (!window.MutationObserver) return;
+})();
+
+
 function sbDueShow(a) {
   const s = sbState();
   if (!s.on || !a) return;
@@ -2171,22 +2310,28 @@ function sbDuePaint(a) {
   const body = $("#sb-due-body");
   if (!body || !a) return;
   const kind = a.kind || "task";
+  const batch = !!a.batch;
+  const kids = a.children || [];
+  const batchN = 1 + kids.length;
   if (a.kind === "shift") { /* 上班提醒只有一个动作，下面按钮自然变成一枚 */ }
-  const kindLabel = kind === "focus" ? "专注提醒" : kind === "shift" ? "上班提醒" : kind === "daily" ? "每日提醒" : "日程到点";
+  const kindLabel = kids.length ? `提醒到点 · ${batchN} 项`
+    : kind === "focus" ? "专注提醒" : kind === "shift" ? "上班提醒" : kind === "daily" ? "每日提醒" : "日程到点";
   const focusEnd = kind === "focus" && /_end$/.test(String(a.id || "")) && !!a.runId;
   const noTask = kind === "task" && !a.task;
   const meta = String(a.meta || "");
   const when = meta.indexOf("·") >= 0 ? meta.slice(0, meta.indexOf("·")).trim() : meta.trim();
   const restOfMeta = meta.indexOf("·") >= 0 ? meta.slice(meta.indexOf("·") + 1).trim() : "";
-  const actSnooze = (kind === "shift" || noTask || (kind === "focus" && !focusEnd)) ? "" : focusEnd ? "跳过这一步" : "10 分钟后再提醒";
-  const actOff = focusEnd ? "进入下一步" : "知道了";
-  const rest = sbDueRest(a);
+  const actSnooze = batch ? "全部延后" : (kind === "shift" || noTask || (kind === "focus" && !focusEnd)) ? "" : focusEnd ? "跳过这一步" : "10 分钟后再提醒";
+  const actOff = batch ? "稍后" : focusEnd ? "进入下一步" : "知道了";
+  const rest = batch ? "" : sbDueRest(a);
   body.innerHTML = `
     <div class="sb-due-now">
       <div class="sb-due-now-top">
         <div class="sb-due-meta"><i class="sb-due-dot"></i><span>${esc(kindLabel)}${when ? " · " + esc(when) : ""}</span></div>
         <div class="sb-due-title">${esc(a.title || "到点提醒")}</div>
         ${restOfMeta ? `<div class="sb-due-sub">${esc(restOfMeta)}</div>` : ""}
+        ${kids.length ? `<div class="sb-due-rest">` + [{ title: a.title, when: a.when }].concat(kids)
+          .map((x) => `<div class="sb-due-row"><b>${esc(String(x.when || "").slice(11, 16))}</b><span>${esc(x.title || "")}</span></div>`).join("") + `</div>` : ""}
       </div>
       <div class="sb-due-acts">
         ${actSnooze ? `<button type="button" class="sb-due-btn" data-sb-due-act="snooze">${esc(actSnooze)}</button>` : ""}
@@ -2387,6 +2532,12 @@ function sbTick() {
     sbPaintTexts(n);
   }
   sbPaintTime(n);
+  // 原生视频层已经盖住整页：只保留时钟、心率卡和低频心率数据，
+  // 不再每帧重排被遮住的音乐 / 歌词 / 健康 / 专注 DOM。
+  if (void 0) {
+    if (Date.now() - (s.hrAt || 0) > 25e3) sbLoadHr();
+    return;
+  }
   // 自愈：翻页被打断停在两张之间、或进待机时量到转屏中间尺寸，都靠这两条兜住。
   // 只在非视频态做：视频态被原生层盖住，重排没有收益，还会跟视频抢主线程。
   // 这两条都要读 clientWidth / getBoundingClientRect，等于强制全页重排。
@@ -2879,6 +3030,7 @@ function sbPaintMarket() {
 function sbHrPushNative(bpm, at) {
   const v = Number(bpm);
   if (!v || v < 25 || v > 240) return;
+  try { void 0; } catch (e) {}
 }
 function sbHrSample(bpm, at) {
   const s = sbState();
@@ -2927,6 +3079,45 @@ function sbHrPath(arr, w, h, px) {
   if (pts.length === 1) pts.unshift(pts[0]);
   return `M${pts.join(" L")}`;
 }
+
+function sbHrPathV(arr, w, h, px, py) {
+  const vs = arr.map((x) => x.v);
+  let lo = Math.min(...vs), hi = Math.max(...vs);
+  if (hi - lo < 10) { const mid = (hi + lo) / 2; lo = mid - 5; hi = mid + 5; }
+  lo -= 2; hi += 2;
+  const mid = w / 2, half = Math.max(5, w / 2 - px);
+  const pts = arr.map((x, i, a) => {
+    const k = a.length > 1 ? i / (a.length - 1) : 0.5;
+    const yy = py + k * (h - py * 2);
+    const xx = mid + (((x.v - lo) / (hi - lo)) - 0.5) * half * 2;
+    return { x: xx, y: yy };
+  });
+  const last = pts[pts.length - 1];
+  if (pts.length === 1) return { d: `M${last.x.toFixed(1)},${last.y.toFixed(1)}`, x: last.x, y: last.y };
+  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const c = pts[i], n = pts[i + 1];
+    const mx = (c.x + n.x) / 2, my = (c.y + n.y) / 2;
+    d += ` Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`;
+  }
+  d += ` L${last.x.toFixed(1)},${last.y.toFixed(1)}`;
+  return { d, x: last.x, y: last.y };
+}
+
+
+
+
+
+
+
+/* （原剥离残留的 no-op interval 已删） */
+
+
+
+
+
+
+window.addEventListener("resize", () => { if (typeof void 0 === "function") void 0; });
 
 /* 近 30 分钟的强度账：按分钟分桶取均值，再用最大心率的百分比判强度。
    WHO / Apple 的口径——中强度 1 分钟记 1 分钟，高强度 1 分钟记 2 分钟。
@@ -3033,6 +3224,7 @@ function sbPaintHr() {
   }
   s.hrZone = idx >= 0 && recent ? idx : -1;
   sbPaintHrStats();
+  void 0;
 }
 
 function sbPaintWorkout() {
@@ -3087,7 +3279,7 @@ function sbHealthSnapshot(o) {
   sbPaintHealth();
   // 推一份到服务端，换设备/重开页面也能看到同一组数
   try {
-    api("health", { method: "POST", idempotent: true, body: { metrics: s.health, max_bpm: sbHrMax() } }, 8000).catch(() => {});
+    api("health", { method: "POST", body: { metrics: s.health, max_bpm: sbHrMax() } }, 8000).catch(() => {});
   } catch (e) {}
 }
 
@@ -3197,7 +3389,7 @@ function sbMuPaint() {
   const key = (typeof muKey === "function") ? muKey(m) : "";
   const art = $("#sb-mu-art");
   const a = state.musicArt;
-  const url = a && a.url && a.key === key ? a.url : "";
+  const url = a && a.url && a.key === key ? safeUrl(a.url) : "";
   if (art) {
     if (url) {
       if (art.dataset.u !== url) { art.style.backgroundImage = `url("${url}")`; art.dataset.u = url; }
@@ -3338,7 +3530,7 @@ function sbCvSync(force) {
   const m = (typeof muState === "function" ? muState() : {}) || {};
   const a = state.musicArt;
   const key = (typeof muKey === "function" ? muKey(m) : "");
-  const url = a && a.url && a.key === key ? a.url : "";
+  const url = a && a.url && a.key === key ? safeUrl(a.url) : "";
   if (!url) {
     if (m.title && typeof muFetchCover === "function") muFetchCover(m);
     if (SB_CV.url) { SB_CV.url = ""; SB_CV.src = ""; const l = $("#sb-mlyr"); if (l) l.classList.remove("has-art"); }
@@ -3544,7 +3736,10 @@ function sbMuWantLib() { return !SB_LIB.at || Date.now() - SB_LIB.at > 90e3; }
 function sbMuWantSongs() { return !SB_LIB.songsAt || Date.now() - SB_LIB.songsAt > 90e3; }
 
 function sbOpenUrl(u) {
+  // 协议白名单：http/https + 音乐 App scheme，其余（javascript:/file:/intent: 等）不打开
+  u = safeUrl(u, ["music:", "musics:", "itms:", "itmss:", "qqmusic:", "orpheus:"]);
   if (!u) return;
+  try { if (window.Native && window.Native.openExternal) { window.Native.openExternal(u); return; } } catch (e) {}
   try {
     const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wkNative;
     if (h) { h.postMessage({ cmd: "open", url: u }); return; }
@@ -3621,9 +3816,9 @@ function sbMuRow(it, kind) {
     sub = [it.artist, it.year].filter(Boolean).join(" · ") || "Apple Music";
     att = `data-url="${esc(it.url)}"`;
   }
-  const art = it.art || "";
+  const art = safeUrl(it.art || "");
   const cls = art ? "sb-mup-art on" : "sb-mup-art";
-  const bg = art ? ` style="background-image:url('${art}')"` : "";
+  const bg = art ? ` style="background-image:url(&quot;${esc(art)}&quot;)"` : "";
   // 壳里没给封面（云端曲目常为 nil）就记下歌名/艺人/时长，由 sbMuArtFill 走 cover 接口补
   const artq = art ? "" : ` data-artq="${esc(sbArtKeyOf(it))}"`;
   return `<button type="button" class="sb-mup-row" ${att}${artq}>`
@@ -3661,7 +3856,8 @@ function sbArtThumb(url) {
 }
 function sbArtApply(row, url) {
   const box = row.querySelector(".sb-mup-art");
-  if (!box) return;
+  url = safeUrl(url);
+  if (!box || !url) { row.removeAttribute("data-artq"); return; }
   box.style.backgroundImage = `url("${sbArtThumb(url)}")`;
   box.style.backgroundSize = "cover";        // 行内只覆盖图片源，尺寸/位置显式补上，免得被 shorthand 重置
   box.style.backgroundPosition = "center";

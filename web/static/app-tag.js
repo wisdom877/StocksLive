@@ -129,7 +129,6 @@ function setDgTab(tab) {
 function startInboxPoll() {
   stopInboxPoll();
   inbox.poll = setInterval(async () => {
-    if ($("#digest").classList.contains("hidden") || document.hidden ) return;
     const d = await api(`news/unread-count?max_id=${inbox.maxId || 0}`).catch(() => null);
     if (!d) return;
     paintUnreadCount(Number(d.unread_total || 0));
@@ -285,39 +284,7 @@ function paintDigestNav(open) {
   paintTopPageButtons();
 }
 
-/* 覆盖层（新闻/搜索/详情弹层）打开时锁住底层页面滚动：iOS 上必须用 body 固定 + 记录偏移，
-   否则手势会把背后的列表滚走，而覆盖层里的内容不动。
-   用 owner 集合计数，嵌套打开（新闻里再开个股详情）不会互相解锁。 */
-const _pageLocks = new Set();
-let _pageLockY = 0;
-function lockPageScroll(on, owner = "page") {
-  const b = document.body;
-  const de = document.documentElement;
-  if (on) {
-    if (_pageLocks.size === 0) {
-      _pageLockY = window.scrollY || window.pageYOffset || 0;
-      b.style.top = `-${_pageLockY}px`;
-      // body 一变成 fixed，html 的滚动高度就塌成视口高，window.scrollY 被夹回 0；
-      // 如果这里不把滚动位置也归零，页面会被「再往上顶 scrollY 那么多」——
-      // 顶栏胶囊被挤、分段条和筛选行叠在一起就是这么来的。
-      try { window.scrollTo(0, 0); } catch (e) {}
-    }
-    _pageLocks.add(owner);
-  } else {
-    _pageLocks.delete(owner);
-    if (_pageLocks.size === 0) {
-      b.style.top = "";
-      const y = _pageLockY;
-      window.scrollTo(0, y);
-      // 弹层关闭后会重绘列表，位置可能被重置：下一帧再补一次
-      requestAnimationFrame(() => window.scrollTo(0, y));
-      setTimeout(() => { if (_pageLocks.size === 0) window.scrollTo(0, y); }, 120);
-    }
-  }
-  const locked = _pageLocks.size > 0;
-  b.classList.toggle("scroll-lock", locked);
-  de.classList.toggle("scroll-lock", locked);
-}
+/* lockPageScroll/_pageLocks 已上移到 app-base.js（性能批次1：首屏弹层就要用） */
 
 async function openDigestPanel(at) {
   const box = $("#digest");
@@ -613,7 +580,7 @@ function openTagRename(old, kind) {
     if (!name) return toast("标签名不能为空");
     if (name === old) { close(); refresh(); return; }
     try {
-      const r = await api("tags/rename", { method: "POST", body: { old, new: name }, idempotent: true });
+      const r = await api("tags/rename", { method: "POST", body: { old, new: name } });
       close();
       toast(`已改名，${r.notes || 0} 条记录、${r.stocks || 0} 只个股`);
       if (state.noteTag === old) state.noteTag = name;
@@ -623,7 +590,7 @@ function openTagRename(old, kind) {
         const next = cur.map((x) => (x === old ? name : x));
         if (next.some((x, i) => x !== cur[i])) {
           state.tagOrder[bk] = next;
-          api("tags/order", { method: "POST", body: { bucket: bk, order: next }, idempotent: true }).catch(() => {});
+          api("tags/order", { method: "POST", body: { bucket: bk, order: next }, idempotent: true }).catch(() => toast("标签顺序没同步上，刷新后可能回退"));
         }
       });
       await loadNotes();
@@ -641,7 +608,7 @@ function openTagRename(old, kind) {
     }
     del.disabled = true; del.textContent = "删除中…";
     try {
-      const r = await api("tags/rename", { method: "POST", body: { old, new: "" }, idempotent: true });
+      const r = await api("tags/rename", { method: "POST", body: { old, new: "" } });
       close();
       toast(`已删除标签${r.stocks ? `，${r.stocks} 只个股归到「未分类」` : ""}${r.notes ? `，${r.notes} 条记录同步移除` : ""}`);
       ["hold", "watch"].forEach((bk) => {
@@ -650,7 +617,7 @@ function openTagRename(old, kind) {
         const next = cur.filter((x) => x !== old);
         if (next.length !== cur.length) {
           state.tagOrder[bk] = next;
-          api("tags/order", { method: "POST", body: { bucket: bk, order: next }, idempotent: true }).catch(() => {});
+          api("tags/order", { method: "POST", body: { bucket: bk, order: next }, idempotent: true }).catch(() => toast("标签顺序没同步上，刷新后可能回退"));
         }
       });
       if (state.noteTag === old) state.noteTag = "";
@@ -769,16 +736,13 @@ function renderNotes() {
   if (noteRows.length) chunkPaint($("#notes"), noteRows, { size: 20, bind: bindNoteCards });
   else {
     // 空白页要说清是「没触发」还是「坏了」：自动记录是异动触发的，不是定时刷的
-    const today = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+    const today = bjToday();
     const autoToday = (state.notes || []).filter((n) => (n.tags || []).some((t) => String(t).startsWith("自动"))
       && String(n.created_at || "").slice(0, 10) === today);
     const pages = ["分析", "批注"].filter((p) => autoToday.some((n) => (p === "批注" ? n.kind === "mark" : n.kind === "analysis")));
-    const qOn = !window.__perms || window.__perms.quotes !== 0;
     const autoHint = autoToday.length
       ? `今天已有 ${autoToday.length} 条自动记录${pages.length ? `（${pages.join("、")}页）` : ""}；同一标的同一天只留一条，行情再走也只会更新不会新刷`
-      : qOn
-        ? "今天还没触发自动记录：盘中大盘与持仓没到异动线（指数 1.5%、个股/ETF 2.5%）；收盘 15:10 会写当日复盘"
-        : "这个账号没开行情页，自动记录（异动与收盘复盘）不会产生；手写记录照常可用";
+      : "今天还没触发自动记录：盘中大盘与持仓没到异动线（指数 1.5%、个股/ETF 2.5%）；收盘 15:10 会写当日复盘";
     $("#notes").innerHTML = `<div class="empty-rich">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.6 2.6 0 0 0-3.7-3.7L4 16.4V20z"/><path d="M13.6 7.1l3.3 3.3"/></svg>
         <div class="er-t">${from ? `${from.slice(5)}${to && to !== from ? "~" + to.slice(5) : ""} 没有记录` : "还没有记录"}</div>
@@ -939,9 +903,7 @@ function renderMarkNotes() {
   if (!marks.length && !autoMarks.length && !manualMarks.length) {
     box.innerHTML = `<div class="empty-rich">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.6 2.6 0 0 0-3.7-3.7L4 16.4V20z"/><path d="M13.6 7.1l3.3 3.3"/></svg>
-        <div class="er-t">还没有批注</div><div class="er-d">${(!window.__perms || window.__perms.news !== 0)
-          ? "在新闻总结里选中文字，点「标红 / 下划线 / 批注」"
-          : "这个账号没开新闻页，划词批注不会产生；可在「记录」里手写一条"}</div></div>`;
+        <div class="er-t">还没有批注</div><div class="er-d">在新闻总结里选中文字，点「标红 / 下划线 / 批注」</div></div>`;
     return;
   }
   const label = (style) => style === "red" ? "标红" : style === "underline" ? "下划线" : "批注";
@@ -1739,7 +1701,9 @@ function trendPct(v, d = 2) {
   return `${n > 0 ? "+" : ""}${n.toFixed(d)}%`;
 }
 
+let _trendSeq = 0;
 async function loadTrend(force, date) {
+  const seq = ++_trendSeq;
   const sel = date === undefined ? state.trendDate : (date || "");
   state.trendDate = sel;
   const note = $("#trend-note"), list = $("#trend-list");
@@ -1752,8 +1716,10 @@ async function loadTrend(force, date) {
   try {
     const d = await api(sel ? `trend?date=${encodeURIComponent(sel)}` : "trend", {}, 20000);
     memoSet(key, d);
+    if (seq !== _trendSeq) return;
     renderTrend(d);
   } catch (e) {
+    if (seq !== _trendSeq) return;
     note.textContent = "加载失败";
     if (empty) list.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }

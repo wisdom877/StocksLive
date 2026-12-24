@@ -11,7 +11,7 @@
     clear: "几乎只留一层雾，封面很亮时最干净。模糊最少，最省电。",
     standard: "默认。日常看着像一块磨砂玻璃，字和描边都清楚。",
     deep: "底更实、边更亮，夜里或花封面下压得住噪点。最费一点性能。",
-    solid: "不跑实时模糊，纯色 + 顶面高光。车机掉帧时选它。"
+    solid: "不跑实时模糊，纯色 + 顶面高光。低配设备掉帧时选它。"
   };
 
   function norm(k) { return ORDER.indexOf(k) >= 0 ? k : "standard"; }
@@ -70,21 +70,36 @@
 
   paint(get());
 
-  /* 低帧率兜底：只在前 3 秒采样一次；用户手选过（locked）就不动他的选择 */
-  function autoDowngrade() {
-    if (locked() || get() === "solid") return;
-    if (document.visibilityState !== "visible") return;
-    var frames = 0, t0 = 0;
+  /* C-30 低帧率兜底：采样延迟到启动忙碌期之后（4 秒），且低帧要二次确认——
+     首测 <38fps 不立刻降档，隔 4 秒复测仍 <38 才降。避免开屏动画/数据加载
+     的一时卡顿把玻璃误降成实心。用户手选过（locked）就不动他的选择；
+     采样中切后台则放弃本轮（rAF 停摆会算出假低帧）。 */
+  function sampleFps(cb) {
+    var frames = 0, t0 = 0, aborted = false;
     function step(t) {
+      if (document.visibilityState !== "visible") { aborted = true; cb(null); return; }
       if (!t0) t0 = t;
       frames++;
       if (t - t0 < 1400) { requestAnimationFrame(step); return; }
-      var fps = frames / ((t - t0) / 1000);
-      if (fps < 38) { write(KEY, "solid"); paint("solid"); }
+      if (!aborted) cb(frames / ((t - t0) / 1000));
     }
     requestAnimationFrame(step);
   }
-  setTimeout(autoDowngrade, 1500);
+  function autoDowngrade() {
+    if (locked() || get() === "solid") return;
+    if (document.visibilityState !== "visible") return;
+    sampleFps(function (fps) {
+      if (fps === null || fps >= 38 || locked() || get() === "solid") return;
+      setTimeout(function () {           // 二次确认
+        if (locked() || get() === "solid") return;
+        if (document.visibilityState !== "visible") return;
+        sampleFps(function (fps2) {
+          if (fps2 !== null && fps2 < 38 && !locked()) { write(KEY, "solid"); paint("solid"); }
+        });
+      }, 4000);
+    });
+  }
+  setTimeout(autoDowngrade, 4000);
 
   window.GLASS = {
     get: get, set: set, paint: paint, html: html, bind: bind,

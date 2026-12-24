@@ -30,9 +30,11 @@ function setKlinePct(pct) {
   el.innerHTML = ` · 当日 <span class="${cls(v)}">${pctText(v)}</span>`;
 }
 
+let _klineSeq = 0;
 async function loadKline(code, period, limit, label, opts = {}) {
   const cv = $("#kchart");
   if (!cv) return;
+  const seq = ++_klineSeq;
   const lim = Number(limit) > 0 ? Number(limit) : 480;
   let d = null;
   let failed = false;
@@ -41,6 +43,7 @@ async function loadKline(code, period, limit, label, opts = {}) {
     try { d = await api(`kline/${code}?period=${period}&limit=${lim}&ind=${period === "min" ? 0 : 1}`, { noRetry: true }, 12000); break; }
     catch (e) { failed = true; if (i < 2) await new Promise((r) => setTimeout(r, 450 * (i + 1))); }
   }
+  if (seq !== _klineSeq || !document.contains(cv)) return; // 已切股/切周期，旧结果丢弃
   // 分时拿不到（新上市 / 债券ETF / 当日零成交）自动退到日K，并明确告诉用户切过周期
   if ((!d || !(d.items || []).length) && period === "min" && !opts.noFallback) {
     const dayBtn = $$("#k-period button").find((b) => (b.dataset.p || "") === "day");
@@ -114,6 +117,8 @@ function startKlineTimer(code, period) {
       // ind 一律让服务端算：本机只画，不重算 480 根收盘价的 EMA/MACD
       const d = await api(`kline/${code}?period=${period}&limit=480&ind=${period === "min" ? 0 : 1}`).catch(() => null);
       if (!d || !d.items || !d.items.length) return;
+      if (!state.klineArgs || state.klineArgs.code !== code || state.klineArgs.period !== period) return;
+      if (!document.contains(cv)) return;
       d.period = period;
       cv._d = d;
       drawKline(cv, d, null);
@@ -239,7 +244,7 @@ function drawFundLine(cv, d) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
   ctx.font = "10px -apple-system,BlinkMacSystemFont,sans-serif";
-  const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const dark = document.documentElement.getAttribute("data-theme") === "dark";
   const INK = dark ? "#f5f5f7" : "#1d1d1f";
   const MUTED = dark ? "#98989d" : "#86868b";
   const GRID = dark ? "rgba(255,255,255,.12)" : "rgba(127,127,127,.16)";
@@ -394,7 +399,7 @@ function drawKline(cv, d, sel) {
       const x = X(i), y = Y(it[i].c);
       i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     }
-    ctx.strokeStyle = "#1d1d1f"; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.strokeStyle = _cssVar("--ink", "#1d1d1f"); ctx.lineWidth = 1.4; ctx.stroke();
     if (d.prev_close) {
       ctx.setLineDash([3, 3]); ctx.strokeStyle = "rgba(127,127,127,.6)";
       ctx.beginPath(); ctx.moveTo(padL, Y(d.prev_close)); ctx.lineTo(padL + cw, Y(d.prev_close)); ctx.stroke();
@@ -475,7 +480,8 @@ function drawKline(cv, d, sel) {
   const closesAll = all.map((x) => x.c);
   let difAll, deaAll, macdAll;
   if (d.ind && Array.isArray(d.ind.dif) && d.ind.dif.length === all.length
-      && Array.isArray(d.ind.dea) && Array.isArray(d.ind.macd)) {
+      && Array.isArray(d.ind.dea) && d.ind.dea.length === all.length
+      && Array.isArray(d.ind.macd) && d.ind.macd.length === all.length) {
     difAll = d.ind.dif; deaAll = d.ind.dea; macdAll = d.ind.macd;
   } else {
     const ema = (arr, k) => {
@@ -501,7 +507,7 @@ function drawKline(cv, d, sel) {
     ctx.fillStyle = macd[i] >= 0 ? "rgba(229,50,45,.65)" : "rgba(18,161,80,.65)";
     ctx.fillRect(X(i) - bw / 2, Math.min(y, zero), bw, Math.max(Math.abs(zero - y), 1));
   }
-  [[dif, "#ff9f0a"], [dea, "var(--muted)"]].forEach(([arr, color]) => {
+  [[dif, "#ff9f0a"], [dea, _cssVar("--muted", "#86868b")]].forEach(([arr, color]) => {
     ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.beginPath();
     arr.forEach((v, i) => { i ? ctx.lineTo(X(i), MY(v)) : ctx.moveTo(X(i), MY(v)); });
     ctx.stroke();
@@ -518,10 +524,13 @@ function drawKline(cv, d, sel) {
 }
 
 /* ---------- 筹码分布（估算） ---------- */
+let _chipSeq = 0;
 async function loadChip(code) {
   const cv = $("#chipchart");
   if (!cv) return;
+  const seq = ++_chipSeq;
   const d = await api(`chip/${code}?days=120`).catch(() => null);
+  if (seq !== _chipSeq || !document.contains(cv)) return;
   const card = document.querySelector("#chipchart") && document.querySelector("#chipchart").closest(".chip-card");
   if (!d || !d.ok) {
     // 数据不足时直接收起整块（空画布 + 一行「数据不足」比不显示更糟，像坏了）
@@ -532,9 +541,9 @@ async function loadChip(code) {
   if (card) card.classList.remove("hidden");
   $("#chip-note").textContent = `${d.note} · 近${d.days}日`;
   $("#chip-sum").innerHTML =
-    `<div><span class="k">获利比例</span><b class="${d.profit_ratio >= 50 ? "up" : "down"}">${d.profit_ratio}%</b></div>` +
-    `<div><span class="k">平均成本</span><b>${d.avg_cost}</b></div>` +
-    `<div><span class="k">90% 成本区间</span><b>${d.low90}–${d.high90}</b></div>`;
+    `<div><span class="k">获利比例</span><b class="${Number(d.profit_ratio) >= 50 ? "up" : "down"}">${num(d.profit_ratio, 1)}%</b></div>` +
+    `<div><span class="k">平均成本</span><b>${num(d.avg_cost, 2)}</b></div>` +
+    `<div><span class="k">90% 成本区间</span><b>${num(d.low90, 2)}–${num(d.high90, 2)}</b></div>`;
   cv._d = d;
   drawChip(cv, d);
 }
@@ -731,26 +740,33 @@ function drawChip(cv, d) {
 }
 
 /* ---------- 资金流向 ---------- */
+let _ffSeq = 0;
 async function loadFundflow(code) {
   const cv = $("#ffchart");
   if (!cv) return;
+  const seq = ++_ffSeq;
   const d = await api(`fundflow/${code}?days=20`).catch(() => null);
+  if (seq !== _ffSeq || !document.contains(cv)) return;
   if (!d) { $("#ff-date").textContent = "暂无数据"; return; }
   $("#ff-date").textContent = d.detail && d.detail.date ? d.detail.date : "";
   const det = d.detail;
   if (det) {
-    const rows = [{ name: "主力", net: det.main, pct: det.main_pct, main: true }].concat(det.rows);
+    const rows = [{ name: "主力", net: det.main, pct: det.main_pct, main: true }].concat(det.rows || []);
     $("#ff-detail").innerHTML = rows
       .map((r) => `<div class="ff-row ${r.main ? "main" : ""}">
-        <span class="n">${r.name}</span>
+        <span class="n">${esc(r.name)}</span>
         <b class="${cls(r.net)}">${fmtYi(r.net)}</b>
-        <span class="${cls(r.net)}">${r.pct > 0 ? "+" : ""}${r.pct}%</span>
+        <span class="${cls(r.net)}">${r.pct === null || r.pct === undefined ? "—" : `${Number(r.pct) > 0 ? "+" : ""}${num(r.pct, 2)}%`}</span>
       </div>`)
       .join("");
   } else {
     $("#ff-detail").innerHTML = `<div class="ff-row"><span class="n">暂无明细</span></div>`;
   }
-  $("#ff-sum").textContent = `近5日 ${fmtYi(d.sum["5"])} · 近10日 ${fmtYi(d.sum["10"])} · 近20日 ${fmtYi(d.sum["20"])}`;
+  // B-26 前端接线：东财兜底 total=null（无总净额口径），显示 — 不拿主力冒充；
+  // sum 各档无数据时也是 null，fmtYi 同样回 —
+  const sum = d.sum || {};
+  const todayTotal = d.today ? d.today.total : null;
+  $("#ff-sum").textContent = `近5日 ${fmtYi(sum["5"])} · 近10日 ${fmtYi(sum["10"])} · 近20日 ${fmtYi(sum["20"])} · 今日总净额 ${fmtYi(todayTotal)}`;
   cv._items = d.items || [];
   drawFF(cv, cv._items);
 }
@@ -907,7 +923,10 @@ function bindSegLongPress(box, getKey) {
 bindSegLongPress($("#hold-seg"), (b) =>
   b.dataset.tab === "mine" ? { sel: "hold", before: () => setHoldTab("mine") } : null);
 bindSegLongPress($("#watch-seg"), (b) =>
-  b.dataset.tab === "mine" ? { sel: "watch", before: () => setWatchTab("mine") } : null);
+  b.dataset.tab === "mine" ? { sel: "watch", before: () => {
+    if (typeof setWatchTab === "function") setWatchTab("mine");
+    else ensureLazy(["tag"]).then(() => setWatchTab("mine")).catch(() => {});
+  } } : null);
 
 function bindNoteKindLongPress() {
   bindSegLongPress($("#note-kind-filter"), (b) => b.dataset.kind === "mark" ? null : ({
@@ -980,20 +999,20 @@ async function refreshAfterBulk(kind, ids) {
   gone.forEach((id) => state.liveOpen.delete(id));
   if (kind === "stock") return loadBoard(true).catch(() => {});
   if (kind === "note") {
-    await loadNotes().catch(() => {});
+    await ensureLazy(["note", "tag"]).then(() => loadNotes()).catch(() => {});
     return loadBoard(true).catch(() => {});
   }
   state.focusByDay = {};
   await loadFeed(true).catch(() => {});
   if (kind === "news") {
     state.savedNews = (state.savedNews || []).filter((x) => !gone.has(String(x.id)));
-    renderNotes();
+    if (typeof renderNotes === "function") renderNotes();
   }
   state.focusItems = (state.focusItems || []).filter((x) => !gone.has(String(x.id)));
   state.favorites = (state.favorites || []).filter((x) => !gone.has(String(x.id)));
   state.liveAll = (state.liveAll || []).filter((x) => !gone.has(String(x.id)));
   syncFavCount();
-  renderFocus(state.focusItems);
+  if (typeof renderFocus === "function") renderFocus(state.focusItems);
   renderLive(state.liveAll, (state.feed && state.feed.live_at) || "");
   if (state.liveTab === "fav") renderFavorites();
 }
@@ -1001,11 +1020,11 @@ async function refreshAfterBulk(kind, ids) {
 /* ---------- boot ---------- */
 // 首屏先用上次的数据秒开（隧道单次往返 1~7s，等接口回来再画就是"卡"的根源），
 // 后台静默刷新；只有缓存不可用时才退回"等接口"的老路径。
-const BOOT_CACHE = "astock.boot.v2";
+const BOOT_CACHE = "astock.boot.v1";
 function readBootCache() {
   try {
     const o = JSON.parse(localStorage.getItem(BOOT_CACHE) || "null");
-    if (!o || !o.ts || !o.board || !o.feed) return null;
+    if (!o || !o.ts || !o.board || !o.feed || !o.uid) return null; // 无 uid 的老快照直接弃用
     if (Date.now() - o.ts > 36 * 3600 * 1000) return null;
     return o;
   } catch (e) {
@@ -1014,7 +1033,7 @@ function readBootCache() {
 }
 function writeBootCache(d) {
   try {
-    localStorage.setItem(BOOT_CACHE, JSON.stringify({ ts: Date.now(), board: d.board, feed: d.feed, perms: d.perms || null }));
+    localStorage.setItem(BOOT_CACHE, JSON.stringify({ ts: Date.now(), uid: (d.me && d.me.uid) || null, board: d.board, feed: d.feed }));
   } catch (e) { /* 隐私模式/配额满，忽略 */ }
 }
 function dropBootCache() {
@@ -1024,22 +1043,28 @@ function dropBootCache() {
 async function boot() {
   const cached = readBootCache();
   if (cached) {
-    showApp();
-    if (cached.perms) applyPerms(cached.perms);
-    try { applyBoard(cached.board); applyFeed(cached.feed); } catch (e) {}
-    activateView("hold");
-    schedulePoll();
-    // 后台刷新，失败也不打扰（下次可见/轮询还会再来）
-    api("boot", { noRetry: true }, 20000)
-      .then((d) => {
-        if (!d.authed) { dropBootCache(); return showLogin(); }
-        applyBoard(d.board);
-        applyFeed(d.feed);
-        writeBootCache(d);
-        applyPerms(d.perms);
-      })
-      .catch(() => {});
-    return;
+    // 先确认还是同一个账号再画快照：同设备换账号时不能先暴露上一人的持仓
+    let sess = null;
+    try { sess = await api("session", { noRetry: true }, 8000); } catch (e) { sess = null; }
+    if (sess && sess.authed && sess.uid === cached.uid) {
+      showApp();
+      try { applyBoard(cached.board); applyFeed(cached.feed); } catch (e) {}
+      activateView("hold");
+      schedulePoll();
+      api("boot", { noRetry: true }, 20000)
+        .then((d) => {
+          if (!d.authed) { dropBootCache(); return showLogin(); }
+          if (d.me && d.me.uid !== cached.uid) dropBootCache();
+          applyBoard(d.board);
+          applyFeed(d.feed);
+          writeBootCache(d);
+        })
+        .catch(() => {});
+      return;
+    }
+    if (sess && !sess.authed) { dropBootCache(); return showLogin(); }
+    if (sess && sess.authed) dropBootCache(); // 换了账号：弃快照走正常 boot
+    // session 拉不到（网络问题）：不画未确认归属的快照，走下面的正常路径
   }
   try {
     const d = await api("boot", { noRetry: true }, 20000);
@@ -1049,13 +1074,14 @@ async function boot() {
     applyFeed(d.feed);
     writeBootCache(d);
     activateView("hold");
-    applyPerms(d.perms);
     schedulePoll();
   } catch (e) {
-    // 隧道首个请求偶发卡住：先出界面（骨架屏），后台自己重试；401 会自动回登录页
     showApp();
     activateView("hold");
     setView("hold");
+    // must_change：不是网络问题，重试也没用——引导改密，改完会重新 boot
+    if (e && e.code === "must_change") { promptMustChange(); return; }
+    // 隧道首个请求偶发卡住：先出界面（骨架屏），后台自己重试；401 会自动回登录页
     startBootRetry();
   }
 }
@@ -1075,7 +1101,10 @@ async function startBootRetry() {
       writeBootCache(d);
       bootRetrying = false;
       return;
-    } catch (err) { /* 下一轮 */ }
+    } catch (err) {
+      if (err && err.code === "must_change") { bootRetrying = false; promptMustChange(); return; }
+      /* 下一轮 */
+    }
   }
   bootRetrying = false;
   const box = $("#hold-list");
@@ -1247,12 +1276,12 @@ function refreshStickyTops() {
 /* ---------- 下拉刷新：已经在最顶部还继续往下拉才触发 ---------- */
 async function pullRefresh() {
   const dg = document.querySelector("#digest");
-  if (dg && !dg.classList.contains("hidden")) return loadDigests(true);   // 新闻页：重拉总结/未读/已读
+  if (dg && !dg.classList.contains("hidden")) return ensureLazy(["note", "tag"]).then(() => loadDigests(true));   // 新闻页：重拉总结/未读/已读
   _memo.delete("board");
   if (state.view === "hold" && state.holdTab === "market" && state.mktTab === "hot") return loadHot(true, true);
   if (state.view === "hold" && state.holdTab === "market") return loadMarket(true, true);
-  if (isWatchPane() && state.watchTab === "trend") return loadTrend(true, state.trendDate);
-  if (state.view === "note") return loadNotes();
+  if (isWatchPane() && state.watchTab === "trend") return ensureLazy(["tag"]).then(() => loadTrend(true, state.trendDate));
+  if (state.view === "note") return ensureLazy(["note", "tag"]).then(() => loadNotes());
   return loadBoard(true);
 }
 
@@ -1423,7 +1452,7 @@ setTimeout(() => paintVerTags(), 900);
       if (k !== prev) { keep.push(s); prev = k; }
     });
     api("debug/probe", {
-      method: "POST", idempotent: true,
+      method: "POST",
       body: { url: location.pathname + location.search, frames: samples.length, keep, css: getComputedStyle(document.documentElement).fontSize },
     }).catch(() => {});
   };
@@ -1442,7 +1471,7 @@ setTimeout(() => paintVerTags(), 900);
 })();
 
 /* 启动就布防：不切到工作页也能到点响 */
-setTimeout(() => { wkArm(); loadWork().catch(() => {}); }, 2500);
+setTimeout(() => { ensureLazy(["work"]).then(() => { wkArm(); return loadWork(); }).catch(() => {}); }, 2500);
 
 /* ================= 工作台：工作类型 → 多条带时间的日程，到点响铃 + 震动 ================= */
 function wkPad(n) { return String(n).padStart(2, "0"); }
@@ -1804,7 +1833,7 @@ function openWorkTaskEditor(t) {
       if (t) {
         await api(`work/tasks/${t.id}`, { method: "PATCH", idempotent: true, body: { title, note: $("#wk-e-note").value.trim(), due_at, type_id: typeId, notified_at: null, days } }, 20000);
       } else {
-        await api("work/tasks", { method: "POST", idempotent: true, body: { type_id: typeId, title, note: $("#wk-e-note").value.trim(), due_at, days } }, 20000);
+        await api("work/tasks", { method: "POST", body: { type_id: typeId, title, note: $("#wk-e-note").value.trim(), due_at, days } }, 20000);
       }
       closeSheet();
       toast(t ? "日程已更新" : "日程已添加");

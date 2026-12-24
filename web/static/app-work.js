@@ -33,7 +33,7 @@ function openWorkTypeEditor(tid) {
     save.disabled = true;
     try {
       if (ty) await api(`work/types/${ty.id}`, { method: "PATCH", idempotent: true, body: { name } }, 20000);
-      else await api("work/types", { method: "POST", idempotent: true, body: { name } }, 20000);
+      else await api("work/types", { method: "POST", body: { name } }, 20000);
       close();
       if (asSub) openWorkTypeManager();
       toast(ty ? "已更新" : "已创建");
@@ -130,12 +130,24 @@ function wkStartRing() {
   if (state.wkRing) return;
   if (!wkRingAlive()) return;
   if (!wkAlarmVisible()) {
-    // 卡还没上屏（弹层挡着 / 待机面板没建出来）：最多等 3 秒；始终不行就只留系统通知，不起循环铃
+    if (!state.wkAlarm) return;   // 提醒已经关掉了，没有卡要等，别空转
+    // 卡还没上屏（弹层挡着 / 待机面板没建出来）：最多等 3 秒；始终不行兜底震一下＋提示，再每 5 秒复查
     state.wkRingTry = (state.wkRingTry || 0) + 1;
     clearTimeout(state.wkRingWaitT);
     if (state.wkRingTry <= 10) {
       state.wkRingWaitT = setTimeout(() => { if (!state.wkRing) wkStartRing(); }, 300);
+      return;
     }
+    // 3 秒内上不了屏（弹层一直开着 / 面板没建出来）→ 兜底震一下＋顶部提示，别一声不响地咽掉这条提醒
+    state.wkRingTry = 0;
+    if (!state._wkRingSaid || state._wkRingSaid !== String((state.wkAlarm || {}).id || "")) {
+      state._wkRingSaid = String((state.wkAlarm || {}).id || "");
+      try { wkVibe(); } catch (e) {}
+      try { toast("到点：" + (((state.wkAlarm || {}).title) || "提醒") + "（卡被挡着，先震动提示）"); } catch (e) {}
+    }
+    state.wkRingWaitT = setTimeout(() => {
+      if (!state.wkRing && state.wkAlarm) { state.wkRingTry = 0; wkStartRing(); }
+    }, 5000);
     return;
   }
   state.wkRingTry = 0;
@@ -279,6 +291,26 @@ window.wkNativeAlarm = (id) => {
     return;
   }
   const a = wkAlarms().find((x) => x.id === aid);
+  if (a && state.wkAlarm && String(state.wkAlarm.id) !== aid) {
+    const mergedCard = wkMergeAlarms([state.wkAlarm, a]);
+    if (mergedCard) { state.wkAlarm = mergedCard; wkAlarmShow(mergedCard, true); return; }
+  }
+  // 点开的是一条「同分钟多日程」的汇总系统通知：直接弹同一张汇总卡，别只还原主条
+  if (a && a.batch) {
+    const items = [a].concat(a.children || []).filter((x) => x.kind === "task" && x.task);
+    const at = wkNow();
+    items.forEach((x) => {
+      if (!x.task.notified_at) {
+        x.task.notified_at = at;
+        state.wkTaskNotifiedAt = state.wkTaskNotifiedAt || {};
+        state.wkTaskNotifiedAt[x.task.id] = Date.now();
+        api(`work/tasks/${x.task.id}`, { method: "PATCH", body: { notified_at: at } }).catch(() => {});
+      }
+    });
+    wkPushNativeSoon();
+    wkAlarmShow(a);
+    return;
+  }
   if (a && a.kind !== "task") { wkAlarmShow(a); return; }   // 专注 / 值班：进应用后继续响，直到按「知道了」
   const rawId = aid.replace(/^t/, "");
   const t = ((state.work && state.work.tasks) || []).find((x) => String(x.id) === rawId);
@@ -336,6 +368,32 @@ function wkAlarmById(aid) {
     : { id: String(aid), kind: "focus", title: `专注 · ${st.title}`, meta: tail };
 }
 
+/* 同一时刻/同一批次到期的多条提醒合并成一张卡：主条保留操作语义
+   （进入下一步/跳过/知道了），其余进 children 在框内逐条列出，
+   点掉时 wkSettleAlarmChildren 按各自语义落完成。不再挨个弹框。 */
+function wkMergeAlarms(list) {
+  const items = [];
+  const seenIds = new Set();
+  (list || []).forEach((a) => {
+    if (!a) return;
+    [a].concat(a.children || []).forEach((x) => {
+      const id = String(x.id || "");
+      if (id && seenIds.has(id)) return;
+      if (id) seenIds.add(id);
+      const c = { ...x };
+      delete c.children;
+      items.push(c);
+    });
+  });
+  if (!items.length) return null;
+  if (items.length === 1) return items[0];
+  const main = { ...wkAlarmPick(items) };
+  main.children = items.filter((x) => String(x.id) !== String(main.id));
+  if (items.every((x) => x.kind === "task" && x.task)) main.batch = true;
+  return main;
+}
+window.wkMergeAlarms = wkMergeAlarms;
+
 function wkAlarmShow(a, silent) {
   // 正在编辑弹层时先不糊卡，等弹层关掉再弹
   if (anySheetOpen()) { state.wkAlarmPending = a; return; }
@@ -345,26 +403,49 @@ function wkAlarmShow(a, silent) {
   // 全屏那张卡带 backdrop-filter，盖在待机的玻璃面板上，点一下要整屏重绘，就是「卡一会」的来源。
   if (typeof sbIsOn === "function" && sbIsOn() && typeof sbDueShow === "function") {
     sbDueShow(a);
-    if (!silent) wkStartRing();   // 网页版 Notification 在 WKWebView 不存在，已按原生通知代替
-    return;
+    // 待机面板没真正露出来（#sb-due 还没建出来 / 被骨架盖住）→ 继续走全屏卡，别在这里静默 return。
+    // 2026-12-01 修：以前这里无条件 return，卡没上屏→wkAlarmVisible()=false→铃 3 秒后放弃，用户完全无感。
+    if (wkAlarmVisible()) {
+      if (!silent) wkStartRing();
+      return;
+    }
   }
   const box = $("#wk-alarm");
   const tt = $("#wka-title"), mm = $("#wka-meta");
-  if (tt) tt.textContent = a.title || "";
-  if (mm) mm.textContent = a.meta || "";
+  const batch = !!a.batch;
+  const kids = a.children || [];
+  const merged = kids.length > 0;
+  const batchItems = merged ? [{ title: a.task && batch ? a.task.title : a.title, when: a.task && batch ? wkDue(a.task) : a.when, meta: a.meta }]
+    .concat(kids) : [];
+  const list = $("#wka-list"), tray = $("[data-wka-tray]"), acts = $(".wka-acts");
+  if (list) {
+    list.innerHTML = merged ? batchItems.map((x) => {
+      const hm = String((x && x.when) || "").slice(11, 16);
+      return `<div class="r"><span>${esc(hm)}</span><b>${esc((x && x.title) || "")}</b></div>`;
+    }).join("") : "";
+    list.classList.toggle("on", merged);
+  }
+  if (acts) acts.classList.toggle("batch", batch);
+  if (tray) tray.hidden = !batch;
+  if (tt) tt.textContent = batch ? `${batchItems.length} 项日程到点`
+    : merged ? `${batchItems.length} 项提醒到点` : (a.title || "");
+  if (mm) mm.textContent = batch ? "逐项处理，或全部延后 10 分钟"
+    : merged ? (a.meta || "") : (a.meta || "");
   const snooze = $("[data-wka-snooze]"), off = $("[data-wka-off]");
   const noTask = a.kind === "task" && !a.task;
   const kindLabel = $("#wka-kind");
-  if (kindLabel) kindLabel.textContent = a.kind === "focus" ? "专注提醒" : a.kind === "shift" ? "上班提醒" : a.kind === "daily" ? "每日提醒" : "日程到点";
+  if (kindLabel) kindLabel.textContent = merged ? `提醒到点 · ${batchItems.length} 项`
+    : a.kind === "focus" ? "专注提醒" : a.kind === "shift" ? "上班提醒" : a.kind === "daily" ? "每日提醒" : "日程到点";
   // 只有「某步结束」且这场正在跑，点掉才有「进入下一步 / 跳过这一步」的语义；
   // 「某步开始」点掉只是别响了，绝不能顺手把场次往前推
   const focusEnd = a.kind === "focus" && /_end$/.test(String(a.id || "")) && !!a.runId;
   if (snooze) {
-    snooze.textContent = focusEnd ? "跳过这一步" : a.kind === "shift" ? "知道了" : "10 分钟后再提醒";
-    snooze.dataset.hide = a.kind === "shift" ? "1" : "";
-    snooze.style.display = (a.kind === "shift" || noTask || (a.kind === "focus" && !focusEnd)) ? "none" : "";
+    snooze.textContent = batch ? "全部延后"
+      : focusEnd ? "跳过这一步" : a.kind === "shift" ? "知道了" : "10 分钟后再提醒";
+    snooze.dataset.hide = (!batch && a.kind === "shift") ? "1" : "";
+    snooze.style.display = (batch || !(a.kind === "shift" || noTask || (a.kind === "focus" && !focusEnd))) ? "" : "none";
   }
-  if (off) off.textContent = focusEnd ? "进入下一步" : "知道了";
+  if (off) off.textContent = batch ? "稍后" : focusEnd ? "进入下一步" : "知道了";
   if (box) box.classList.remove("hidden");
   document.body.classList.add("wk-ringing");
   if (!silent) wkStartRing();   // 网页版 Notification 在 WKWebView 不存在，已按原生通知代替
@@ -397,15 +478,56 @@ function wkCheckTasks(windowMin = 30) {
   // 30 分钟以前就过点的
   tasks.filter((t) => !t.done && !t.notified_at && t.due_at && wkDue(t) < cut)
     .forEach((t) => { t.notified_at = now; api(`work/tasks/${t.id}`, { method: "PATCH", body: { notified_at: now } }).catch(() => {}); });
-  if (state.wkAlarm) return;
-  const due = tasks.filter((t) => !t.done && !t.notified_at && t.due_at && wkDue(t) <= now && wkDue(t) >= cut);
+  const localJust = state.wkTaskNotifiedAt || {};
+  const due = tasks.filter((t) => !t.done && !t.notified_at && t.due_at && wkDue(t) <= now && wkDue(t) >= cut
+    && !(localJust[t.id] && Date.now() - localJust[t.id] < 120000));
   if (!due.length) return;
-  const t = due.sort((a, b) => (wkDue(a) < wkDue(b) ? 1 : -1))[0];
-  // 只弹最近的一条；更早到点的留着不动，等这张关掉后下一轮轮询再弹
-  // （以前这里把其他几条直接标成已通知，等于静默吞掉了它们）
-  t.notified_at = now;
-  api(`work/tasks/${t.id}`, { method: "PATCH", body: { notified_at: now } }).catch(() => {});
-  wkRing(t);
+  if (state.wkAlarm) {
+    // 已有提醒框在屏幕上：同批到点的日程并入当前框逐条列出，不等关掉再挨个弹
+    due.forEach((t) => {
+      t.notified_at = now;
+      state.wkTaskNotifiedAt = state.wkTaskNotifiedAt || {};
+      state.wkTaskNotifiedAt[t.id] = Date.now();
+      api(`work/tasks/${t.id}`, { method: "PATCH", body: { notified_at: now } }).catch(() => {});
+    });
+    const mergedCard = wkMergeAlarms([state.wkAlarm].concat(due.map((t) => ({
+      id: "t" + t.id, kind: "task", task: t, title: t.title, when: wkDue(t),
+      meta: `${String(wkDue(t)).slice(11)} · ${wkTypeName(t.type_id)}${t.note ? " · " + t.note : ""}`,
+    }))));
+    if (mergedCard) { state.wkAlarm = mergedCard; wkAlarmShow(mergedCard, true); }
+    return;
+  }
+  // 同分钟到点的多条日程合成一张卡：以前只弹最近一条，关掉后下一轮再弹下一条，
+  // 同一时刻 4 项就会连弹 4 次，页内卡和系统通知都成了噪音。
+  const latest = due.slice().sort((a, b) => (wkDue(a) < wkDue(b) ? 1 : -1))[0];
+  const minute = wkDue(latest).slice(0, 16);
+  const same = due.filter((t) => wkDue(t).slice(0, 16) === minute)
+    .sort((a, b) => (wkDue(a) < wkDue(b) ? -1 : 1));
+  if (same.length === 1) {
+    const t = same[0];
+    t.notified_at = now;
+    state.wkTaskNotifiedAt = state.wkTaskNotifiedAt || {};
+    state.wkTaskNotifiedAt[t.id] = Date.now();
+    api(`work/tasks/${t.id}`, { method: "PATCH", body: { notified_at: now } }).catch(() => {});
+    wkRing(t);
+    return;
+  }
+  same.forEach((t) => {
+    t.notified_at = now;
+    state.wkTaskNotifiedAt = state.wkTaskNotifiedAt || {};
+    state.wkTaskNotifiedAt[t.id] = Date.now();
+    api(`work/tasks/${t.id}`, { method: "PATCH", body: { notified_at: now } }).catch(() => {});
+  });
+  const children = same.slice(1).map((t) => ({
+    id: "t" + t.id, kind: "task", task: t, title: t.title, when: wkDue(t),
+    meta: `${String(wkDue(t)).slice(11)} · ${wkTypeName(t.type_id)}${t.note ? " · " + t.note : ""}`,
+  }));
+  const names = same.slice(0, 3).map((t) => t.title);
+  wkAlarmShow({ id: "tbatch-" + same[0].id + "-" + minute, kind: "task", task: same[0], batch: true,
+    title: `${same.length} 项日程到点`,
+    meta: `${minute.slice(11)} · ${same.length} 项日程已到点：${names.join("、")}${same.length > 3 ? ` 等 ${same.length} 项` : ""}`,
+    children });
+  wkPushNativeSoon();
 }
 
 function wkCheckDue() {
@@ -510,6 +632,30 @@ function wkSettle() {
 }
 
 /* 通知同步（一次要重算几十条到点时间再走一遍桥）合并成一拍 */
+/* 从系统通知点进来：壳只带得回「哪一分钟」，这里按分钟找回那批日程再弹卡。
+   1 条 = 直接复用单条提醒卡；多条 = 一张汇总卡（点「知道了」只关卡，不改数据）。 */
+window.wkNativeMinute = (min) => {
+  const m = String(min || "").slice(0, 16);
+  if (!m) return;
+  const run = () => {
+    const list = wkAlarms().filter((a) => String(a.when || "").slice(0, 16) === m);
+    if (!list.length) { try { wkAlarmRoute("task"); } catch (e) {} return; }
+    if (list.length === 1) { try { window.wkNativeAlarm(list[0].id); } catch (e) {} return; }
+    try { wkAlarmRoute(list[0].kind || "task"); } catch (e) {}
+    const tasks = list.filter((x) => x.kind === "task");
+    if (tasks.length === list.length) {
+      const head = tasks.slice(0, 3).map((x) => x.title).join("、");
+      const meta = `${m.slice(11)} · ${tasks.length} 项` + (tasks.length > 3 ? ` 等 ${tasks.length} 项` : "");
+      try { wkAlarmShow({ id: tasks[0].id, kind: "task", title: head, meta }); } catch (e) {}
+      return;
+    }
+    // 日程与专注混在同一分钟：先弹日程里第一条，剩下的靠用户自己翻
+    try { window.wkNativeAlarm(list[0].id); } catch (e) {}
+  };
+  if (!state.work) { try { loadWork(true).then(run).catch(run); return; } catch (e) {} }
+  run();
+};
+
 function wkPushNativeSoon() {
   clearTimeout(state._wkPushT);
   state._wkPushT = setTimeout(() => { state._wkPushT = null; wkPushNative(); }, 400);
@@ -564,6 +710,27 @@ function wkAlarmAction(act) {
     try { wkLagWatch(6000); } catch (e) {}
     const task = alarm.kind === "task" ? alarm.task : null;
     const box = $("#wk-alarm");
+    // 同分钟多日程的汇总卡：「稍后」只收卡不勾完成，「全部 +10 分」一次改整批
+    if (alarm.batch) {
+      const items = [alarm].concat(alarm.children || []).filter((x) => x.kind === "task" && x.task).map((x) => x.task);
+      state.wkAlarmQueue = [];
+      if (act === "off") { wkKillAlarm(); wkSettle(); return true; }
+      if (act === "snooze") {
+        const at = wkFmtMin(wkNowMs() + 10 * 60000);
+        wkKillAlarm();
+        toast(`${items.length} 项已统一延后 10 分钟`);
+        items.forEach((t) => {
+          const prevSnooze = t.snooze_at, prevNotified = t.notified_at;
+          t.snooze_at = at;
+          t.notified_at = null;
+          api(`work/tasks/${t.id}`, { method: "PATCH", body: { snooze_at: at, notified_at: null } })
+            .catch(() => { t.snooze_at = prevSnooze; t.notified_at = prevNotified; toast("延后没保存上，提醒会照常响"); wkSettle(); });
+        });
+        wkPushNativeSoon();
+        wkSettle();
+        return true;
+      }
+    }
     // 专注提醒按 id 拆：m<模式>_<步>_<日期>[_end]。真正的推进只看「这场是不是正好停在这一步」
     const fm = alarm.kind === "focus" ? /^m(\d+)_(\d+)_(\d{4}-\d{2}-\d{2})(_end)?$/.exec(String(alarm.id || "")) : null;
     if (fm) {
@@ -588,6 +755,7 @@ function wkAlarmAction(act) {
       }
       // 「进入下一步 / 知道了」：这步算完成，场次停在它上面才推进
       wkKillAlarm();
+      wkSettleAlarmChildren(alarm);
       if (cur) wkRunAdvance("done");
       wkSettle();
       return true;
@@ -598,12 +766,14 @@ function wkAlarmAction(act) {
         task.done = true;
         task.notified_at = task.notified_at || wkNow();
         wkKillAlarm();
+        wkSettleAlarmChildren(alarm);
         api(`work/tasks/${task.id}`, { method: "PATCH", body: { done: true, notified_at: task.notified_at } })
           .then(() => { try { wkPushNativeSoon(); } catch (e) {} wkSettle(); })
           .catch((e) => toast(e.message || "标记完成失败"));
         return true;
       }
       wkKillAlarm();
+      wkSettleAlarmChildren(alarm);
       wkSettle();
       return true;
     }
@@ -619,9 +789,11 @@ function wkAlarmAction(act) {
       wkAlarmNextInQueue();
       // 改期这一步可以慢一点：先把卡收掉、界面还给用户，后台再落库
       setTimeout(() => {
+        const prevSnooze = task.snooze_at;
         task.snooze_at = at;   // 只推迟这一次；due_at 不动，重复规则也就不会被改
         api(`work/tasks/${task.id}`, { method: "PATCH", body: { snooze_at: at, notified_at: null } })
-          .then(() => wkSettle()).catch(() => {});
+          .then(() => wkSettle())
+          .catch(() => { task.snooze_at = prevSnooze; toast("延后没保存上，提醒会照常响"); wkSettle(); });
       }, 60);
       return true;
     }
@@ -630,9 +802,23 @@ function wkAlarmAction(act) {
 }
 window.wkAlarmAction = wkAlarmAction;
 
+/* 汇总卡「逐项处理」：只收卡、跳到日程列表，不把整批勾完成 */
+function wkAlarmTray() {
+  state.wkAlarmQueue = [];
+  wkKillAlarm();
+  try { setView("work"); wkSetPane("sch"); } catch (e) {}
+  setTimeout(() => {
+    const list = $("#wk-list");
+    if (list) { try { list.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {} }
+  }, 60);
+  toast("已跳到日程列表，可逐项处理");
+}
+
 $("#wk-alarm").addEventListener("click", (e) => {
+  const tray = e.target.closest("[data-wka-tray]");
   const off = e.target.closest("[data-wka-off]");
   const snooze = e.target.closest("[data-wka-snooze]");
+  if (tray) { wkAlarmTray(); return; }
   if (!off && !snooze) return;
   wkAlarmAction(off ? "off" : "snooze");
 });
@@ -964,7 +1150,7 @@ function openShiftRosterEditor(rid) {
       const body = { name, pattern: pat, start_date: $("#sr-start").value,
         effective_from: $("#sr-eff").value, end_date: $("#sr-end-date") ? $("#sr-end-date").value || null : null };
       if (r) await api(`work/shift/rosters/${r.id}`, { method: "PATCH", idempotent: true, body }, 20000);
-      else await api("work/shift/rosters", { method: "POST", idempotent: true, body }, 20000);
+      else await api("work/shift/rosters", { method: "POST", body }, 20000);
       const eff = String($("#sr-eff") ? $("#sr-eff").value || "" : "");
       const endV = $("#sr-end-date") ? String($("#sr-end-date").value || "") : "";
       closeSubSheet();
@@ -1090,8 +1276,8 @@ function wkAlarms() {
   const modes = (wkFocusData().modes || []);
   const runNow = wkLiveRun();
   // 每一步排「开始」和「结束」两条，时间都走同一个实际时间轴（见 wkFocusTimeline）。
-  // 首尾相接的两步（第 1 步 11:30 结束、第 2 步 11:30 开始）会在同一分钟各响一条，这是要的：
-  // 「X 结束 · 下一步 Y」说明收工，「Y 开始」说明开工，两条文案不重复。
+  // P1 首尾相接去重：上一步结束分钟 == 下一步开始分钟时，下一步的「开始」不单独排，
+  // 收工那条副行已带「下一步：Y」；两步间隔 >0 分钟，开始/结束两条都保留。
   modes.forEach((m) => {
     if (Number(m.ring_each_step) === 0) return;                       // 「每步提醒」关掉的模式不响
     if (!(m.steps || []).length) return;
@@ -1110,8 +1296,16 @@ function wkAlarms() {
       if (wkStepDone(todayF, m.id, i)) return;                        // 卡片上点过圆点的不再响
       items.push({ i, st, startMs: t.startMs, endMs: t.endMs, mins: Number(st.minutes) || 0 });
     });
+    // P1：某步开始 == 另一步结束（同一模式内）→ 开始提醒并入结束提醒，不单独排。
+    // 2026-12-05 修：原来只比「相邻两项」，步骤声明顺序或 run.snapshot 顺序一变就漏判，
+    // 20:00「准备健身」结束与 20:00「健身中」开始会各排一条，前台变成连着弹两张卡。
+    // 改成按结束时刻集合判断，与顺序无关。
+    const endTimes = new Set();
+    items.forEach((x) => { if (x.mins > 0 && isFinite(x.endMs)) endTimes.add(x.endMs); });
+    const suppressStart = new Set();
+    items.forEach((x) => { if (isFinite(x.startMs) && endTimes.has(x.startMs)) suppressStart.add(x.i); });
     items.forEach((it, k) => {
-      if (it.startMs >= now - 30 * 60000) {
+      if (!suppressStart.has(it.i) && it.startMs >= now - 30 * 60000) {
         out.push({ id: `m${m.id}_${it.i}_${todayF}`, kind: "focus",
           runId: sameRun ? sameRun.id : null,
           title: `专注 · ${it.st.title}`, when: wkFmtMin(it.startMs),
@@ -1133,7 +1327,33 @@ function wkAlarms() {
       when: wkFmtMin(wkParse(nx.at) - 60 * 60000),
       meta: `${nx.type.start}${nx.type.cross_day ? ` → 次日 ${nx.type.end}` : ` → ${nx.type.end}`}`, note: "" });
   }
-  return out.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : 0)).slice(0, 60);
+  // P0 同分钟聚合：同一分钟到点的多条（专注/日程/值班叠加）合成一条主提醒，
+  // 其余进 children；系统通知只排主条，前台卡「知道了」逐条落完成。
+  // 兜底去重：同一模式同一分钟只要排了「某步结束」，该时刻的「该步开始」就不再单独占一条
+  const kept = wkDropRedundantFocusStart(out);
+  const byWhen = {};
+  kept.forEach((a) => { (byWhen[a.when] = byWhen[a.when] || []).push(a); });
+  const merged = [];
+  Object.keys(byWhen).forEach((w) => {
+    const g = byWhen[w];
+    if (g.length === 1) { merged.push(g[0]); return; }
+    const main = wkAlarmPick(g);
+    const kids = g.filter((x) => String(x.id) !== String(main.id));
+    const names = kids.slice(0, 3).map((x) => x.title);
+    const extra = kids.length > 3 ? ` 等 ${kids.length} 条` : "";
+    main.children = kids;
+    main.meta = [main.meta, `另有 ${kids.length} 条：${names.join("、")}${extra}`].filter(Boolean).join(" · ");
+    // 同一分钟全是日程时，系统通知也收成一条「N 项日程到点」，点开是同一张汇总卡
+    if (g.every((x) => x.kind === "task")) {
+      main.batch = true;
+      main.title = `${g.length} 项日程到点`;
+      const allNames = g.slice(0, 3).map((x) => x.title);
+      main.meta = `${String(main.when || "").slice(11)} · ${g.length} 项日程已到点：${allNames.join("、")}`
+        + (g.length > 3 ? ` 等 ${g.length} 项` : "");
+    }
+    merged.push(main);
+  });
+  return merged.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : 0)).slice(0, 60);
 }
 
 /* 关掉当前这张提醒卡：停铃、清状态、收卡片。圆点和「知道了」共用 */
@@ -1154,6 +1374,20 @@ function wkKillAlarm() {
   wkPushNativeSoon();      // 勾掉的这步从系统通知里撤走，别在通知中心留着
   wkAlarmNextInQueue();
 }
+/* 聚合卡：主条点「知道了」后，把同分钟并入的子条按各自语义落完成。
+   日程子条勾完成；专注结束子条勾圆点；专注开始 / 值班子条只收响，不落完成。 */
+function wkSettleAlarmChildren(a) {
+  (a.children || []).forEach((c) => {
+    if (c.kind === "task" && c.task) {
+      c.task.done = true;
+      c.task.notified_at = c.task.notified_at || wkNow();
+      api(`work/tasks/${c.task.id}`, { method: "PATCH", body: { done: true, notified_at: c.task.notified_at } }).catch(() => {});
+    } else if (c.kind === "focus") {
+      const fm = /^m(\d+)_(\d+)_(\d{4}-\d{2}-\d{2})_end$/.exec(String(c.id || ""));
+      if (fm) wkSetStepDone(fm[3], Number(fm[1]), Number(fm[2]), true);
+    }
+  });
+}
 function wkQueuePush(q, items) {
   const cur = q || [];
   (items || []).forEach((a) => {
@@ -1165,14 +1399,11 @@ function wkQueuePush(q, items) {
 window.wkQueuePush = wkQueuePush;
 /* 关掉一张后，把同时到点、还在排队的那张接着弹出来 */
 function wkAlarmNextInQueue() {
-  const q = state.wkAlarmQueue || [];
+  const q = (state.wkAlarmQueue || [])
+    .filter((x) => !(state.wkAlarmDismissed && String(x.id) === String(state.wkAlarmDismissed)));
+  state.wkAlarmQueue = [];
   if (!q.length) return;
-  let next = q.shift();
-  state.wkAlarmQueue = q;
-  if (next && state.wkAlarmDismissed && String(next.id) === String(state.wkAlarmDismissed)) {
-    next = q.shift();                       // 刚点掉的那条不再弹回来
-    state.wkAlarmQueue = q;
-  }
+  const next = wkMergeAlarms(q);   // 队列里攒的同批提醒合并成一张，不挨个弹
   if (!next) return;
   setTimeout(() => {
     if (state.wkAlarm) return;
@@ -1186,7 +1417,22 @@ function wkMarkSeen(a) {
   let seen = {};
   try { seen = JSON.parse(localStorage.getItem("wkSeen") || "{}") || {}; } catch (e) { seen = {}; }
   seen[a.id] = a.when;
+  (a.children || []).forEach((c) => { seen[c.id] = c.when; });
   try { localStorage.setItem("wkSeen", JSON.stringify(seen)); } catch (e) {}
+}
+
+/* 同一模式、同一分钟：已有「某步结束」卡时，该分钟的「某步开始」卡直接丢掉。
+   结束卡的副行本来就写着「下一步：X」，两张都弹等于同一件事问两遍。 */
+function wkDropRedundantFocusStart(list) {
+  const arr = list || [];
+  const ends = arr.filter((a) => a && a.kind === "focus" && /_end$/.test(String(a.id || "")));
+  if (!ends.length) return arr;
+  return arr.filter((a) => {
+    if (!a || a.kind !== "focus" || /_end$/.test(String(a.id || ""))) return true;
+    const mm = /^m(\d+)_/.exec(String(a.id || ""));
+    if (!mm) return true;
+    return !ends.some((b) => b.when === a.when && new RegExp("^m" + mm[1] + "_").test(String(b.id)));
+  });
 }
 
 /* 同时到点时按 专注 > 值班 > 日程 挑一条弹出来（专注被打断代价最大） */
@@ -1211,14 +1457,35 @@ function wkCheckExtra(force) {
   let seen = {};
   try { seen = JSON.parse(localStorage.getItem("wkSeen") || "{}") || {}; } catch (e) { seen = {}; }
   const extra = wkAlarms().filter((a) => a.kind !== "task");
-  const due = extra.filter((a) => a.when + ":00" <= now && wkParse(a.when + ":00") >= wkNowMs() - 30 * 60000 && seen[a.id] !== a.when);
+  let due = extra.filter((a) => a.when + ":00" <= now && wkParse(a.when + ":00") >= wkNowMs() - 30 * 60000 && seen[a.id] !== a.when);
+  // 同一模式同一分钟只留「步结束」那条；被并掉的开始卡直接记已看，别等下一拍又补弹一次
+  const dueKept = wkDropRedundantFocusStart(due);
+  if (dueKept.length !== due.length) {
+    const dropped = due.filter((a) => !dueKept.includes(a));
+    dropped.forEach((a) => { seen[a.id] = a.when; });
+    // 只摘掉被并掉的这几条，队列里其它到点卡原样保留
+    state.wkAlarmQueue = (state.wkAlarmQueue || [])
+      .filter((x) => !dropped.some((d) => String(d.id) === String(x.id)));
+    try { localStorage.setItem("wkSeen", JSON.stringify(seen)); } catch (e) {}
+    due = dueKept;
+  }
   if (!due.length) return;
-  const pick = wkAlarmPick(due);
-  // 已经有一张卡在屏幕上：这一批全进队列（不标已看），等这张关掉再依次弹
-  if (state.wkAlarm) { state.wkAlarmQueue = wkQueuePush(state.wkAlarmQueue, due); return; }
-  state.wkAlarmQueue = wkQueuePush(state.wkAlarmQueue, due.filter((a) => a.id !== pick.id));
-  // 只有真的弹出来的那张才记「已看」：排队的没弹成、或被系统杀掉，下次开 App 还能补弹
+  // 同一批到期的全部合并成一张卡（框内逐条列出），不再排队挨个弹；
+  // 已有卡在屏幕上就并入当前卡重绘，同一时刻只出现一个通知框。
+  const pick = wkMergeAlarms(due);
+  if (state.wkAlarm) {
+    const mergedCard = wkMergeAlarms([state.wkAlarm].concat(due));
+    due.forEach((a) => { seen[a.id] = a.when; (a.children || []).forEach((c) => { seen[c.id] = c.when; }); });
+    try { localStorage.setItem("wkSeen", JSON.stringify(seen)); } catch (e) {}
+    if (mergedCard && String(mergedCard.id) !== String(state.wkAlarm.id)) state.wkAlarm = mergedCard;
+    else if (mergedCard) state.wkAlarm.children = mergedCard.children;
+    wkAlarmShow(state.wkAlarm, true);
+    return;
+  }
+  // 只有真的弹出来的那张才记「已看」：排队的没弹成、或被系统杀掉，下次开 App 还能补弹。
+  // 聚合条的子条一并记已看：主条消失后（完成/改期）子条不会再单独冒出来补弹。
   seen[pick.id] = pick.when;
+  (pick.children || []).forEach((c) => { seen[c.id] = c.when; });
   Object.keys(seen).forEach((k) => { if (!/^(f|s|m|d)/.test(k)) delete seen[k]; });
   try { localStorage.setItem("wkSeen", JSON.stringify(seen)); } catch (e) {}
   wkAlarmShow(pick);
@@ -1227,6 +1494,7 @@ function wkCheckExtra(force) {
 /* ---- 绑定 ---- */
 $("#wk-seg").addEventListener("click", (e) => {
   const b = e.target.closest("[data-wkseg]");
+  // 安卓壳不要「专注」档：这一格改成当前事项的实时显示，点了直接打开这件事
   if (b) wkSetPane(b.dataset.wkseg);
 });
 $("#wk-add-focus").addEventListener("click", () => openFocusEditor(null));
@@ -1275,7 +1543,7 @@ wkBeatStart();
 // 启动整分对齐的到期扫描 + 回前台补弹（原来这个函数定义了却没人调用，等于整条链没生效）
 try { wkArm(); } catch (e) {}
 // 提醒表每分钟重推一次给壳（改了专注步骤时间、加了每日提醒都能在下一次同步里生效）
-setInterval(() => { if (!document.hidden && state.wkNative) wkPushNative(); }, 60000);
+setInterval(() => { if (!document.hidden && state.wkNative && $("#login").classList.contains("hidden")) wkPushNative(); }, 60000);
 renderWkStat();
 
 /* ============================ v27：专注按开始时间 ============================ */
@@ -1794,7 +2062,7 @@ function openFocusEditor(mid) {
         auto: auto ? 1 : 0, days, dkind };
       const wasAuto = m ? !!Number(m.auto) : false;
       if (m) await api(`work/focus/modes/${m.id}`, { method: "PATCH", idempotent: true, body }, 20000);
-      else await api("work/focus/modes", { method: "POST", idempotent: true, body }, 20000);
+      else await api("work/focus/modes", { method: "POST", body }, 20000);
       closeSheet();
       await loadWork(true);
       const fresh = (wkFocusData().modes || []).find((x) => Number(x.id) === Number((m || {}).id) || x.name === name);
@@ -1852,7 +2120,7 @@ async function wkFocusStart(modeId, btn) {
   }
   if (btn) { btn.disabled = true; }
   try {
-    await api("work/focus/runs", { method: "POST", idempotent: true, body: { mode_id: Number(modeId), plan } }, 20000);
+    await api("work/focus/runs", { method: "POST", body: { mode_id: Number(modeId), plan } }, 20000);
     toast("开始了");
     await loadWork(true);
     wkSetPane("focus");
@@ -1897,7 +2165,7 @@ async function wkAutoCatchUp(m) {
   if (wkHM2Min(wkNow().slice(11, 16)) < wkHM2Min(first)) return false;
   if (await wkModeRanToday(m.id)) return false;
   wkAutoMark(`${today}:${m.id}:${first}`);
-  await api("work/focus/runs", { method: "POST", idempotent: true,
+  await api("work/focus/runs", { method: "POST",
     body: { mode_id: Number(m.id), plan: "shift" } }, 20000);
   toast(`${m.name} 今天已过 ${first}，从现在开始跑`);
   await loadWork(true);
@@ -1950,7 +2218,7 @@ function wkAutoFocusTick() {
     const key = `${today}:${m.id}:${first}`;
     if (key in keys) continue;
     wkAutoMark(key);
-    api("work/focus/runs", { method: "POST", idempotent: true,
+    api("work/focus/runs", { method: "POST",
       body: { mode_id: Number(m.id), plan: "auto" } }, 20000)
       .then(() => { toast(`${m.name} 到点自动开始`); return loadWork(true); })
       .then(() => wkSetPane("focus"))
@@ -2129,8 +2397,12 @@ function wkBindStepDots(root) {
       const done = !wkStepDone(today, mid, idx);
       wkSetStepDone(today, mid, idx, done);
       const a = state.wkAlarm;
-      const aid = `m${mid}_${idx}_${today}`;
-      if (done && a && a.kind === "focus" && a.id === aid) {
+      const fam = `m${mid}_${idx}_${today}`;
+      // 卡片可能是这步的「结束」条（id 带 _end），聚合时也可能挂在子条里：按同族匹配，别只认开始 id
+      const sameFam = a && a.kind === "focus" && (
+        a.id === fam || a.id === fam + "_end" ||
+        (a.children || []).some((c) => c.id === fam || c.id === fam + "_end"));
+      if (done && sameFam) {
         wkKillAlarm();
         wkMarkSeen(a);
       } else if (done) {
@@ -2916,7 +3188,7 @@ function openShiftTypeEditor(tid) {
     const btn = $("#st-save"); btn.disabled = true; btn.textContent = "保存中…";
     try {
       if (t) await api(`work/shift/types/${t.id}`, { method: "PATCH", idempotent: true, body }, 20000);
-      else await api("work/shift/types", { method: "POST", idempotent: true, body }, 20000);
+      else await api("work/shift/types", { method: "POST", body }, 20000);
       closeSubSheet();
       await loadWork(true); openShiftSettings(); wkSetPane("shift");
     } catch (e) {
@@ -3033,10 +3305,28 @@ function wkRenderNext() {
     strip.innerHTML = top + sub;
     strip.className = `wk-next${it ? "" : " only-sub"}${it && sh ? " two" : ""}${(it || sh) ? "" : " hidden"}`;
     strip.dataset.pane = it ? it.pane : "shift";
+    // 安卓壳：这行已经上移到顶栏胶囊，底部不再重复
+    if (window.__wkShell) strip.classList.add("hidden");
   }
   const cd = strip.querySelector("[data-cd]");
   if (cd && it) cd.textContent = wkCdText(it.at - wkNowMs());
+  if (window.__wkShell) wkPaintTopLive(it, sh);
+}
 
+/* 安卓壳：顶栏中间的胶囊显示「当前实时工作内容」（原底部 #wk-next 那行上移），
+   点击胶囊即打开这件事；安卓不进待机，见 app-standby.js 的壳分支。 */
+function wkPaintTopLive(it, sh) {
+  const b = document.getElementById("wk-top-live");
+  if (!b) return;
+  let a, c;
+  if (it) { a = wkCdText(it.at - wkNowMs()); c = it.title || ""; }
+  else if (sh) { a = sh.text || ""; c = sh.sub || ""; }
+  else { a = "暂无安排"; c = ""; }
+  const key = a + "|" + c;
+  if (b.dataset.key === key) return;
+  b.dataset.key = key;
+  b.innerHTML = `<b>${esc(a)}</b>${c ? `<em>${esc(c)}</em>` : ""}`;
+  b.classList.toggle("none", !it && !sh);
 }
 
 /* 点「下一件」：日程直接开它的编辑/详情，专注、值班跳到对应段 */
@@ -3247,7 +3537,6 @@ function wkTickAll() {
 
 function openAiCfg() {
   openSheet("AI · DeepSeek", `<div class="ai-cfg">
-    <p class="ai-mine" id="ai-mine">这个 Key 只属于当前账号 · 用完自己的额度，不再全站共用</p>
     <div class="ai-row">
       <label for="ai-key">Key</label>
       <input id="ai-key" autocomplete="off" spellcheck="false" placeholder="sk-…" value="">
@@ -3287,15 +3576,7 @@ function openAiCfg() {
     paintModel();
     applyPrice();
     const kb = $("#ai-key");
-    if (kb) kb.placeholder = d.configured ? `留空 = 保持 ${d.hint}` : "sk-…（不填就走本地规则）";
-    if (!d.configured) {
-      const bal = $("#ai-bal");
-      if (bal) bal.textContent = "未配 Key";
-    }
-    const mine = $("#ai-mine");
-    if (mine) mine.textContent = d.configured
-      ? `${d.username || "本账号"} 的 Key · ${d.hint} · 只花自己的额度`
-      : `${d.username || "本账号"} 还没配 Key · 不填时「记录」用本地规则提词，AI 对话与改数据需要 Key`;
+    if (kb) kb.placeholder = d.configured ? `留空 = 保持 ${d.hint}` : "sk-…";
   }).catch(() => {});
   $$("#ai-model [data-model]").forEach((b) => {
     b.onclick = () => { model = b.dataset.model; paintModel(); applyPrice(); };
@@ -3318,7 +3599,7 @@ function openAiCfg() {
       el.textContent = "查询失败";
     });
   };
-  api("ai/config", { noRetry: true }, 10000).then((d) => { if (d && d.configured) fillBal(); }).catch(() => {});
+  fillBal();
   const ref = $("#ai-bal-ref");
   if (ref) ref.onclick = fillBal;
   // 外链页白屏时给一句话+复制链接，别让用户对着黑屏不知道下一步
@@ -3382,7 +3663,7 @@ function openAiCfg() {
       const body = { model: mdl };
       if (key) body.key = key;              // 留空就只改模型，不碰已存的 Key
       const d = await api("ai/config", { method: "POST", idempotent: true, body }, 15000);
-      toast(d.configured ? `已保存 ${d.hint} · ${modelName(d.model || mdl)}` : "已清空，改用本地规则");
+      toast(d.configured ? `已保存 ${d.hint} · ${modelName(d.model || mdl)}` : "还没配置 Key");
       closeSheet();
     } catch (e) {
       btn.disabled = false; btn.textContent = "保存";
@@ -3464,7 +3745,7 @@ function openWorkAi(prefill, opts) {
   // 回滚：AI 自己也能发 {"op":"undo"}，这里是手动那一份，两边落的是同一批快照
   const doUndo = async (id) => {
     try {
-      const d = await api("ai/undo", { method: "POST", idempotent: true, body: id ? { id } : {} }, 30000);
+      const d = await api("ai/undo", { method: "POST", body: id ? { id } : {} }, 30000);
       turns.forEach((t) => { if (t.meta && t.meta.snapshot) { t.meta.snapshot = null; t.meta.undone = true; } });
       turns.push({ role: "assistant", content: d.reply || "已回滚到改动之前。" });
       paint();
@@ -3520,7 +3801,7 @@ function openWorkAi(prefill, opts) {
     inp.value = ""; grow();
     paint();
     try {
-      const d = await api("ai/exec", { method: "POST", idempotent: true,
+      const d = await api("ai/exec", { method: "POST",
         body: { text, history: hist() } }, 60000);
       turns.push({ role: "assistant", content: d.reply || "（没有回复）",
         meta: { scope: d.scope || [], n: (d.applied || []).length, snapshot: d.snapshot || null } });
@@ -3608,7 +3889,7 @@ function openAiHistory() {
     $$("[data-hundo]", list).forEach((b) => (b.onclick = async () => {
       b.disabled = true;
       try {
-        await api("ai/undo", { method: "POST", idempotent: true, body: { id: b.dataset.hundo } }, 30000);
+        await api("ai/undo", { method: "POST", body: { id: b.dataset.hundo } }, 30000);
         toast("已回滚");
         await loadWork(true);
         load();
@@ -4290,7 +4571,7 @@ function wkOvMarkAdd(day) {
     const btn = $("#wk-mk-save");
     btn.disabled = true; btn.textContent = "保存中…";
     try {
-      await api("notes", { method: "POST", idempotent: true,
+      await api("notes", { method: "POST",
         body: { content: text, kind: "mark", tags: ["批注"], day } }, 30000);
       toast("已存成这天的批注");
       closeSheet();

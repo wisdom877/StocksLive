@@ -109,9 +109,12 @@ function chunkPaint(container, rows, opts = {}) {
   if (!container) return;
   const size = Math.max(8, opts.size || 24);
   const bind = opts.bind || null;
-  const st = { idx: 0, done: false, io: null };
+  const st = { idx: 0, done: false, io: null, onScroll: null };
   const old = _chunkCtl.get(container);
-  if (old && old.io) old.io.disconnect();
+  if (old) {
+    if (old.io) old.io.disconnect();
+    if (old.onScroll) document.removeEventListener("scroll", old.onScroll, true);
+  }
   _chunkCtl.set(container, st);
   container.innerHTML = "";
   const more = document.createElement("button");
@@ -138,23 +141,25 @@ function chunkPaint(container, rows, opts = {}) {
     st.done = st.idx >= rows.length;
     more.style.display = st.done ? "none" : "";
     more.textContent = st.done ? "" : `显示更多（还有 ${rows.length - st.idx} 条）`;
-    if (first && !st.done) {
+    if (!st.done) {
+      // 每追加一片就重新武装观察：以前只在第一片装、触发一次就拆，后面只能点按钮
+      if (st.io) st.io.disconnect();
+      if (st.onScroll) document.removeEventListener("scroll", st.onScroll, true);
       st.io = new IntersectionObserver((es) => {
-        if (es.some((e) => e.isIntersecting)) { st.io.disconnect(); st.io = null; append(false); }
+        if (es.some((e) => e.isIntersecting)) append(false);
       }, { rootMargin: "300px 0px" });
       st.io.observe(more);
-      // 兜底：页面有内层滚动容器，IO 偶发不触发时靠 scroll 兜一把
-      const onScroll = () => {
-        if (!more.isConnected) { document.removeEventListener("scroll", onScroll, true); return; }
-        if (st.done) { document.removeEventListener("scroll", onScroll, true); return; }
-        const r = more.getBoundingClientRect();
-        if (r.top < (window.innerHeight || 800) + 260) {
-          document.removeEventListener("scroll", onScroll, true);
-          if (st.io) { st.io.disconnect(); st.io = null; }
-          append(false);
+      st.onScroll = () => {
+        if (!more.isConnected || st.done) {
+          document.removeEventListener("scroll", st.onScroll, true); st.onScroll = null; return;
         }
+        const r = more.getBoundingClientRect();
+        if (r.top < (window.innerHeight || 800) + 260) append(false);
       };
-      document.addEventListener("scroll", onScroll, true);
+      document.addEventListener("scroll", st.onScroll, true);
+    } else {
+      if (st.io) { st.io.disconnect(); st.io = null; }
+      if (st.onScroll) { document.removeEventListener("scroll", st.onScroll, true); st.onScroll = null; }
     }
   };
   more.onclick = () => append(false);
@@ -359,6 +364,7 @@ if (_trendSortBox) {
 }
 
 function openHeatStock(code, name) {
+  if (!lazyReady(["tag"])) { ensureLazy(["tag"]).then(() => openHeatStock(code, name)).catch(lazyFailToast); return; }
   const tracked = trackedOf(code);
   if (tracked) return openStock(code);
   if (isFundCode(code)) return openFundSheet(code, name);
@@ -441,6 +447,7 @@ function gsEl() { return $("#gsearch"); }
 function gsOpen() { const b = gsEl(); return b && !b.classList.contains("hidden"); }
 
 function openGlobalSearch(prefill) {
+  if (!lazyReady(["note", "tag"])) { ensureLazy(["note", "tag"]).then(() => openGlobalSearch(prefill)).catch(lazyFailToast); return; }
   const box = gsEl();
   if (!box) return;
   // 新闻页现在能点到顶栏搜索：搜索层必须压在新闻面板之上
@@ -594,7 +601,7 @@ function renderGlobalSearch(d, q) {
       const lv = (n.level || "").toUpperCase();
       return `<div class="gs-item" data-gs-news="${n.id}">
         <div class="gs-note-head">
-          <div class="gs-meta">${gsTime(n)}${cat ? ` · ${esc(cat)}` : ""}${lv ? ` · <b class="lv-${lv}">${lv}</b>` : ""}</div>
+          <div class="gs-meta">${gsTime(n)}${cat ? ` · ${esc(cat)}` : ""}${lv ? ` · <b class="lv-${esc(lv)}">${esc(lv)}</b>` : ""}</div>
           <div class="gs-acts">
             <button class="ico${n.saved ? " on" : ""}" data-gs-save="${n.id}" aria-label="${n.saved ? "取消收藏" : "收藏"}">${n.saved ? GS_ICO.starOn : GS_ICO.star}</button>
           </div>
@@ -799,7 +806,7 @@ function setHoldTab(tab) {
   $("#hold-market").classList.toggle("hidden", tab !== "market");
   if (tab === "market") { setMktTab(state.mktTab); setTimeout(() => loadRank(), 200); }
   else if (tab === "watch") {
-    if (state.watchTab === "trend") loadTrend(false, state.trendDate);
+    if (state.watchTab === "trend") ensureLazy(["tag"]).then(() => loadTrend(false, state.trendDate)).catch(() => {});
     else loadBoard().catch(() => {});
   } else loadBoard().catch(() => {});
   const y = (state.holdScroll || {})[tab] || 0;
@@ -935,9 +942,11 @@ window.addEventListener("resize", fitTurnoverNote);
 /* ---------- 全市场排行（A 股 ETF 全场，market.db 夜批固化） ---------- */
 const RANK_FILTERS = { pct3: { min_pct: 3 }, amt1: { min_amount: 1e8 }, pe20: { max_pe: 20 } };
 
+let _rankSeq = 0;
 async function loadRank() {
   const box = $("#rank-list");
   if (!box) return;
+  const seq = ++_rankSeq;
   const by = state.rankBy || "pct";
   const on = state.rankFilters || {};
   // 排行跟着上面「跨市场」选的市场走，不再单独一排 chip
@@ -950,9 +959,16 @@ async function loadRank() {
     box.innerHTML = `<div class="rank-row"><span class="rk-n muted">全球只有指数快照，没有个股榜单</span></div>`;
     return;
   }
-  box.innerHTML = `<div class="rank-row"><span class="rk-n muted">读取中…</span></div>`;
-  let d = null;
-  try { d = await api(`rank?${qs.toString()}`, { noRetry: true }, 12000); } catch (e) { d = null; }
+  const hadRows = !!box.querySelector("[data-code]");
+  if (!hadRows) box.innerHTML = `<div class="rank-row"><span class="rk-n muted">读取中…</span></div>`;
+  let d = null, failed = false;
+  try { d = await api(`rank?${qs.toString()}`, { noRetry: true }, 12000); } catch (e) { failed = true; }
+  if (seq !== _rankSeq) return;
+  if (failed) {
+    if (hadRows) toast("排行刷新失败，已保留上一份");
+    else box.innerHTML = `<div class="rank-row"><span class="rk-n muted">排行读取失败，稍后再试</span></div>`;
+    return;
+  }
   if (!d || !(d.items || []).length) {
     box.innerHTML = `<div class="rank-row"><span class="rk-n muted">${d ? "这一组条件下没有标的" : "排行数据还没有生成"}</span></div>`;
     return;
@@ -1010,8 +1026,9 @@ function renderMarket(d) {
   const qStale = !!d.quotes_stale || (d.a || []).some((x) => x.stale);
   // 延迟统一在顶部提示一次，下面的全球指数/期货不再各自重复「延迟」
   const anyStale = qStale || !!d.global_stale || !!d.commodity_stale || (d.global || []).some((x) => x.stale);
+  const _ssMsg = (d.source_status && d.source_status.degraded && d.source_status.message) || "";
   $("#mkt-at").textContent =
-    `最新 ${d.quotes_at || "—"}${b.at ? ` · 涨跌家数 ${b.at}` : ""}${b.stale ? " · 沿用上次" : ""}${anyStale ? " · 部分数据延迟" : ""}`;
+    `最新 ${d.quotes_at || "—"}${b.at ? ` · 涨跌家数 ${b.at}` : ""}${b.stale ? " · 沿用上次" : ""}${anyStale ? " · 部分数据延迟" : ""}${_ssMsg && !_ssMsg.includes("延迟") ? ` · ${_ssMsg}` : ""}`;
   const gAt = $("#mkt-global-at");
   if (gAt) gAt.textContent = d.global_at ? `最新 ${d.global_at}` : "";
   const cAt = $("#mkt-commodity-at");
@@ -1032,16 +1049,16 @@ function renderMarket(d) {
     : "";
   // 休市日当天成交额为 0：不要显示「缩量 -100%」，直接标休市并给出昨日成交额
   const note = !t.total
-    ? (t.prev ? `<b class="muted">休市</b> · 昨日 ${t.prev_text}` : `<b class="muted">休市</b>`)
+    ? (t.prev ? `<b class="muted">休市</b> · 昨日 ${esc(t.prev_text)}` : `<b class="muted">休市</b>`)
     : t.prev
-    ? `<b class="${t.diff >= 0 ? "up" : "down"}">${t.tag} ${t.diff_text}${
-        t.pct !== null ? `（${t.pct > 0 ? "+" : ""}${t.pct}%）` : ""
-      }</b> · 昨日 ${t.prev_text}`
+    ? `<b class="${Number(t.diff) >= 0 ? "up" : "down"}">${esc(t.tag)} ${esc(t.diff_text)}${
+        t.pct !== null && t.pct !== undefined ? `（${Number(t.pct) > 0 ? "+" : ""}${num(t.pct, 2)}%）` : ""
+      }</b> · 昨日 ${esc(t.prev_text)}`
     : "";
   $("#mkt-turnover").innerHTML = `<div class="card turnover">
       <div class="tk-label">两市成交额${t.intraday ? "（盘中）" : ""}</div>
       <div class="tk-bigrow">
-        <span class="tk-big">${t.total ? t.text : "—"}</span>
+        <span class="tk-big">${t.total ? esc(t.text) : "—"}</span>
         <span class="tk-note">${note}</span>
       </div>
       ${bd}

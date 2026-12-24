@@ -4,7 +4,7 @@ function paintProfile(box, d) {
   const adv = d.advantages || [];
   const tags = (arr, n) => arr.slice(0, n).map((x) => `<span class="tag">${esc(x.title)}</span>`).join(" ");
   const block = (x) => `<div class="pf-item"><b>${esc(x.title)}</b><div class="pf-text">${esc(x.content)}</div></div>`;
-  const meta = [d.org_name, d.list_date ? `上市 ${esc(d.list_date)}` : "",
+  const meta = [d.org_name, d.list_date ? `上市 ${d.list_date}` : "",
     d.employees ? `员工 ${num(d.employees, 0)} 人` : "", d.website].filter(Boolean).join(" · ");
   const full = [
     main.length ? `<div class="pf-sec"><div class="pf-t">主营业务</div>${main.map(block).join("")}</div>` : "",
@@ -714,12 +714,14 @@ function openDigestMarkEditor(markId, fresh = false) {
       if (stateEl) stateEl.textContent = "保存中…";
       const row = await api(`digest/marks/${m.id}`, { method: "PATCH", body: { note } });
       if (seq !== saveSeq) return row;   // 已有更新的自动保存，别拿旧响应覆盖
+      if (ta && ta.value.trim() !== note) dirty = true; // 保存期间又改了，仍算未保存
       patchLocalDigestMark(m.id, { note, updated_at: row.updated_at });
       if (stateEl) stateEl.textContent = "已保存";
       repaintDigestMarks();
       return row;
     } catch (e) {
       if (seq !== saveSeq) return null;
+      dirty = true; // 失败恢复 dirty，关闭时 hook 还会再试一次，不静默丢
       if (stateEl) stateEl.textContent = "保存失败";
       if (!silent) toast("自动保存失败，请重试");
       return null;
@@ -887,7 +889,7 @@ const inbox = { tab: "unread", page: 1, size: 50, maxId: 0, pages: 1, total: 0, 
 function ibTime(n) { return String(n.published_at || n.created_at || "").slice(5, 16); }
 function ibLevelHtml(n) {
   const lv = String(n.level || "").toUpperCase();
-  return lv ? `<span class="badge lv-${lv}">${lv}</span>` : "";
+  return lv ? `<span class="badge lv-${esc(lv)}">${esc(lv)}</span>` : "";
 }
 function paintUnreadCount(n) {
   const el = $("#dg-unread-n");
@@ -977,9 +979,11 @@ function ibRowHtml(n, seq, extra = "") {
     <div class="ib-title">${esc(n.title || "")}</div>
   </div>`;
 }
+let _inboxSeq = 0;
 async function loadInbox(page = 1, { joinNew = false } = {}) {
   const body = $("#dg-body");
   if (!body) return;
+  const seq = ++_inboxSeq;
   inbox.tab = "unread";
   if (joinNew) inbox.maxId = 0;
   body.innerHTML = `<div class="empty">加载中…</div>`;
@@ -987,6 +991,7 @@ async function loadInbox(page = 1, { joinNew = false } = {}) {
     + (inbox.maxId ? `&max_id=${inbox.maxId}` : "")
     + (inbox.level ? `&level=${inbox.level}` : "");
   const d = await api(q).catch(() => null);
+  if (seq !== _inboxSeq) return;
   if (!d) { body.innerHTML = `<div class="empty">加载失败，稍后再试</div>`; return; }
   // 请求返回时用户可能已切到「已读 / 总结」：别用未读列表覆盖当前页
   if (inbox.tab !== "unread") return;
