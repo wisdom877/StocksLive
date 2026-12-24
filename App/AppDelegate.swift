@@ -92,7 +92,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
                                 didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         // F4：锁屏上点了「知道了 / 10 分钟后」就地处理，不再进 App 弹卡
-        if NotificationActions.handle(response) {
+        if NotificationActions.handle(response: response) {
             completionHandler()
             return
         }
