@@ -19,11 +19,11 @@ targets:
   StocksLive:
     type: application
     platform: iOS
+    # Web 嵌套版（老大指定默认产物）：根视图走 WebViewController 承载 /stocks/ 网页，
+    # 不定义 NATIVE_UI，AppDelegate 的 #else 分支即 Web 壳。Native/ 源码仍参与编译
+    # （AlarmRouter 等被引用），只是不作根视图；要切回纯原生需恢复 excludes + NATIVE_UI。
     sources:
       - path: App
-        excludes:
-          - WebViewController.swift
-          - BootSplashView.swift
       - path: Shared
       - path: Native
     settings:
@@ -34,7 +34,6 @@ targets:
         CODE_SIGN_ENTITLEMENTS: App/StocksLive.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "NATIVE_UI"
         MARKETING_VERSION: "0.0.11"
         CURRENT_PROJECT_VERSION: "4"
     dependencies:
