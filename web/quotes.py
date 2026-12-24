@@ -1,4 +1,9 @@
-"""行情：腾讯 qt.gtimg.cn 批量快照，服务端短缓存（全站共用，避免被源限流）。
+"""行情：统一快照解析 + 三源降级（腾讯主源 → 新浪 → 东财），服务端短缓存。
+
+全站快照解析只有这一套：parse_tencent_line / parse_sina_line /
+parse_eastmoney_quote 输出同构 dict，fetch() 按 _fetch_chain 顺序降级
+（主源失败/缺数据自动切备用源），market / market_batch 不再各写一份解析，
+统一走 fetch_symbols()。对外字段与降级前一致（source 标明实际来源）。
 
 A 股 Level-1 快照约 3 秒一笔，所以前端最快也只值得 3 秒一刷；缓存略短于 3 秒，
 保证每一拍都能拿到新快照。并发请求用一把锁做 single-flight，避免同时打上游。
@@ -7,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -27,8 +33,19 @@ FETCH_FAIL_BACKOFF = 3.0
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()          # single-flight：保护缓存 + 上游抓取
 _tencent_fail_until = 0.0
+_miss_until: dict[str, float] = {}   # 单只取不到的代码单独退避，不连累全批（B-04）
+MISS_BACKOFF = 15.0
 _fail_until = 0.0
 _last_error = ""
+# 三源最近成败（source_status 用）：ok_at/fail_at 为 epoch 秒
+_source_state = {name: {"ok_at": 0.0, "fail_at": 0.0, "error": ""}
+                 for name in ("tencent", "sina", "eastmoney")}
+# 备用源（新浪/东财）失败退避：服务器 IP 被两家反爬时（新浪 403、东财断连），
+# 每拍都重试只会拖慢整拍并刷 recent_fail 误报异常；失败后 10 分钟内跳过该源，
+# 主源腾讯正常时界面完全无感，退避到期自动再探。
+_backup_fail_until: dict[str, float] = {}
+BACKUP_FAIL_BACKOFF = 600.0
+_stock_news_state = {"ok_at": 0.0, "fail_at": 0.0, "error": ""}
 _last_warn = 0.0
 log = logging.getLogger("stock-site.quotes")
 
@@ -89,19 +106,25 @@ def fund_lookup(q: str, limit: int = 6) -> list[dict]:
         d = r.json()
     except Exception:
         return []
+    if not isinstance(d, dict):
+        return []
     out: list[dict] = []
     for x in (d.get("Datas") or []):
+        if not isinstance(x, dict):
+            continue
         code = str(x.get("CODE") or "").strip()
         if not (code.isdigit() and len(code) == 6):
             continue
         base = x.get("FundBaseInfo") or {}
+        if not isinstance(base, dict):
+            base = {}
         try:
             nav = float(base.get("DWJZ") or 0)
         except (TypeError, ValueError):
             nav = 0.0
         out.append({
             "code": code,
-            "name": (x.get("NAME") or base.get("SHORTNAME") or "").strip(),
+            "name": str(x.get("NAME") or base.get("SHORTNAME") or "").strip(),
             "market": "fund",
             "type": "基金",
             "pinyin": x.get("JP") or "",
@@ -192,6 +215,8 @@ def fund_position(code: str) -> dict:
             out["report"] = str(j.get("Expansion") or "")
             stocks = []
             for x in (d.get("fundStocks") or []):
+                if not isinstance(x, dict):
+                    continue
                 c = str(x.get("GPDM") or "").strip()
                 nm = str(x.get("GPJC") or "").strip()
                 if not c or not nm:
@@ -206,7 +231,9 @@ def fund_position(code: str) -> dict:
     except Exception:
         pass
     with _news_lock:
-        _fund_pos[code] = (time.time(), out)
+        # 空结果（多半是上游失败）只短缓存 5 分钟，别把失败当成功缓存 12 小时（B-21）
+        empty = not out["stocks"] and not out["etf"] and not out["report"]
+        _fund_pos[code] = (time.time() - (FUND_POS_TTL - 300) if empty else time.time(), out)
     return out
 
 
@@ -228,6 +255,8 @@ def stock_news(code: str, market: str = "1", size: int = 6) -> list[dict]:
                                  "fields": "code,title,showTime,uniqueUrl,mediaName"})
         lst = ((r.json() or {}).get("data") or {}).get("list") or []
         for x in lst:
+            if not isinstance(x, dict):
+                continue
             title = str(x.get("Art_Title") or "").strip()
             if not title:
                 continue
@@ -235,10 +264,13 @@ def stock_news(code: str, market: str = "1", size: int = 6) -> list[dict]:
                           "time": str(x.get("Art_ShowTime") or "")[:16],
                           "url": x.get("Art_Url") or x.get("Art_OriginUrl") or "",
                           "source": str(x.get("Art_MediaName") or "")})
-    except Exception:
+        _stock_news_state.update(ok_at=time.time(), error="")
+    except Exception as e:
+        _stock_news_state.update(fail_at=time.time(), error=str(e)[:200])
         items = []
     with _news_lock:
-        _stock_news[key] = (time.time(), items)
+        # 空结果短缓存 60 秒（B-21），真有新闻才缓存满 TTL
+        _stock_news[key] = (time.time() - (STOCK_NEWS_TTL - 60) if not items else time.time(), items)
     return items
 
 
@@ -433,9 +465,13 @@ def fund_profile(code: str) -> dict:
     return out
 
 
-# 2026 年 A 股工作日休市日（周末由 weekday 判断；来源：上交所 2026 年休市安排）
-# 每年交易所公布新安排后更新这里。
-MARKET_HOLIDAYS = {
+# A 股工作日休市日（周末由 weekday 判断）。
+# 手动表（来源：上交所 2026 年休市安排）是兜底，永不删除；自动同步表
+# （cn_stock_holidays 公开数据集，沪深休市日 YYYYMMDD 一行一个）落盘
+# data/market_holidays.json，有效表 = 手动 ∪ 同步。同步只增不减手动项：
+# 数据集若与手动年冲突（缺手动日期）整批拒绝、保留旧表并在 health 警告，
+# 等人工核对后再更新手动表。同步失败同样保留手动表/上次同步结果。
+MANUAL_HOLIDAYS = {
     "2026-01-01", "2026-01-02",
     "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
     "2026-04-06",
@@ -444,10 +480,217 @@ MARKET_HOLIDAYS = {
     "2026-09-25",
     "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
 }
-_HOLIDAY_YEARS = {int(d[:4]) for d in MARKET_HOLIDAYS if d[:4].isdigit()}
-if datetime.now(BJ).year not in _HOLIDAY_YEARS:
-    log.warning("%s 年的 A 股休市日还没配置，节假日会被当作交易日",
-                datetime.now(BJ).year)
+# 旧名保留（手动表）；有效表走 effective_holidays()
+MARKET_HOLIDAYS = MANUAL_HOLIDAYS
+HOLIDAY_SYNC_URLS = [
+    "https://raw.githubusercontent.com/rainx/cn_stock_holidays/main/cn_stock_holidays/data.txt",
+    "https://cdn.jsdelivr.net/gh/rainx/cn_stock_holidays@main/cn_stock_holidays/data.txt",
+]
+HOLIDAY_SYNC_OK_TTL = 3 * 86400     # 同步成功后 3 天内不重复拉
+HOLIDAY_SYNC_RETRY = 6 * 3600       # 同步失败后至少 6 小时再试
+_holiday_cache: dict = {"path": "", "mtime": None, "checked": 0.0,
+                        "synced": frozenset(), "meta": {}}
+_holiday_lock = threading.Lock()
+
+
+def _holiday_path() -> Path:
+    env = os.environ.get("STOCK_HOLIDAY_PATH", "").strip()
+    return Path(env) if env else BASE / "data" / "market_holidays.json"
+
+
+def _load_holiday_state(force: bool = False) -> tuple[frozenset, dict]:
+    """读同步落盘（mtime 变化才重读，stat 最多 30 秒一次）；坏文件当无同步。"""
+    path = _holiday_path()
+    now_m = time.monotonic()
+    with _holiday_lock:
+        c = _holiday_cache
+        if not force and c["path"] == str(path) and now_m - c["checked"] < 30:
+            return c["synced"], c["meta"]
+        c["checked"] = now_m
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if not force and c["path"] == str(path) and c["mtime"] == mtime:
+            return c["synced"], c["meta"]
+        synced, meta = frozenset(), {}
+        if mtime is not None:
+            try:
+                d = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(d, dict):
+                    meta = d
+                    synced = frozenset(
+                        x for x in (d.get("holidays") or [])
+                        if isinstance(x, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", x))
+            except (OSError, ValueError) as e:
+                log.warning("休市同步表读取失败，退回手动表：%s", e)
+        c.update(path=str(path), mtime=mtime, synced=synced, meta=meta)
+        return synced, meta
+
+
+def effective_holidays() -> frozenset:
+    """有效休市表 = 手动表 ∪ 同步表。"""
+    synced, _ = _load_holiday_state()
+    return frozenset(MANUAL_HOLIDAYS) | synced
+
+
+def holiday_info() -> dict:
+    """health 用：手动/同步/有效年份覆盖 + 同步状态（不含完整日期表）。"""
+    synced, meta = _load_holiday_state()
+    eff = frozenset(MANUAL_HOLIDAYS) | synced
+    years = sorted({int(d[:4]) for d in eff})
+    cur = datetime.now(BJ).year
+    fetched = meta.get("fetched_at")
+    return {
+        "years": years,
+        "manual_years": sorted({int(d[:4]) for d in MANUAL_HOLIDAYS}),
+        "synced_years": sorted({int(d[:4]) for d in synced}),
+        "stale": cur not in years,
+        "source": meta.get("source") or "",
+        "fetched_at": (datetime.fromtimestamp(fetched, BJ).strftime("%Y-%m-%d %H:%M:%S")
+                       if isinstance(fetched, (int, float)) and fetched else None),
+        "last_error": str(meta.get("last_error") or "")[:200],
+    }
+
+
+def parse_holiday_text(text: str, today: date | None = None) -> set[str]:
+    """解析 cn_stock_holidays data.txt（YYYYMMDD/行）并做完整性校验。
+
+    校验不过抛 ValueError（整批拒绝）：总行数太少、坏行占比高、当年/明年
+    （12 月起含明年）休市数不在 8~25、或与手动表当年冲突（缺手动日期）。
+    只保留去年起的日期，周末行过滤掉（有效表只管工作日休市）。
+    """
+    today = today or datetime.now(BJ).date()
+    out: set[str] = set()
+    bad = 0
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not re.fullmatch(r"\d{8}", line):
+            bad += 1
+            continue
+        try:
+            d = date(int(line[:4]), int(line[4:6]), int(line[6:8]))
+        except ValueError:
+            bad += 1
+            continue
+        if d.year >= today.year - 1 and d.weekday() < 5:
+            out.add(d.isoformat())
+    if len(out) < 30:
+        raise ValueError(f"休市数据太少（{len(out)} 条），疑似截断/空响应")
+    if bad > max(5, len(out) * 0.05):
+        raise ValueError(f"休市数据坏行太多（{bad} 行），格式可能已变")
+    by_year: dict[int, set[str]] = {}
+    for d in out:
+        by_year.setdefault(int(d[:4]), set()).add(d)
+    need_years = [today.year] + ([today.year + 1] if today.month == 12 else [])
+    for y in need_years:
+        n = len(by_year.get(y) or ())
+        if not 8 <= n <= 25:
+            raise ValueError(f"{y} 年休市日 {n} 条，不在合理范围 8~25")
+    for y, days in by_year.items():
+        if y >= today.year and not 8 <= len(days) <= 25:
+            raise ValueError(f"{y} 年休市日 {len(days)} 条，不在合理范围 8~25")
+    for y in {int(d[:4]) for d in MANUAL_HOLIDAYS if int(d[:4]) >= today.year}:
+        missing = {d for d in MANUAL_HOLIDAYS if int(d[:4]) == y} - by_year.get(y, set())
+        if missing:
+            raise ValueError(f"同步表与手动表 {y} 年冲突，缺 {sorted(missing)}，拒绝整批")
+    return out
+
+
+def _write_holiday_state(meta: dict) -> None:
+    path = _holiday_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(path)
+    with _holiday_lock:
+        _holiday_cache.update(path="", mtime=None, checked=0.0)  # 下次读重载
+
+
+def _holiday_job_record(ok: bool, detail: str) -> None:
+    try:
+        import jobhealth
+        if ok:
+            jobhealth.record_success("holiday_sync", detail)
+        else:
+            jobhealth.record_failure("holiday_sync", detail)
+            jobhealth.maybe_alert("holiday_sync", "failure")
+    except Exception as e:  # 健康记录不能反噬同步本身
+        log.warning("holiday_sync 健康记录失败：%s", e)
+
+
+def sync_holidays(force: bool = False, fetch=None,
+                  now: float | None = None) -> dict:
+    """从公开数据集同步休市表；失败保留手动表/上次同步并记 jobhealth。
+
+    fetch(url)->text 可注入（测试用模拟响应）；默认走 _session。
+    非 force 时按落盘状态节流：成功 3 天内不重复拉（明年覆盖缺失且已
+    11 月时改为每天试），失败 6 小时内不重试。
+    """
+    now = time.time() if now is None else now
+    synced_old, meta_old = _load_holiday_state(force=True)
+    if not force:
+        last_ok = float(meta_old.get("fetched_at") or 0)
+        last_try = float(meta_old.get("last_attempt_at") or 0)
+        today = datetime.fromtimestamp(now, BJ).date()
+        synced_years = {int(d[:4]) for d in synced_old}
+        need_next = today.month >= 11 and (today.year + 1) not in synced_years
+        if last_ok and now - last_ok < HOLIDAY_SYNC_OK_TTL and not need_next:
+            return {"ok": True, "skipped": True, "source": meta_old.get("source") or "",
+                    "years": sorted(synced_years), "error": ""}
+        if (last_try and now - last_try < HOLIDAY_SYNC_RETRY
+                and (not last_ok or meta_old.get("last_error"))):
+            return {"ok": False, "skipped": True, "source": "",
+                    "years": sorted(synced_years),
+                    "error": str(meta_old.get("last_error") or "")}
+
+    def _default_fetch(url: str) -> str:
+        r = _session.get(url, headers={"User-Agent": "Mozilla/5.0"},
+                         timeout=(3.05, 10))
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        return r.text
+
+    errors = []
+    for url in HOLIDAY_SYNC_URLS:
+        try:
+            text = (fetch or _default_fetch)(url)
+            days = parse_holiday_text(
+                text, today=datetime.fromtimestamp(now, BJ).date())
+        except Exception as e:
+            errors.append(f"{url.split('/')[2]}: {e}")
+            continue
+        years = sorted({int(d[:4]) for d in days})
+        meta = {"version": 1, "source": url, "fetched_at": now,
+                "last_attempt_at": now, "last_error": "",
+                "holidays": sorted(days),
+                "years": {str(y): sum(1 for d in days if int(d[:4]) == y)
+                          for y in years}}
+        try:
+            _write_holiday_state(meta)
+        except OSError as e:
+            errors.append(f"落盘失败: {e}")
+            break
+        added = sorted(days - set(MANUAL_HOLIDAYS) - set(synced_old))
+        _holiday_job_record(True, f"years={years} n={len(days)}")
+        log.info("休市日历同步成功：%s 年共 %d 条（新增 %d）", years, len(days), len(added))
+        return {"ok": True, "skipped": False, "source": url, "years": years,
+                "count": len(days), "added": added, "error": ""}
+    err = "; ".join(errors)[:300] or "未知错误"
+    meta = dict(meta_old)
+    meta.update(version=1, last_attempt_at=now, last_error=err,
+                holidays=sorted(synced_old))
+    try:
+        _write_holiday_state(meta)
+    except OSError as e:
+        log.warning("休市同步失败状态落盘失败：%s", e)
+    _holiday_job_record(False, err)
+    log.warning("休市日历同步失败，保留手动表/上次同步：%s", err)
+    return {"ok": False, "skipped": False, "source": "",
+            "years": sorted({int(d[:4]) for d in synced_old}), "error": err}
+
 
 
 def is_trading_day(day: str) -> bool:
@@ -456,7 +699,7 @@ def is_trading_day(day: str) -> bool:
         d = datetime.strptime(day, "%Y-%m-%d")
     except ValueError:
         return False
-    return d.weekday() < 5 and day not in MARKET_HOLIDAYS
+    return d.weekday() < 5 and day not in effective_holidays()
 
 
 # 美股代码形如 NVDA / BRK.B / BRK-A；港股 5 位数字（00700 / 700）
@@ -506,7 +749,7 @@ def market_status() -> dict:
     today = now.strftime("%Y-%m-%d")
     if not weekday:
         st = ("closed", "周末休市")
-    elif today in MARKET_HOLIDAYS:
+    elif today in effective_holidays():
         st = ("closed", "节假日休市")
     elif 915 <= hm < 925:
         st = ("pre", "集合竞价")
@@ -571,7 +814,24 @@ def _num(f: list, i: int) -> float | None:
         return None
 
 
-def _parse(line: str, sym: str = "") -> dict | None:
+def parse_var_lines(text: str, sep: str) -> dict[str, list[str]]:
+    """拆腾讯/新浪的 var 赋值行：v_sh600519="a~b~…" / var hq_str_sh600519="a,b,…"。
+
+    返回 {符号: 字段表}。快照（~ 分隔）与外盘期货 hf_*（, 分隔）共用这一套拆行，
+    各模块不再自己 split。空 body 给空表，调用方按字段数过滤。
+    """
+    out: dict[str, list[str]] = {}
+    for line in (text or "").splitlines():
+        if '="' not in line:
+            continue
+        key = line.split("=", 1)[0].replace("var hq_str_", "").replace("v_", "").strip()
+        body = line.split('="', 1)[1].rstrip('";')
+        out[key] = body.split(sep) if body else []
+    return out
+
+
+def parse_tencent_line(line: str, sym: str = "") -> dict | None:
+    """腾讯快照一行（~ 分隔）→ 同构行情 dict；字段不足/数值坏返回 None。"""
     try:
         body = line.split('="', 1)[1].rstrip('";').rstrip('"')
         f = body.split("~")
@@ -613,6 +873,10 @@ def _parse(line: str, sym: str = "") -> dict | None:
         return None
 
 
+# 旧名保留：tests 与历史调用点认 _parse
+_parse = parse_tencent_line
+
+
 def _warn(msg: str) -> None:
     """日志限流：上游持续失败时不要每 3 秒刷一行。"""
     global _last_warn
@@ -628,12 +892,134 @@ def _mark_error(msg: str) -> None:
     _warn(msg)
 
 
+def _mark_source(name: str, ok: bool, error: str = "") -> None:
+    st = _source_state.get(name)
+    if st is None:
+        return
+    if ok:
+        st["ok_at"] = time.time()
+        st["error"] = ""
+        _backup_fail_until.pop(name, None)
+    else:
+        st["fail_at"] = time.time()
+        st["error"] = str(error or "")[:200]
+        if name in ("sina", "eastmoney"):
+            _backup_fail_until[name] = time.time() + BACKUP_FAIL_BACKOFF
+
+
+def source_status(served: dict | None = None, detail: bool = False) -> dict:
+    """行情源状态：ok / backup（备用源）/ stale（沿用旧数据）/ down（无数据）。
+
+    served 为本次实际下发的 {代码: 行情}（可空）。正常时 degraded=False、
+    message=""，前端不提示；降级时 message 是可直接展示的短句。
+    detail=True 时附带各源成败时间与退避（health 用，字段随时间变，
+    不要放进带 ETag 的 board/feed 响应）。
+    """
+    now = time.time()
+    rows = [d for d in (served or {}).values() if isinstance(d, dict)]
+    rows = [d for d in rows if d.get("source") != "fund_nav"]
+    sources = sorted({str(d.get("source")) for d in rows if d.get("source")})
+    stale_n = sum(1 for d in rows if d.get("stale"))
+    backup = [x for x in sources if x in ("sina", "eastmoney")]
+    tx_backoff = _tencent_fail_until > now
+    fail_backoff = _fail_until > now
+    # 只认主源腾讯的近期失败：备用源被反爬（新浪 403/东财断连）而腾讯正常时，
+    # 数据是新鲜的，不该报「行情源异常」（2026-12-24 20:00 误报根因之一）。
+    _tx = _source_state["tencent"]
+    recent_fail = _tx["fail_at"] > _tx["ok_at"] and now - _tx["fail_at"] < 180
+    # 非交易时段（已收盘/未开盘/午休/周末/节假日）沿用收盘数据是正常状态，
+    # 缓存年龄再大也不报异常；只有交易/竞价时段 stale 才算真异常。
+    trading = market_status()["state"] in ("open", "pre")
+    if not rows:
+        if trading and (fail_backoff or recent_fail):
+            level, message = "down", "行情源暂不可用"
+        else:
+            level, message = "ok", ""
+    elif not trading:
+        level, message = "ok", ""
+    elif stale_n == len(rows) and (fail_backoff or tx_backoff or recent_fail):
+        level, message = "stale", "行情源异常，沿用上次数据"
+    elif backup or tx_backoff:
+        level, message = "backup", "行情源降级，备用源数据"
+    elif stale_n:
+        level, message = "stale", "部分行情延迟"
+    else:
+        level, message = "ok", ""
+    out = {"degraded": level != "ok", "level": level, "message": message,
+           "sources": sources}
+    if detail:
+        out.update({
+            "served": len(rows), "stale_count": stale_n,
+            "last_error": _last_error,
+            "fail_backoff": max(0.0, round(_fail_until - now, 1)),
+            "tencent_backoff": max(0.0, round(_tencent_fail_until - now, 1)),
+            "sources_detail": {
+                name: {"ok_age": (round(now - st["ok_at"], 1) if st["ok_at"] else None),
+                       "fail_age": (round(now - st["fail_at"], 1) if st["fail_at"] else None),
+                       "error": st["error"]}
+                for name, st in _source_state.items()},
+        })
+    return out
+
+
+def stock_news_status(detail: bool = False) -> dict:
+    """个股资讯（东财）源状态，形状与 source_status 一致。"""
+    st = _stock_news_state
+    if st["fail_at"] > st["ok_at"] and st["fail_at"]:
+        out = {"degraded": True, "level": "down",
+               "message": "个股资讯源暂不可用", "sources": ["eastmoney"]}
+    else:
+        out = {"degraded": False, "level": "ok", "message": "",
+               "sources": ["eastmoney"]}
+    if detail:
+        now = time.time()
+        out.update({"ok_age": (round(now - st["ok_at"], 1) if st["ok_at"] else None),
+                    "fail_age": (round(now - st["fail_at"], 1) if st["fail_at"] else None),
+                    "last_error": st["error"]})
+    return out
+
+
+def parse_sina_line(line: str, sym: str) -> dict | None:
+    """新浪快照一行（, 分隔）→ 同构行情 dict；没有量比/换手等扩展字段，给 None。"""
+    if '="' not in line:
+        return None
+    try:
+        f = line.split('="', 1)[1].rstrip('";').split(",")
+        if len(f) < 32:
+            return None
+        name = f[0].strip()
+        if not name:
+            return None
+        open_p = float(f[1] or 0)
+        prev = float(f[2] or 0)
+        price = float(f[3] or 0)
+        high = float(f[4] or 0)
+        low = float(f[5] or 0)
+        vol = float(f[8] or 0) / 100.0       # 股 -> 手（与腾讯口径一致）
+        amount = float(f[9] or 0) / 1e4       # 元 -> 万元
+        change = price - prev if prev else 0.0
+        pct = (change / prev * 100.0) if prev else 0.0
+    except (ValueError, IndexError):
+        return None
+    return {
+        "code": sym[2:], "name": name, "price": price, "prev_close": prev,
+        "open": open_p, "high": high, "low": low, "change": change,
+        "pct": round(pct, 2), "volume": vol, "amount": amount,
+        "turnover": "", "turnover_rate": None, "pe": None,
+        "float_cap": None, "total_cap": None, "pb": None,
+        "vol_ratio": None,
+        "time": f"{f[30]} {f[31]}" if len(f) > 31 else "",
+        "source": "sina",
+    }
+
+
 def _sina_fetch(symbols: list[str]) -> dict[str, dict]:
-    """新浪备用源：腾讯失败/缺数据时补齐价格、涨跌幅；没有量比/换手等扩展字段。"""
+    """新浪备用源：腾讯失败/缺数据时补齐价格、涨跌幅（只补 A 股符号）。"""
     out: dict[str, dict] = {}
     chunk_all = list(dict.fromkeys(
         s for s in symbols if s.startswith(("sh", "sz", "bj"))
     ))
+    round_error = ""
     for i in range(0, len(chunk_all), 200):
         chunk = chunk_all[i:i + 200]
         try:
@@ -641,42 +1027,23 @@ def _sina_fetch(symbols: list[str]) -> dict[str, dict]:
             text = r.content.decode("gbk", errors="ignore")
         except requests.RequestException as e:
             _mark_error(f"sina quote failed: {e}")
+            _mark_source("sina", False, str(e))
+            round_error = str(e)
             continue
         for line in text.splitlines():
             if '="' not in line:
                 continue
-            try:
-                key = line.split("=", 1)[0].replace("var hq_str_", "").strip()
-                if key not in chunk:
-                    continue
-                body = line.split('="', 1)[1].rstrip('";')
-                f = body.split(",")
-                if len(f) < 32:
-                    continue
-                name = f[0].strip()
-                open_p = float(f[1] or 0)
-                prev = float(f[2] or 0)
-                price = float(f[3] or 0)
-                high = float(f[4] or 0)
-                low = float(f[5] or 0)
-                vol = float(f[8] or 0) / 100.0       # 股 -> 手（与腾讯口径一致）
-                amount = float(f[9] or 0) / 1e4       # 元 -> 万元
-                change = price - prev if prev else 0.0
-                pct = (change / prev * 100.0) if prev else 0.0
-            except (ValueError, IndexError):
+            key = line.split("=", 1)[0].replace("var hq_str_", "").strip()
+            if key not in chunk:
                 continue
-            if not name:
-                continue
-            out[key] = {
-                "code": key[2:], "name": name, "price": price, "prev_close": prev,
-                "open": open_p, "high": high, "low": low, "change": change,
-                "pct": round(pct, 2), "volume": vol, "amount": amount,
-                "turnover": "", "turnover_rate": None, "pe": None,
-                "float_cap": None, "total_cap": None, "pb": None,
-                "vol_ratio": None,
-                "time": f"{f[30]} {f[31]}" if len(f) > 31 else "",
-                "source": "sina",
-            }
+            d = parse_sina_line(line, key)
+            if d:
+                out[key] = d
+    if chunk_all:
+        if out:
+            _mark_source("sina", True)
+        elif not round_error:
+            _mark_source("sina", False, "空响应")
     return out
 
 
@@ -685,7 +1052,7 @@ EM_QUOTE_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastm
 EM_QUOTE_FIELDS = "f43,f44,f45,f46,f47,f48,f57,f58,f60,f116,f117,f162,f167,f168,f169,f170"
 
 
-def _em_quote_dict(symbol: str, d: dict) -> dict | None:
+def parse_eastmoney_quote(symbol: str, d: dict) -> dict | None:
     """东财 stock/get → 与腾讯同构的行情 dict（价格类字段东财都是「分」，要 /100）。"""
     def num(v, k=1.0, nd=2):
         try:
@@ -724,23 +1091,37 @@ def _em_quote_dict(symbol: str, d: dict) -> dict | None:
     }
 
 
+# 旧名保留：tests 与历史调用点认 _em_quote_dict
+_em_quote_dict = parse_eastmoney_quote
+
+
 def _em_fetch(symbols: list[str]) -> dict[str, dict]:
     """东财兜底（第三顺位）：腾讯、新浪都取不到时才逐只问一次，避免界面空白。"""
     out: dict[str, dict] = {}
+    attempted = False
+    round_error = ""
     for sym in symbols:
         if not sym.startswith(("sh", "sz", "bj")):
             continue
         mkt = {"sh": 1, "sz": 0, "bj": 0}[sym[:2]]
+        attempted = True
         try:
             r = _session.get(EM_QUOTE_URL, headers=EM_QUOTE_HEADERS, timeout=(3.05, 6),
                              params={"secid": f"{mkt}.{sym[2:]}", "fields": EM_QUOTE_FIELDS})
             d = (r.json() or {}).get("data") or {}
         except Exception as e:
             _mark_error(f"eastmoney quote failed: {e}")
+            _mark_source("eastmoney", False, str(e))
+            round_error = str(e)
             continue
-        q = _em_quote_dict(sym, d)
+        q = parse_eastmoney_quote(sym, d)
         if q:
             out[sym] = q
+    if attempted:
+        if out:
+            _mark_source("eastmoney", True)
+        elif not round_error:
+            _mark_source("eastmoney", False, "空响应")
     return out
 
 
@@ -752,19 +1133,22 @@ def _tencent_fetch(symbols: list[str]) -> dict[str, dict]:
         r.encoding = "gbk"
     except requests.RequestException as e:
         _mark_error(f"tencent quote failed: {e}")
+        _mark_source("tencent", False, str(e))
         return {}
     out: dict[str, dict] = {}
     for line in r.text.splitlines():
         if "=" not in line:
             continue
         key = line.split("=", 1)[0].replace("v_", "").strip()
-        d = _parse(line, key)
+        d = parse_tencent_line(line, key)
         if d:
             out[key] = d
+    if symbols:
+        _mark_source("tencent", bool(out), "" if out else "空响应")
     return out
 
 
-_offsite_cache: dict[str, tuple[float, bool]] = {}
+_offsite_cache: dict[str, tuple[float, bool, float]] = {}   # code -> (ts, ok, ttl)
 
 
 def _is_offsite_fund(code: str) -> bool:
@@ -775,9 +1159,10 @@ def _is_offsite_fund(code: str) -> bool:
     """
     now = time.time()
     hit = _offsite_cache.get(code)
-    if hit and now - hit[0] < 1800:
+    if hit and now - hit[0] < (hit[2] if len(hit) > 2 else 1800):
         return hit[1]
     ok = False
+    ttl = 1800.0
     try:
         r = requests.get(SEARCH_URL, params={"q": code, "t": "all"},
                          headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
@@ -790,7 +1175,8 @@ def _is_offsite_fund(code: str) -> bool:
         ok = len(first) >= 2 and first[0] == "jj" and first[1] == code
     except Exception:
         ok = False
-    _offsite_cache[code] = (now, ok)
+        ttl = 60.0      # 探测失败≠不是基金：短缓存，别误判 30 分钟（B-19）
+    _offsite_cache[code] = (now, ok, ttl)
     return ok
 
 
@@ -803,11 +1189,65 @@ def _is_fund_sym(symbol: str, fc: set[str]) -> bool:
     raw = symbol[2:]
     if raw in fc:
         return True
-    return bool(_offsite_cache.get(raw, (0.0, False))[1])
+    return bool(_offsite_cache.get(raw, (0.0, False, 0.0))[1])
+
+
+def _fetch_chain(stale: list[str], fund_syms: set[str], now: float) -> None:
+    """三源降级链（须在 _lock 内调用）：腾讯主源 → 新浪 → 东财，逐级只补缺口。
+
+    - 腾讯整体失败后 30 秒退避期内直接跳过它，让每一拍都走更快的新浪；
+    - 新浪/东财只补 A 股符号且不覆盖已有新鲜数据；东财逐只问，只问仍缺的；
+    - 结果直接写 _cache，调用方从缓存组装返回值（含 stale 标记）。
+    """
+    global _tencent_fail_until, _last_error
+    # 腾讯 30 秒退避期内直接跳过它，让每一拍都走更快的新浪
+    if now >= _tencent_fail_until:
+        got = _tencent_fetch(stale)
+        if got:
+            ts = time.time()
+            for key, d in got.items():
+                _cache[key] = (ts, d)
+            _last_error = ""
+            _tencent_fail_until = 0.0
+        else:
+            _tencent_fail_until = time.time() + TENCENT_FAIL_BACKOFF
+    # 腾讯没取到/仍过期的代码，走新浪兜底（不覆盖腾讯已有数据）
+    need = [s for s in stale
+            if s not in fund_syms and time.time() - _cache.get(s, (0, {}))[0] > CACHE_TTL]
+    if need and now >= _backup_fail_until.get("sina", 0.0):
+        sina = _sina_fetch(need)
+        if sina:
+            ts = time.time()
+            for symbol, d in sina.items():
+                _cache[symbol] = (ts, d)
+    # 新浪没拿到（或在失败退避期）的，最后问一次东财（逐只，数量通常很少）；
+    # 东财也在退避期就整段跳过，别每拍白等断连超时。
+    still = [s for s in need
+             if s not in fund_syms and time.time() - _cache.get(s, (0, {}))[0] > CACHE_TTL]
+    if still and now >= _backup_fail_until.get("eastmoney", 0.0):
+        em = _em_fetch(still)
+        if em:
+            ts = time.time()
+            for symbol, d in em.items():
+                _cache[symbol] = (ts, d)
+
+
+def fetch_symbols(symbols: list[str]) -> dict[str, dict]:
+    """按 secid 符号（sh600519 / hk00700 / usAAPL / hkHSI）取快照，返回 {符号: 行情}。
+
+    market / market_batch 等模块统一走这里：共用 fetch() 的缓存、退避与
+    腾讯→新浪→东财降级链，不再各自请求+解析。注意同一批符号的裸代码
+    （符号[2:]）不能重复（如 sh000001 与 sz000001 同批），fetch 按裸代码组装。
+    """
+    syms = list(dict.fromkeys(s for s in symbols if s))
+    if not syms:
+        return {}
+    got = fetch(syms)
+    return {s: got[s[2:]] for s in syms if s[2:] in got}
 
 
 def fetch(codes: list[str]) -> dict[str, dict]:
-    """返回 {原始代码: 行情}；缓存 2.5s，腾讯失败时用新浪兜底。
+    """返回 {原始代码: 行情}；缓存 2.5s，腾讯→新浪→东财逐级降级补缺。
 
     并发请求用一把锁串行化：第二个请求等第一个抓完，直接复用新缓存，
     避免同一时刻重复打上游（腾讯按 IP 限流时会直接返回空）。
@@ -827,39 +1267,18 @@ def fetch(codes: list[str]) -> dict[str, dict]:
         # 以前一视同仁导致 5 只基金就把一拍拖到 6 秒，并误触发 _fail_until 连累正常股票。
         fund_syms = {s for _, s in wanted if _is_fund_sym(s, fc)}
         stale = [s for _, s in wanted
-                 if s not in fund_syms and now - _cache.get(s, (0, {}))[0] > CACHE_TTL]
-        if stale and now >= _fail_until:
-            got: dict[str, dict] = {}
-            # 腾讯 30 秒退避期内直接跳过它，让每一拍都走更快的新浪
-            if now >= _tencent_fail_until:
-                got = _tencent_fetch(stale)
-                if got:
-                    ts = time.time()
-                    for key, d in got.items():
-                        _cache[key] = (ts, d)
-                    _last_error = ""
-                    _tencent_fail_until = 0.0
+                 if s not in fund_syms and now - _cache.get(s, (0, {}))[0] > CACHE_TTL
+                 and now >= _miss_until.get(s, 0.0)]
+        attempted = bool(stale and now >= _fail_until)
+        if attempted:
+            _fetch_chain(stale, fund_syms, now)
+        if attempted:
+            ts_m = time.time()
+            for s_ in stale:
+                if ts_m - _cache.get(s_, (0, {}))[0] > CACHE_TTL:
+                    _miss_until[s_] = ts_m + MISS_BACKOFF
                 else:
-                    _tencent_fail_until = time.time() + TENCENT_FAIL_BACKOFF
-            # 腾讯没取到/仍过期的代码，走新浪兜底（不覆盖腾讯已有数据）
-            need = [s for s in stale
-                    if s not in fund_syms and time.time() - _cache.get(s, (0, {}))[0] > CACHE_TTL]
-            if need:
-                em: dict[str, dict] = {}
-                sina = _sina_fetch(need)
-                if sina:
-                    ts = time.time()
-                    for symbol, d in sina.items():
-                        _cache[symbol] = (ts, d)
-                # 新浪也没拿到的，最后问一次东财（逐只，数量通常很少）
-                still = [s for s in need
-                         if s not in fund_syms and time.time() - _cache.get(s, (0, {}))[0] > CACHE_TTL]
-                if still:
-                    em = _em_fetch(still)
-                    if em:
-                        ts = time.time()
-                        for symbol, d in em.items():
-                            _cache[symbol] = (ts, d)
+                    _miss_until.pop(s_, None)
         out: dict[str, dict] = {}
         now = time.time()
         missing: list[str] = []
@@ -873,14 +1292,16 @@ def fetch(codes: list[str]) -> dict[str, dict]:
 
     # 锁外：只有 A 股三源都拿不到的代码才去探「是不是场外基金」（最多 4 只、每只最多
     # 2.5 秒）。普通股票走完三源就有数据了，根本到不了这里；探测也不再占着全局锁。
+    def _probe_due(r: str) -> bool:
+        hit = _offsite_cache.get(r)
+        return hit is None or time.time() - hit[0] > (hit[2] if len(hit) > 2 else 1800)
     probe = [r for r in missing
-             if len(r) == 6 and r.isdigit() and r not in fc
-             and time.time() - _offsite_cache.get(r, (0.0, False))[0] > 1800][:4]
+             if len(r) == 6 and r.isdigit() and r not in fc and _probe_due(r)][:4]
     for r in probe:
         _is_offsite_fund(r)
 
     fund_list = [r for r in missing
-                 if r in fc or _offsite_cache.get(r, (0.0, False))[1]]
+                 if r in fc or _offsite_cache.get(r, (0.0, False, 0.0))[1]]
     if fund_list:
         now_t = time.time()
         todo = [c for c in fund_list
@@ -900,10 +1321,11 @@ def fetch(codes: list[str]) -> dict[str, dict]:
             if d:
                 out[raw] = dict(d, stale=(time.time() - ts) > FUND_TTL)
 
-    # 只有「真·A 股代码在三源里一个都拿不到」才算上游挂了、才整体退避。
-    # 以前只要有一只没登记的场外基金混在批量里就触发 3 秒全局退避，正常股票跟着停更。
-    if [r for r in missing if r not in out
-            and not _offsite_cache.get(r, (0.0, False))[1]]:
+    # 只有本轮真抓过、且一只都没抓到（两源都失败）才整体退避（B-04）：
+    # 退避期内纯吃缓存的轮次绝不续期，否则轮询<3s 时全站行情无限冻结；
+    # 部分成功时坏代码走 _miss_until 单独退避，不连累全批。
+    if attempted and not out and [r for r in missing
+            if not _offsite_cache.get(r, (0.0, False, 0.0))[1]]:
         _fail_until = time.time() + FETCH_FAIL_BACKOFF
         _warn("quotes upstream unavailable; serving last cache")
     return out
@@ -921,6 +1343,7 @@ def cache_info() -> dict:
             "last_error": _last_error,
             "fail_backoff": max(0.0, round(_fail_until - now, 1)),
             "tencent_backoff": max(0.0, round(_tencent_fail_until - now, 1)),
+            "source_status": source_status(detail=True),
         }
 
 
@@ -994,4 +1417,6 @@ def search(q: str, limit: int = 12) -> list[dict]:
 
 def snapshot(codes: list[str]) -> dict:
     quotes = fetch(codes)
-    return {"server_time": datetime.now(BJ).strftime("%H:%M:%S"), "market": market_status(), "quotes": quotes}
+    return {"server_time": datetime.now(BJ).strftime("%H:%M:%S"),
+            "market": market_status(), "quotes": quotes,
+            "source_status": source_status(quotes)}

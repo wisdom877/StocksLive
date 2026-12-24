@@ -1,9 +1,10 @@
 """市场行情：A股指数 + 涨跌家数 + 美股/日经/韩国 + 黄金/原油/沪铜。
 
-- A股指数与商品：腾讯 qt.gtimg.cn / 新浪 hq.sinajs.cn
+- 快照类（A股/港美/全球指数）：统一走 quotes.fetch_symbols
+  （腾讯→新浪→东财降级链 + 共享缓存），本模块不再自写行情解析
 - 涨跌家数：新浪 hs_a 全量分页（并发），缓存 5 分钟
-- 全球指数 / 沪铜：东方财富 push2（带行情源时间；新浪 int_* 已停止更新，不再使用）
-- 韩国 KOSPI：东方财富，Naver polling 兜底
+- 商品：腾讯外盘 hf_*（quotes.parse_var_lines 拆行）+ 新浪国内期货日线
+- 韩国 KOSPI：Naver polling 兜底
 """
 from __future__ import annotations
 
@@ -26,14 +27,10 @@ TENCENT_HQ = "https://qt.gtimg.cn/q="
 SINA_FUT_K = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
               "var%20_x=/InnerFuturesNewService.getDailyKLine?symbol=")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
-SINA_HQ = "https://hq.sinajs.cn/list="
 SINA_NODE = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
 SINA_COUNT = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a"
 NAVER_KOSPI = "https://polling.finance.naver.com/api/realtime/domestic/index/KOSPI"
 SINA_HEAD = {"User-Agent": UA, "Referer": "https://finance.sina.com.cn/"}
-EM_LIST = "http://push2.eastmoney.com/api/qt/ulist.np/get"  # 该网 python 走 https 会被断连，http 正常
-EM_QUOTE = "http://push2.eastmoney.com/api/qt/stock/get"
-EM_HEAD = {"User-Agent": UA}
 # 东财 secid：全球指数用 100.*（只留纳指100、日经、韩综）
 # 全球指数：东财 push2 在这台服务器 IP 被断连（且要重试 3 次、白等 8 秒），
 # 改用腾讯美股/港股指数（实测可用）+ Naver KOSPI，都是 getName/price/pct 齐全的源。
@@ -144,22 +141,6 @@ def _fill_cached(out: list[dict], hit: list[dict] | None) -> list[dict]:
     return out
 
 
-def _sina(codes: list[str]) -> dict[str, list[str]]:
-    try:
-        r = requests.get(SINA_HQ + ",".join(codes), headers=SINA_HEAD, timeout=8)
-        text = r.content.decode("gbk", errors="ignore")
-    except Exception:
-        return {}
-    out = {}
-    for line in text.splitlines():
-        if '="' not in line:
-            continue
-        key = line.split("=", 1)[0].replace("var hq_str_", "").strip()
-        body = line.split('="', 1)[1].rstrip('";')
-        out[key] = body.split(",") if body else []
-    return out
-
-
 def _f(v: str) -> float:
     try:
         return float(str(v).replace(",", ""))
@@ -182,7 +163,6 @@ def indices_a() -> list[dict]:
     return out
 
 
-GLOBAL_MK_URL = "https://qt.gtimg.cn/q=hkHSI,hkHSCEI,hkHSTECH,usDJI,usIXIC,usINX"
 GLOBAL_MK_CODES = [("hkHSI", "恒生指数"), ("hkHSCEI", "国企指数"), ("hkHSTECH", "恒生科技"),
                    ("usDJI", "道琼斯"), ("usIXIC", "纳斯达克"), ("usINX", "标普500")]
 _global_mk_cache: dict = {"ts": 0.0, "data": None}
@@ -197,35 +177,45 @@ def global_markets(force: bool = False) -> dict:
     if not force and _global_mk_cache["data"] and now - _global_mk_cache["ts"] < 60:
         return dict(_global_mk_cache["data"], cached=True)
     out = {"hk": [], "us": [], "at": ""}
+    fresh_any = False
     try:
-        r = requests.get(GLOBAL_MK_URL, headers={"User-Agent": UA, "Referer": "https://gu.qq.com/"}, timeout=8)
-        r.encoding = "gbk"
-        for line in (r.text or "").split(";"):
-            if "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            code = key.replace("v_", "").strip()
-            f = val.strip().strip('"').split("~")
-            label = dict(GLOBAL_MK_CODES).get(code)
-            if not label or len(f) < 6:
-                continue
-            try:
-                price = float(f[3] or 0)
-                prev = float(f[4] or 0)
-                pct = float(f[32]) if len(f) > 32 and f[32] else (round((price / prev - 1) * 100, 2) if prev else 0.0)
-            except ValueError:
-                continue
+        # 统一行情层：与个股快照共用缓存/退避/降级链，不再自写腾讯解析
+        got = quotes.fetch_symbols([c for c, _ in GLOBAL_MK_CODES])
+        for code, label in GLOBAL_MK_CODES:
+            d = got.get(code) or {}
+            price = float(d.get("price") or 0)
             if price <= 0:
                 continue
-            item = {"code": code, "name": label, "price": price, "pct": round(pct, 2), "time": (f[30] if len(f) > 30 else "")}
+            item = {"code": code, "name": label, "price": price,
+                    "pct": round(float(d.get("pct") or 0), 2),
+                    "time": str(d.get("time") or "")}
+            if d.get("stale"):
+                item["stale"] = True
+            else:
+                fresh_any = True
             out["hk" if code.startswith("hk") else "us"].append(item)
-            if f[30] if len(f) > 30 else "":
-                out["at"] = f[30][-8:]
+            if item["time"]:
+                out["at"] = max(out["at"], item["time"][-8:])
     except Exception as e:  # 上游抖动：返回旧缓存
         log.warning("global_markets failed: %s", e)
         if _global_mk_cache["data"]:
             return dict(_global_mk_cache["data"], cached=True)
         return out
+    # 空/全解析失败绝不覆盖旧缓存（B-25）；全是旧缓存（上游全挂）同样沿用
+    # 旧缓存且不刷新时间戳，下一拍继续重试上游；缺的条目沿用旧值标延迟
+    old = _global_mk_cache["data"] or {}
+    if not out["hk"] and not out["us"]:
+        if old:
+            return dict(old, cached=True, stale=True)
+        return out
+    if not fresh_any:
+        if old:
+            return dict(old, cached=True, stale=True)
+        return out
+    for grp in ("hk", "us"):
+        have = {x.get("code") for x in out[grp]}
+        out[grp] += [dict(x, stale=True) for x in (old.get(grp) or [])
+                     if x.get("code") not in have]
     _global_mk_cache["ts"], _global_mk_cache["data"] = time.time(), out
     return out
 
@@ -254,26 +244,6 @@ def _global_fallback() -> list[dict]:
     return out
 
 
-def _tencent_tilde(codes: list[str]) -> dict[str, list[str]]:
-    """腾讯指数行情，返回按 ~ 分隔的字段表：[1]=名称 [3]=现价 [30]=时间 [31]=涨跌 [32]=涨跌幅%。"""
-    if not codes:
-        return {}
-    try:
-        r = requests.get(TENCENT_HQ + ",".join(codes), headers={"User-Agent": UA}, timeout=8)
-        text = r.content.decode("gbk", errors="ignore")
-    except Exception as e:
-        log.warning("腾讯指数行情失败：%s", e)
-        return {}
-    out = {}
-    for line in text.splitlines():
-        if '="' not in line:
-            continue
-        key = line.split("=", 1)[0].replace("v_", "").strip()
-        body = line.split('="', 1)[1].rstrip('";')
-        out[key] = body.split("~")
-    return out
-
-
 def global_indices(force: bool = False) -> list[dict]:
     """全球指数：腾讯（纳指100/标普500/道琼斯/恒生）+ Naver（KOSPI），失败沿用上次缓存。"""
     now = time.time()
@@ -282,17 +252,23 @@ def global_indices(force: bool = False) -> list[dict]:
         return [dict(x) for x in hit]
 
     out = []
-    rows = _tencent_tilde([c for c, _, _ in GLOBAL_TENCENT])
+    try:
+        rows = quotes.fetch_symbols([c for c, _, _ in GLOBAL_TENCENT])
+    except Exception as e:
+        log.warning("全球指数行情失败：%s", e)
+        rows = {}
     for tcode, label, code in GLOBAL_TENCENT:
-        f = rows.get(tcode) or []
-        price = _f(f[3]) if len(f) > 3 else 0
+        d = rows.get(tcode) or {}
+        price = float(d.get("price") or 0)
         if not price:
             continue
-        raw = (f[30] or "") if len(f) > 30 else ""
+        raw = str(d.get("time") or "")
         out.append({"code": code, "name": label, "price": price,
-                    "chg": _f(f[31]) if len(f) > 31 else 0,
-                    "pct": round(_f(f[32]) if len(f) > 32 else 0, 2),
-                    "stale": False, "source": "tencent",
+                    "chg": float(d.get("change") or 0),
+                    "pct": round(float(d.get("pct") or 0), 2),
+                    "stale": bool(d.get("stale")),
+                    "source": "tencent" if d.get("source") in ("tx", "", None)
+                              else d.get("source"),
                     "time": _quote_text(raw), "ts": _quote_epoch(raw)})
 
     # 缺的（KOSPI 等）用 Naver/备用源补，补不到就沿用上次缓存
@@ -309,8 +285,11 @@ def global_indices(force: bool = False) -> list[dict]:
     return out
 
 
-def _tencent(codes: list[str]) -> dict[str, list[str]]:
-    """腾讯外盘行情：v_hf_CL="价,涨跌幅%,买,卖,高,低,时间,昨收,开,……,日期,名称"。"""
+def _tencent_hf(codes: list[str]) -> dict[str, list[str]]:
+    """腾讯外盘行情：v_hf_CL="价,涨跌幅%,买,卖,高,低,时间,昨收,开,……,日期,名称"。
+
+    hf_* 是逗号分隔的另一套格式（不是快照 dict），拆行走 quotes.parse_var_lines。
+    """
     if not codes:
         return {}
     try:
@@ -319,14 +298,7 @@ def _tencent(codes: list[str]) -> dict[str, list[str]]:
     except Exception as e:
         log.warning("腾讯商品行情失败：%s", e)
         return {}
-    out = {}
-    for line in text.splitlines():
-        if '="' not in line:
-            continue
-        key = line.split("=", 1)[0].replace("v_", "").strip()
-        body = line.split('="', 1)[1].rstrip('";')
-        out[key] = body.split(",") if body else []
-    return out
+    return quotes.parse_var_lines(text, ",")
 
 
 def _hf_item(code: str, label: str, rows: dict[str, list[str]]) -> dict | None:
@@ -381,7 +353,7 @@ def commodities(force: bool = False) -> list[dict]:
     hf_codes = [c for c, _, k in all_items if k == "hf"]
     nf_items = [x for x in _market_pool.map(lambda t: _nf_item(t[0], t[1]),
                                             [(c, l) for c, l, k in all_items if k == "nf"]) if x]
-    hf_rows = _tencent(hf_codes)
+    hf_rows = _tencent_hf(hf_codes)
     hf_items = {x["code"]: x for x in (_hf_item(c, l, hf_rows) for c, l, k in all_items if k == "hf") if x}
     by_code = dict(hf_items)
     by_code.update({x["code"]: x for x in nf_items})
@@ -456,10 +428,12 @@ def breadth(force: bool = False) -> dict:
         up = down = flat = 0
         failed = 0
         for rows in page_rows:
-            if not rows:
+            if not rows or not isinstance(rows, list):
                 failed += 1
                 continue
             for x in rows:
+                if not isinstance(x, dict):
+                    continue
                 try:
                     p = float(x.get("changepercent") or 0)
                 except (TypeError, ValueError):
@@ -557,11 +531,12 @@ def turnover() -> dict:
     try:
         now = datetime.now(quotes.BJ)
         key_day = ""
-        if now.weekday() < 5 and (now.hour > 15 or (now.hour == 15 and now.minute >= 5)):
-            key_day = now.strftime("%Y-%m-%d")            # 当天收盘后
+        if quotes.is_trading_day(now.strftime("%Y-%m-%d")) and \
+                (now.hour > 15 or (now.hour == 15 and now.minute >= 5)):
+            key_day = now.strftime("%Y-%m-%d")            # 当天收盘后（节假日不记，B-14）
         elif now.hour < 8:                                 # 凌晨看到的还是上一交易日收盘数据
             prev = now - timedelta(days=1)
-            while prev.weekday() >= 5:
+            while not quotes.is_trading_day(prev.strftime("%Y-%m-%d")):
                 prev -= timedelta(days=1)
             key_day = prev.strftime("%Y-%m-%d")
         if total and key_day:
@@ -595,7 +570,9 @@ def turnover() -> dict:
         "diff": diff,
         "diff_text": (("+" if diff >= 0 else "") + f"{diff/1e4:.2f} 万亿") if diff is not None and abs(diff) >= 1e4 else (f"{diff:+.0f} 亿" if diff is not None else ""),
         "pct": pct,
-        "tag": ("放量" if diff > 0 else "缩量") if diff is not None else "",
+        # 差额为 0（今日与昨日成交额持平，常见于周末读上一交易日）时不能说「缩量」，
+        # 否则会出现「缩量 +0 亿（0%）」这种自相矛盾的结论
+        "tag": ("放量" if diff > 0 else ("缩量" if diff < 0 else "持平")) if diff is not None else "",
         "intraday": quotes.market_status()["state"] != "closed",
     }
 
@@ -618,8 +595,41 @@ def all_market(force: bool = False) -> dict:
     fc = _market_pool.submit(commodities, force)
     fb = _market_pool.submit(breadth, force)
     ft = _market_pool.submit(turnover)
-    glob, comm, br, t = fg.result(), fc.result(), fb.result(), ft.result()
+
+    def _safe(fut, fallback, label):
+        try:
+            return fut.result(timeout=25)
+        except Exception as e:      # 一路崩/超时不拖垮整包（B-14）
+            log.warning("all_market %s 失败，降级旧值：%s", label, e)
+            return fallback
+
+    glob = _safe(fg, [dict(x, stale=True) for x in (_global_cache["data"] or [])], "global")
+    comm = _safe(fc, _commodity_cache["data"] or [], "commodity")
+    br = _safe(fb, dict(_breadth["data"], stale=True) if _breadth["data"] else
+               {"up": 0, "down": 0, "flat": 0, "total": 0, "at": "", "stale": True}, "breadth")
+    t = _safe(ft, {"total": 0, "text": "—", "prev": None, "prev_text": "", "prev_day": "",
+                   "diff": None, "diff_text": "", "pct": None, "tag": "",
+                   "intraday": False}, "turnover")
     flat = [x for g in comm for x in g.get("items") or []]
+    # 数据源降级状态：指数源（腾讯/新浪/东财）+ 涨跌家数/全球/商品任一沿用旧值
+    q_status = quotes.source_status({x.get("code"): x for x in a})
+    # KOSPI 由 Naver 兜底且恒标 stale，不算降级（否则永远误报）
+    glob_stale = any(x.get("stale") and x.get("source") != "naver" for x in glob)
+    parts_degraded = bool(br.get("stale") or br.get("error")
+                          or glob_stale
+                          or any(x.get("stale") for x in flat))
+    degraded = bool(q_status["degraded"] or parts_degraded)
+    source_status = {
+        "degraded": degraded,
+        "level": q_status["level"] if q_status["degraded"]
+                 else ("stale" if parts_degraded else "ok"),
+        "message": q_status["message"] if q_status["degraded"]
+                   else ("部分行情源降级，沿用上次数据" if parts_degraded else ""),
+        "sources": q_status["sources"],
+        "breadth_stale": bool(br.get("stale")),
+        "global_stale": glob_stale,
+        "commodity_stale": any(x.get("stale") for x in flat),
+    }
     return {
         "a": a, "global": glob, "commodity": flat, "commodity_groups": comm,
         "breadth": br, "turnover": t,
@@ -631,4 +641,5 @@ def all_market(force: bool = False) -> dict:
         "global_stale": any(x.get("stale") for x in glob),
         "commodity_at": _latest_text(comm) or _hms(_commodity_cache["ts"]),
         "commodity_stale": any(x.get("stale") for x in flat),
+        "source_status": source_status,
     }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,11 @@ import requests
 import store
 
 BJ = timezone(timedelta(hours=8))
+log = logging.getLogger("livefeed")
+_pending_cursor = 0   # fetch_cls 算出、refresh 入库成功后才落的游标（B-09）
+# 新闻源状态（source_status 用）：active_source=cls/jin10/""，level=ok/backup/down/unknown
+_state = {"active_source": "", "level": "unknown", "last_ok_at": 0.0,
+          "last_fail_at": 0.0, "last_error": ""}
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
 
@@ -115,20 +121,30 @@ def _cls_page(cursor: str = "", rn: int = 50) -> list[dict]:
 
 
 def fetch_cls() -> list[dict]:
-    """增量拉全量电报：从上次最新 ctime 往前翻页，一条不漏（首次最多 3 页）。"""
+    """增量拉全量电报：从上次最新 ctime 往前翻页，一条不漏（首次最多 3 页）。
+
+    游标不在这里推进：只记 _pending_cursor，refresh 入库成功后才落（B-09）；
+    同秒电报用 ctime<last 过滤（==last 的靠 add_live 标题去重），不吞。
+    """
+    global _pending_cursor
     last = int(store.get_meta("cls_last", "0") or 0)
-    max_pages = 3 if last == 0 else 20
+    max_pages = 3 if last == 0 else 60
     out: list[dict] = []
     cursor = ""
     newest = last
-    for _ in range(max_pages):
+    oldest_seen = 0
+    truncated = False
+    for page in range(max_pages):
         rows = _cls_page(cursor)
         if not rows:
             break
         for x in rows:
+            if not isinstance(x, dict):
+                continue
             ctime = int(x.get("ctime") or 0)
             newest = max(newest, ctime)
-            if ctime <= last:
+            oldest_seen = ctime if not oldest_seen else min(oldest_seen, ctime)
+            if ctime < last:
                 continue
             text = x.get("content") or x.get("title") or ""
             lvl = x.get("level") or "C"
@@ -136,12 +152,24 @@ def fetch_cls() -> list[dict]:
                       alert=is_important(lvl, x, text))
             if it:
                 out.append(it)
-        if rows[-1].get("ctime", 0) <= last:
+        tail = int(rows[-1].get("ctime") or 0) if isinstance(rows[-1], dict) else 0
+        if tail < last or tail == 0:
             break
-        cursor = str(rows[-1]["ctime"])
+        if page == max_pages - 1:
+            truncated = tail >= last and last > 0
+            break
+        nxt = str(tail)
+        if nxt == cursor:
+            break
+        cursor = nxt
         time.sleep(0.3)
-    if newest > last:
-        store.set_meta("cls_last", str(newest))
+    if truncated:
+        log.warning("财联社增量超过 %d 页，中间段可能未取全（last=%s oldest=%s）",
+                    max_pages, last, oldest_seen)
+        # 已告警；游标仍推进到最新，避免每轮重翻 60 页把上游打穿（中间段为已知缺口）
+        _pending_cursor = newest
+    else:
+        _pending_cursor = newest
     return out
 
 
@@ -165,13 +193,37 @@ def fetch_jin10() -> list[dict]:
         out.append({
             "day": dt.strftime("%Y-%m-%d"), "category": classify(body), "title": body[:store.MAX_LIVE_TITLE],
             "body": "金十快讯", "weight": w, "level": "B" if w >= 8 else "C",
+            "alert": w >= 8,
             "published_at": dt.strftime("%Y-%m-%d %H:%M"),
         })
     return out
 
 
+def source_status(detail: bool = False) -> dict:
+    """新闻源状态：ok（财联社）/ backup（金十）/ down（双源/入库失败）。
+
+    正常与未刷新过（unknown）都不提示；降级时 message 可直接展示。
+    """
+    level = _state["level"]
+    message = {"backup": "新闻源降级，金十快讯",
+               "down": "新闻源暂不可用，沿用已入库资讯"}.get(level, "")
+    out = {"degraded": level in ("backup", "down"), "level": level,
+           "message": message, "active_source": _state["active_source"],
+           "sources": ["cls", "jin10"]}
+    if detail:
+        now = time.time()
+        out.update({
+            "ok_age": (round(now - _state["last_ok_at"], 1)
+                       if _state["last_ok_at"] else None),
+            "fail_age": (round(now - _state["last_fail_at"], 1)
+                         if _state["last_fail_at"] else None),
+            "last_error": _state["last_error"][:200]})
+    return out
+
+
 def refresh() -> dict:
     err = None
+    source = "cls"
     items: list[dict] = []
     try:
         items = fetch_cls()
@@ -179,7 +231,29 @@ def refresh() -> dict:
         err = f"cls: {e}"
         try:
             items = fetch_jin10()
+            source = "jin10"
         except Exception as e2:
-            return {"added": 0, "fetched": 0, "error": f"{err}; jin10: {e2}"}
-    added = store.add_live(items)
-    return {"added": added, "fetched": len(items), "error": err}
+            full = f"{err}; jin10: {e2}"
+            _state.update(active_source="", level="down",
+                          last_fail_at=time.time(), last_error=full[:300])
+            return {"added": 0, "fetched": 0, "error": full,
+                    "source": "", "degraded": True}
+    try:
+        added = store.add_live(items)
+    except Exception as e:
+        # 入库失败不推进游标，下轮重拉（靠标题去重），不丢电报（B-09）
+        full = f"add_live: {e}"
+        _state.update(active_source=source, level="down",
+                      last_fail_at=time.time(), last_error=full[:300])
+        return {"added": 0, "fetched": len(items), "error": full,
+                "source": source, "degraded": True}
+    if not err and _pending_cursor:
+        try:
+            store.set_meta("cls_last", str(_pending_cursor))
+        except Exception as e:
+            log.warning("cls 游标写入失败：%s", e)
+    _state.update(active_source=source,
+                  level="backup" if source == "jin10" else "ok",
+                  last_ok_at=time.time(), last_error=(err or "")[:300])
+    return {"added": added, "fetched": len(items), "error": err,
+            "source": source, "degraded": source == "jin10"}

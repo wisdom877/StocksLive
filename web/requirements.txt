@@ -1,3 +1,11 @@
-fastapi>=0.110
-uvicorn[standard]>=0.29
-requests>=2.31
+# stock-site 直接依赖（2026-12-24 从服务器 venv 现状导出并按代码 import 核对）
+# Python 3.11.6（服务器 venv）。只锁直接依赖，传递依赖由 pip 解析。
+# 核对口径：AST 扫全部 *.py / scripts/*.py / tests/*.py 的第三方 import，
+# 只有 fastapi / requests / edge_tts 三个；uvicorn 不被 import，
+# 是 systemd ExecStart 的运行时服务器，[standard] 对应 venv 现状
+# （httptools/uvloop/watchfiles/websockets/python-dotenv/PyYAML 均在）。
+# venv 里另有 pillow 等未被代码 import 的包，未纳入。
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+requests==2.34.2
+edge-tts==7.3.1

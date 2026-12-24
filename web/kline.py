@@ -288,13 +288,30 @@ def fetch(code: str, period: str = "day", limit: int = 160) -> dict:
             except Exception:
                 if d is None:
                     d = None
+    # 场外基金没有盘中 K 线：min/m* 明确回空，让前端自动切日 K（B-20），
+    # 别拿日净值序列标成分钟周期冒充。未知代码探到基金时同理。
+    intraday = period in ("min", "m1", "m5", "m15", "m30", "m60")
     if not d or not d.get("items"):
-        try:
-            fd = _fund_fetch(code, period, limit)
-            if fd:
-                d = fd
-        except Exception:
-            pass
+        if intraday and known_fund:
+            d = {"code": code, "period": period, "items": [], "prev_close": 0,
+                 "source": "fund_nav", "unit": "净值"}
+        elif not intraday:
+            try:
+                fd = _fund_fetch(code, period, limit)
+                if fd:
+                    d = fd
+            except Exception:
+                pass
+        else:
+            # 未知代码分钟周期取不到：探一次是不是场外基金，是则回空（不冒充）
+            try:
+                fd = _fund_fetch(code, "day", 5)
+                if fd:
+                    d = {"code": code, "period": period, "items": [], "prev_close": 0,
+                         "source": "fund_nav", "unit": "净值",
+                         "name": fd.get("name") or ""}
+            except Exception:
+                pass
 
     # 港股/美股指数的周月线腾讯只返回当前一段，回退成日线聚合
     if (not d or len(d.get("items") or []) < 5) and period in ("week", "month"):
@@ -310,6 +327,13 @@ def fetch(code: str, period: str = "day", limit: int = 160) -> dict:
 
     if d and d.get("items"):
         ttl = TTL_FUND if d.get("source") == "fund_nav" else TTL[period]
+        with _lock:
+            _cache[key] = (time.time(), d)
+        _cache_ttl[key] = ttl
+    elif d is not None:
+        # 空结果短负缓存 45s（B-20）：直调方别每请求重打腾讯+东财+基金档案；
+        # 基金分钟回空可长缓存（净值一天一更，盘中不会突然有分时）
+        ttl = TTL_FUND if d.get("source") == "fund_nav" else 45.0
         with _lock:
             _cache[key] = (time.time(), d)
         _cache_ttl[key] = ttl

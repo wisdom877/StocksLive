@@ -1,6 +1,13 @@
 """趋势选股纯函数测试（不联网）。"""
 from __future__ import annotations
 
+# D-16: 路径注入统一——按本文件位置找项目根，不依赖 cwd（从任意目录跑都行）
+import sys as _sys
+from pathlib import Path as _Path
+_ROOT = str(_Path(__file__).resolve().parent.parent)
+if _ROOT not in _sys.path:
+    _sys.path.insert(0, _ROOT)
+
 import unittest
 from unittest import mock
 

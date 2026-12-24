@@ -76,6 +76,7 @@ def conn():
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   color TEXT NOT NULL DEFAULT '#0a84ff',
@@ -83,8 +84,9 @@ CREATE TABLE IF NOT EXISTS groups (
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS stocks (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  code TEXT NOT NULL UNIQUE,
+  code TEXT NOT NULL,
   name TEXT NOT NULL,
   group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL,
   shares REAL NOT NULL DEFAULT 0,
@@ -97,9 +99,11 @@ CREATE TABLE IF NOT EXISTS stocks (
   sort INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   bucket TEXT NOT NULL DEFAULT 'watch',
-  dca REAL NOT NULL DEFAULT 0
+  dca REAL NOT NULL DEFAULT 0,
+  UNIQUE(user_id, code)
 );
 CREATE TABLE IF NOT EXISTS notes (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -112,20 +116,24 @@ CREATE TABLE IF NOT EXISTS notes (
   answer TEXT NOT NULL DEFAULT '',
   answered_at TEXT,
   memo TEXT NOT NULL DEFAULT '',
-  news_id INTEGER
+  news_id INTEGER,
+  stage TEXT NOT NULL DEFAULT 'idea'
 );
 CREATE TABLE IF NOT EXISTS reports (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   day TEXT NOT NULL,
   kind TEXT NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  UNIQUE(day, kind)
+  UNIQUE(user_id, day, kind)
 );
 CREATE TABLE IF NOT EXISTS report_reads (
-  report_id INTEGER PRIMARY KEY,
-  read_at TEXT NOT NULL
+  user_id TEXT NOT NULL DEFAULT 'u0001',
+  report_id INTEGER NOT NULL,
+  read_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, report_id)
 );
 CREATE TABLE IF NOT EXISTS news (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +152,8 @@ CREATE TABLE IF NOT EXISTS news (
   tag TEXT NOT NULL DEFAULT '',
   stock_code TEXT,
   read_at TEXT,
+  deleted_at TEXT,                      -- 软删除时刻（北京时间，NULL=未删）；admin/owner 删公共新闻只写这里
+  deleted_by TEXT,                      -- 软删除操作者 uid
   UNIQUE(day, category, title)
 );
 -- 新闻已读状态（私有）：news 是公共表，已读必须按用户分开存
@@ -157,6 +167,7 @@ CREATE INDEX IF NOT EXISTS idx_news_read_user_time ON news_read(user_id, read_at
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 -- 报告拆段：供「行情·市场行情/热门板块」和个股卡片直接引用报告里的分析原文
 CREATE TABLE IF NOT EXISTS report_sections (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   report_id INTEGER NOT NULL,
   section TEXT NOT NULL,
   stock_code TEXT NOT NULL DEFAULT '',
@@ -165,12 +176,13 @@ CREATE TABLE IF NOT EXISTS report_sections (
   title TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  PRIMARY KEY(report_id, section, stock_code)
+  PRIMARY KEY(user_id, report_id, section, stock_code)
 );
 CREATE INDEX IF NOT EXISTS idx_rs_section ON report_sections(section, day DESC);
 CREATE INDEX IF NOT EXISTS idx_rs_stock ON report_sections(stock_code, day DESC);
 -- 个股红标：新闻库/定时任务检索到某只持仓或关注股的新闻、公告时写一条，打开个股即已读
 CREATE TABLE IF NOT EXISTS stock_flags (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
@@ -182,13 +194,14 @@ CREATE TABLE IF NOT EXISTS stock_flags (
   created_at TEXT NOT NULL,
   read_at TEXT,
   ref TEXT NOT NULL DEFAULT '',
-  UNIQUE(code, title)
+  UNIQUE(user_id, code, title)
 );
 CREATE INDEX IF NOT EXISTS idx_flags_unread ON stock_flags(code, read_at);
 -- board 每次都要取全量未读红标；部分索引比 (code, read_at) 更贴合这个查询
 CREATE INDEX IF NOT EXISTS idx_flags_unread_all ON stock_flags(read_at) WHERE read_at IS NULL;
 -- 价格提醒：一只标的最多三条（涨到 / 跌到 / 日涨跌幅超），触发写一条事件进提醒中心
 CREATE TABLE IF NOT EXISTS alerts (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
@@ -197,9 +210,11 @@ CREATE TABLE IF NOT EXISTS alerts (
   active INTEGER NOT NULL DEFAULT 1,
   last_fired TEXT,
   created_at TEXT NOT NULL,
-  UNIQUE(code, kind)
+  armed INTEGER NOT NULL DEFAULT 1,
+  UNIQUE(user_id, code, kind)
 );
 CREATE TABLE IF NOT EXISTS alert_events (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   alert_id INTEGER NOT NULL,
   code TEXT NOT NULL,
@@ -213,13 +228,15 @@ CREATE TABLE IF NOT EXISTS alert_events (
 CREATE INDEX IF NOT EXISTS idx_alert_events_time ON alert_events(fired_at DESC);
 -- 用户删掉的红标：定时任务再次扫描新闻库时不要再写回来（30 天）
 CREATE TABLE IF NOT EXISTS stock_flag_tomb (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   code TEXT NOT NULL,
   title TEXT NOT NULL,
   del_at TEXT NOT NULL,
-  PRIMARY KEY(code, title)
+  PRIMARY KEY(user_id, code, title)
 );
 -- 个股详情「公司 · 消息」只放实时新闻：后台每小时把近 2h 的实时电报匹配进来，页面只读这张表
 CREATE TABLE IF NOT EXISTS stock_live_news (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
@@ -227,7 +244,7 @@ CREATE TABLE IF NOT EXISTS stock_live_news (
   title TEXT NOT NULL,
   published_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  UNIQUE(code, news_id)
+  UNIQUE(user_id, code, news_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sln_code_pub ON stock_live_news(code, published_at);
 -- A级新闻游标查询（APK 通知服务用）
@@ -239,13 +256,17 @@ CREATE INDEX IF NOT EXISTS idx_notes_stock ON notes(stock_code, deleted);
 CREATE INDEX IF NOT EXISTS idx_notes_deleted_created ON notes(deleted, created_at);
 -- 已删除的实时新闻墓碑：拉取时按标题命中就不再写回来（"真删"）
 CREATE TABLE IF NOT EXISTS news_tomb (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  hash TEXT NOT NULL UNIQUE,
+  hash TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
-  del_at TEXT NOT NULL
+  del_at TEXT NOT NULL,
+  news_id INTEGER,
+  UNIQUE(user_id, hash)
 );
 -- 回收站：所有删除先进这里，默认 7 天后自动清理
 CREATE TABLE IF NOT EXISTS trash (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -254,11 +275,12 @@ CREATE TABLE IF NOT EXISTS trash (
 );
 -- 标签选股的手动纠错：按“解析后的标准板块名”记住置顶/隐藏
 CREATE TABLE IF NOT EXISTS tag_marks (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   tag TEXT NOT NULL,
   code TEXT NOT NULL,
   mark TEXT NOT NULL CHECK(mark IN ('pin','hide')),
   created_at TEXT NOT NULL,
-  PRIMARY KEY(tag, code)
+  PRIMARY KEY(user_id, tag, code)
 );
 -- 新闻总结：每天 08:00（am）/ 20:00（pm）各一张卡片，汇总上一张卡结束以来的新闻
 CREATE TABLE IF NOT EXISTS news_digest (
@@ -276,6 +298,7 @@ CREATE TABLE IF NOT EXISTS news_digest (
 -- block 是卡内区块（lead 或 s{段}i{条}），start_off/end_off 是该区块原始文本里的字符位置；
 -- quote 存选中的原文，内容重新生成导致位置漂移时前端按原文重新定位。
 CREATE TABLE IF NOT EXISTS digest_marks (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   day TEXT NOT NULL,
   slot TEXT NOT NULL DEFAULT 'am' CHECK(slot IN ('am','pm')),
@@ -291,12 +314,14 @@ CREATE TABLE IF NOT EXISTS digest_marks (
 CREATE INDEX IF NOT EXISTS idx_digest_marks_digest ON digest_marks(day, slot);
 -- 工作台：自己定义的工作类型（相当于清单），每类下面挂若干带时间的日程
 CREATE TABLE IF NOT EXISTS work_types (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS work_tasks (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   type_id INTEGER NOT NULL,
   title TEXT NOT NULL,
@@ -315,14 +340,20 @@ CREATE INDEX IF NOT EXISTS idx_work_tasks_due ON work_tasks(due_at);
 CREATE INDEX IF NOT EXISTS idx_work_tasks_type ON work_tasks(type_id, due_at);
 -- 专注模式：一套有序步骤的模板，开始后生成当天的一条真实时间线（focus_runs）
 CREATE TABLE IF NOT EXISTS focus_modes (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   ring_each_step INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  auto INTEGER NOT NULL DEFAULT 0,
+  days TEXT NOT NULL DEFAULT '[]',
+  shifts TEXT NOT NULL DEFAULT '[]',
+  dkind TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS focus_steps (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mode_id INTEGER NOT NULL,
   title TEXT NOT NULL,
@@ -334,15 +365,17 @@ CREATE TABLE IF NOT EXISTS focus_steps (
 CREATE INDEX IF NOT EXISTS idx_focus_steps_mode ON focus_steps(mode_id, sort);
 -- 「这一步做完了」写服务端：换手机 / 清缓存 / 装新包都还在，不然当天旧步骤会再响一遍
 CREATE TABLE IF NOT EXISTS focus_step_done (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   day TEXT NOT NULL,
   mode_id INTEGER NOT NULL,
   step_idx INTEGER NOT NULL,
   done_at TEXT NOT NULL DEFAULT '',
   done_by TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (day, mode_id, step_idx)
+  PRIMARY KEY (user_id, day, mode_id, step_idx)
 );
 CREATE INDEX IF NOT EXISTS idx_focus_done_day ON focus_step_done(day);
 CREATE TABLE IF NOT EXISTS focus_runs (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mode_id INTEGER NOT NULL,
   mode_name TEXT NOT NULL DEFAULT '',
@@ -357,6 +390,7 @@ CREATE TABLE IF NOT EXISTS focus_runs (
 CREATE INDEX IF NOT EXISTS idx_focus_runs_day ON focus_runs(day, status);
 -- 值班：班次定义 + 轮转表（只存规则，日历按需推算）
 CREATE TABLE IF NOT EXISTS shift_types (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   short TEXT NOT NULL,
@@ -366,19 +400,24 @@ CREATE TABLE IF NOT EXISTS shift_types (
   kind TEXT NOT NULL DEFAULT 'shift',
   dur_min INTEGER NOT NULL DEFAULT 0,
   breaks TEXT NOT NULL DEFAULT '[]',    -- 班次内的休息区间 [["12:00","13:00"]]，按上班时刻算
-  sort INTEGER NOT NULL DEFAULT 0
+  sort INTEGER NOT NULL DEFAULT 0,
+  modes TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS shift_rosters (
+  user_id TEXT NOT NULL DEFAULT 'u0001',
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   pattern TEXT NOT NULL,                -- '[白id,夜id,0,0]'，0 = 休
   start_date TEXT NOT NULL,
   effective_from TEXT NOT NULL,
-  end_date TEXT                          -- 到哪天为止（NULL = 一直沿用）
+  end_date TEXT,                         -- 到哪天为止（NULL = 一直沿用）
+  days TEXT                              -- 在岗日 [1..7]；NULL = 每天
 );
 CREATE TABLE IF NOT EXISTS shift_overrides (
-  day TEXT PRIMARY KEY,                 -- YYYY-MM-DD
-  shift_id INTEGER NOT NULL DEFAULT 0   -- 0 = 休
+  user_id TEXT NOT NULL DEFAULT 'u0001',
+  day TEXT NOT NULL,                    -- YYYY-MM-DD
+  shift_id INTEGER NOT NULL DEFAULT 0,  -- 0 = 休
+  PRIMARY KEY(user_id, day)
 );
 """
 
@@ -453,7 +492,7 @@ def _migrate(c: sqlite3.Connection) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(stocks)")}
     if "bucket" not in cols:
         c.execute("ALTER TABLE stocks ADD COLUMN bucket TEXT NOT NULL DEFAULT 'watch'")
-        c.execute("UPDATE stocks SET bucket='hold' WHERE shares>0 AND user_id=?", (uid(),))
+        c.execute("UPDATE stocks SET bucket='hold' WHERE shares>0")
     if "custom_tags" not in cols:
         # 自定义标签与 tags（外网 API 标签）分开存；旧数据不迁移，自定义标签从空开始
         c.execute("ALTER TABLE stocks ADD COLUMN custom_tags TEXT NOT NULL DEFAULT '[]'")
@@ -484,6 +523,13 @@ def _migrate(c: sqlite3.Connection) -> None:
         # 收藏新闻和 news 行的对应关系：取消收藏 / 删除新闻时据此联动
         c.execute("ALTER TABLE notes ADD COLUMN news_id INTEGER")
     c.execute("CREATE INDEX IF NOT EXISTS idx_notes_news ON notes(news_id)")
+    _wcols0 = {r["name"] for r in c.execute("PRAGMA table_info(news)")}
+    if _wcols0 and "deleted_at" not in _wcols0:
+        c.execute("ALTER TABLE news ADD COLUMN deleted_at TEXT")
+    if _wcols0 and "deleted_by" not in _wcols0:
+        c.execute("ALTER TABLE news ADD COLUMN deleted_by TEXT")
+    if _wcols0:
+        c.execute("CREATE INDEX IF NOT EXISTS idx_news_deleted_at ON news(deleted_at)")
     _backfill_saved_notes(c)
     acols = {r["name"] for r in c.execute("PRAGMA table_info(alerts)")}
     if acols and "armed" not in acols:
@@ -548,6 +594,11 @@ def _migrate(c: sqlite3.Connection) -> None:
     if wcols and "stock_code" not in wcols:
         # 收藏新闻也能关联个股（在「记录 · 新闻」里挂上，点个股可回看）
         c.execute("ALTER TABLE news ADD COLUMN stock_code TEXT")
+    tbcols = {r["name"] for r in c.execute("PRAGMA table_info(news_tomb)")}
+    if tbcols and "news_id" not in tbcols:
+        # 按人隐藏新闻时靠 news_id 精确过滤（title 是给同标题重拉兜底的）
+        c.execute("ALTER TABLE news_tomb ADD COLUMN news_id INTEGER")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_news_tomb_user_news ON news_tomb(user_id, news_id)")
     dcols = {r["name"] for r in c.execute("PRAGMA table_info(news_digest)")}
     if dcols and "slot" not in dcols:
         # 旧版一天一张（day 主键）→ 新版早/晚各一张（day+slot 主键）。
@@ -580,6 +631,7 @@ USER_TABLES = (
     "stock_flags", "alerts", "alert_events", "stock_flag_tomb", "news_tomb", "trash",
     "tag_marks", "digest_marks", "work_types", "work_tasks", "focus_modes", "focus_steps",
     "focus_step_done", "focus_runs", "shift_types", "shift_rosters", "shift_overrides",
+    "stock_live_news",
 )
 
 
@@ -588,6 +640,7 @@ USER_INDEXES = (
     ("idx_stocks_user_sort", "stocks", "user_id, sort"),
     ("idx_wt_user_due", "work_tasks", "user_id, due_at"),
     ("idx_fr_user_day", "focus_runs", "user_id, day"),
+    ("idx_sln_user_code", "stock_live_news", "user_id, code, published_at"),
 )
 
 
@@ -600,8 +653,8 @@ def _ensure_user_indexes(c: sqlite3.Connection) -> None:
 def _ensure_user_columns(c: sqlite3.Connection) -> None:
     """新库/老库兜底：缺 user_id 的表补一列，默认归 owner。
 
-    已有的老库仍应跑 scripts/migrate_multiuser.py 重建复合约束；
-    这里只保证「列一定在」，避免代码先上、迁移没跑时直接 500。
+    只补列还不够：ON CONFLICT(user_id,...) 需要复合唯一约束，
+    紧接着的 _ensure_composite_constraints 会把缺约束的表自动重建。
     """
     for t in USER_TABLES:
         try:
@@ -612,14 +665,221 @@ def _ensure_user_columns(c: sqlite3.Connection) -> None:
             c.execute(f"ALTER TABLE {t} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'u0001'")
 
 
+# 需要 (user_id, ...) 复合唯一约束的表：期望列组 + 旧单用户约束片段的改写规则。
+# 新库 SCHEMA 已直接带复合约束；这里只处理老库（init 只补了 user_id 列、
+# 或从未跑过 migrate_multiuser 的库），约束已到位的表完全不碰（生产库无副作用）。
+_COMPOSITE_UNIQUE = {
+    "stocks": (("user_id", "code"),
+               [(r"code\s+TEXT\s+NOT\s+NULL\s+UNIQUE", "code TEXT NOT NULL")]),
+    "news_tomb": (("user_id", "hash"),
+                  [(r"hash\s+TEXT\s+NOT\s+NULL\s+UNIQUE", "hash TEXT NOT NULL")]),
+    "reports": (("user_id", "day", "kind"),
+                [(r"UNIQUE\s*\(\s*day\s*,\s*kind\s*\)", "UNIQUE(user_id, day, kind)")]),
+    "report_reads": (("user_id", "report_id"),
+                     [(r"report_id\s+INTEGER\s+PRIMARY\s+KEY", "report_id INTEGER NOT NULL")]),
+    "report_sections": (("user_id", "report_id", "section", "stock_code"),
+                        [(r"PRIMARY\s+KEY\s*\(\s*report_id\s*,\s*section\s*,\s*stock_code\s*\)",
+                          "PRIMARY KEY(user_id, report_id, section, stock_code)")]),
+    "stock_flags": (("user_id", "code", "title"),
+                    [(r"UNIQUE\s*\(\s*code\s*,\s*title\s*\)",
+                      "UNIQUE(user_id, code, title)")]),
+    "alerts": (("user_id", "code", "kind"),
+               [(r"UNIQUE\s*\(\s*code\s*,\s*kind\s*\)", "UNIQUE(user_id, code, kind)")]),
+    "stock_flag_tomb": (("user_id", "code", "title"),
+                        [(r"PRIMARY\s+KEY\s*\(\s*code\s*,\s*title\s*\)",
+                          "PRIMARY KEY(user_id, code, title)")]),
+    "tag_marks": (("user_id", "tag", "code"),
+                  [(r"PRIMARY\s+KEY\s*\(\s*tag\s*,\s*code\s*\)",
+                    "PRIMARY KEY(user_id, tag, code)")]),
+    "focus_step_done": (("user_id", "day", "mode_id", "step_idx"),
+                        [(r"PRIMARY\s+KEY\s*\(\s*day\s*,\s*mode_id\s*,\s*step_idx\s*\)",
+                          "PRIMARY KEY(user_id, day, mode_id, step_idx)")]),
+    "shift_overrides": (("user_id", "day"),
+                        [(r"day\s+TEXT\s+PRIMARY\s+KEY", "day TEXT NOT NULL")]),
+    "stock_live_news": (("user_id", "code", "news_id"),
+                        [(r"UNIQUE\s*\(\s*code\s*,\s*news_id\s*\)",
+                          "UNIQUE(user_id, code, news_id)")]),
+}
+
+
+def _unique_column_sets(c: sqlite3.Connection, table: str) -> list[tuple]:
+    """表上全部唯一约束（PK / UNIQUE / 独立唯一索引）的列组。"""
+    out = []
+    for row in c.execute(f'PRAGMA index_list("{table}")'):
+        if not row["unique"]:
+            continue
+        cols = tuple(r["name"] for r in c.execute(f'PRAGMA index_info("{row["name"]}")'))
+        if cols and all(cols):
+            out.append(cols)
+    return out
+
+
+def _rebuild_composite_table(c: sqlite3.Connection, table: str,
+                             expect: tuple, reps: list) -> None:
+    """把一张缺复合约束的表重建为带 (user_id,...) 唯一约束的版本。
+
+    整表在一个事务里：建 __new → 拷数据 → 删旧表 → 改名 → 恢复索引/触发器。
+    任一步失败整体回滚并抛错（宁可启动失败留日志，也不能静默丢数据）。
+    旧的单用户独立唯一索引不恢复（恢复了等于把复合约束废掉）。
+    """
+    row = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,)).fetchone()
+    if not row or not row[0]:
+        return
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                 (table + "__new",)).fetchone():
+        raise RuntimeError(f"{table}__new 是上次迁移的残留表，请人工核对后再启动")
+    cols = [r["name"] for r in c.execute(f'PRAGMA table_info("{table}")')]
+    if "user_id" not in cols:
+        c.execute(f"ALTER TABLE {table} ADD COLUMN user_id TEXT NOT NULL DEFAULT 'u0001'")
+        cols.append("user_id")
+        row = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+                        (table,)).fetchone()
+    ddl = row[0]
+    new_ddl, n = re.subn(
+        r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"%s"|%s|`%s`|\[%s\])\s*\('
+        % (table, table, table, table),
+        f'CREATE TABLE "{table}__new" (', ddl, count=1, flags=re.I)
+    if not n:
+        raise RuntimeError(f"{table}: 无法改写建表 DDL，停止重建")
+    for pat, repl in reps:
+        new_ddl = re.sub(pat, repl, new_ddl, count=1, flags=re.I)
+    compact = re.sub(r"\s+", "", new_ddl).lower()
+    want = ("unique(" + ",".join(expect) + ")").lower()
+    want_pk = ("primarykey(" + ",".join(expect) + ")").lower()
+    if want not in compact and want_pk not in compact:
+        body = new_ddl.rstrip()
+        if not body.endswith(")"):
+            raise RuntimeError(f"{table}: DDL 结尾不是 ')'，停止重建")
+        new_ddl = body[:-1] + f",\n  UNIQUE({', '.join(expect)})\n)"
+    index_rows = c.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name=?"
+        " AND sql IS NOT NULL", (table,)).fetchall()
+    trigger_rows = c.execute(
+        "SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?"
+        " AND sql IS NOT NULL", (table,)).fetchall()
+    # 独立唯一索引的列组：旧单用户版（expect 去掉 user_id）与已到位的复合版都不恢复
+    skip_indexes = set()
+    for r in c.execute(f'PRAGMA index_list("{table}")'):
+        if not r["unique"]:
+            continue
+        icols = tuple(x["name"] for x in c.execute(f'PRAGMA index_info("{r["name"]}")'))
+        if icols in (expect, expect[1:]):
+            skip_indexes.add(r["name"])
+    col_sql = ",".join(f'"{x}"' for x in cols)
+    sel_sql = ",".join(
+        "COALESCE(NULLIF(user_id,''),'u0001')" if x == "user_id" else f'"{x}"'
+        for x in cols)
+    own_txn = not c.in_transaction
+    if own_txn:
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("BEGIN")
+    try:
+        c.execute(new_ddl)
+        c.execute(f'INSERT INTO "{table}__new"({col_sql}) SELECT {sel_sql} FROM "{table}"')
+        c.execute(f'DROP TABLE "{table}"')
+        c.execute(f'ALTER TABLE "{table}__new" RENAME TO "{table}"')
+        for r in index_rows:
+            if r["name"] in skip_indexes:
+                log.warning("%s: 跳过恢复旧唯一索引 %s（会废掉复合约束）", table, r["name"])
+                continue
+            c.execute(r["sql"])
+        for r in trigger_rows:
+            c.execute(r["sql"])
+        if expect not in _unique_column_sets(c, table):
+            raise RuntimeError(f"{table}: 重建后仍缺复合约束 {expect}")
+        if own_txn:
+            c.execute("COMMIT")
+    except Exception:
+        if own_txn and c.in_transaction:
+            c.execute("ROLLBACK")
+        raise
+    finally:
+        if own_txn:
+            c.execute("PRAGMA foreign_keys=ON")
+    log.info("%s: 已自动重建为复合唯一约束 %s", table, expect)
+
+
+def _ensure_composite_constraints(c: sqlite3.Connection) -> None:
+    """缺 (user_id,...) 复合约束、或旧单用户唯一约束还在的表，逐张自动重建。
+
+    约束已到位的表（生产库现状）直接跳过，不写任何东西。
+    """
+    existing = {r[0] for r in c.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, (expect, reps) in _COMPOSITE_UNIQUE.items():
+        if table not in existing:
+            continue
+        sets = _unique_column_sets(c, table)
+        if expect in sets and expect[1:] not in sets:
+            continue
+        _rebuild_composite_table(c, table, expect, reps)
+
+
+def _cleanup_orphan_auth(c: sqlite3.Connection) -> None:
+    """A-32 的 store 侧兜底：账号已删但 ai_keys/sessions 还残留的行清掉。
+
+    authmu.delete_user 本身不删 ai_keys（明文 Key 残留）；这里在启动时按
+    users 表对账。users 表不存在或为空（还没初始化身份层）时不动任何东西。
+    """
+    tables = {r[0] for r in c.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "users" not in tables:
+        return
+    if not c.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+        return
+    for t in ("ai_keys", "sessions"):
+        if t in tables:
+            n = c.execute(
+                f"DELETE FROM {t} WHERE uid NOT IN (SELECT uid FROM users)").rowcount
+            if n:
+                log.warning("已清理 %s 里 %d 条无主残留行（账号已删除）", t, n)
+
+
+def _shift_seed_rollout(c: sqlite3.Connection) -> None:
+    """A-22 班次播种的存量兼容（rollout）。
+
+    首次跑到这里时把当前北京时间记进 meta shift_seed_rollout_at；users 表里
+    created_at 早于 rollout 的存量用户一律预写 shift_seeded:{uid} 标记——
+    视为「已初始化过」，哪怕他们把班次删光了也永不补种（补种会把用户主动
+    删掉的班次复活）。rollout 之后新建的用户不打标记，第一次打开排班页
+    仍由 _shift_seed 正常播种。每次 init 都按同一规则对账（幂等）：users
+    表晚于 store 建好、或存量用户后补登记时也能补上标记；已打的标记不覆盖。
+    users 表不存在（身份层还没初始化）时只记 rollout、不崩。
+    注意：这里按 users 表逐个用户处理，与当前请求 uid() 上下文无关。
+    """
+    row = c.execute("SELECT v FROM meta WHERE k='shift_seed_rollout_at'").fetchone()
+    rollout = (row["v"] if row else "") or ""
+    if not rollout:
+        rollout = now_bj()
+        c.execute("INSERT INTO meta(k,v) VALUES('shift_seed_rollout_at',?)"
+                  " ON CONFLICT(k) DO UPDATE SET v=excluded.v", (rollout,))
+    tables = {r[0] for r in c.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if "users" not in tables:
+        return
+    ucols = {r["name"] for r in c.execute("PRAGMA table_info(users)")}
+    if not {"uid", "created_at"} <= ucols:
+        return
+    for r in c.execute("SELECT uid FROM users WHERE created_at < ?", (rollout,)):
+        c.execute("INSERT INTO meta(k,v) VALUES(?,'1') ON CONFLICT(k) DO NOTHING",
+                  (f"shift_seeded:{r['uid']}",))
+
+
 def init() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with _lock, conn() as c:
         c.executescript(SCHEMA)
+        # 顺序要紧：先补 user_id 列 + 复合约束，再跑 _migrate
+        # （极老库 stocks 还没有 bucket/user_id 时，_migrate 里的 UPDATE 会先崩）
+        _ensure_user_columns(c)
+        _ensure_composite_constraints(c)
         _migrate(c)
         _migrate_work_v2(c)
         _ensure_user_columns(c)
         _ensure_user_indexes(c)
+        _cleanup_orphan_auth(c)
+        _shift_seed_rollout(c)
         ts = now_bj()
         # 只在第一次初始化时灌入种子数据：用户删除/移动后，重启不能把它们加回来
         seeded = c.execute("SELECT v FROM meta WHERE k='seeded'").fetchone()
@@ -725,45 +985,87 @@ def set_tag_mark(tag: str, code: str, mark: str | None) -> None:
                       (tag, code, uid()))
 
 
+def _safe_float(v, fallback):
+    """数值字段安全转换：非数字/NaN/Inf/bool 一律回退到 fallback，不抛错不落脏值。"""
+    if isinstance(v, bool) or v is None:
+        return fallback
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return fallback
+    return f if f == f and f not in (float("inf"), float("-inf")) else fallback
+
+
 def upsert_stock(payload: dict, code: str | None = None) -> dict:
-    code = code or payload["code"]
+    if not isinstance(payload, dict):
+        raise ValueError("参数不对")
+    code = str(code or payload.get("code") or "").strip()
+    if not code:
+        raise ValueError("缺少股票代码")
     with _lock, conn() as c:
         row = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
+
+        def _bucket(v, fallback):
+            # bucket 白名单：非法值不落库（落了持仓/关注两边都查不到，个股凭空消失）
+            return v if v in ("hold", "watch") else fallback
+
+        def _group_id(v, fallback):
+            if v is None or v == "":
+                return None if "group_id" in payload else fallback
+            try:
+                gid = int(v)
+            except (TypeError, ValueError):
+                return fallback
+            # 分组必须存在且是本人的，否则置空（不能挂到别人分组上、也不能 FK 报错）
+            ok = c.execute("SELECT 1 FROM groups WHERE id=? AND user_id=?",
+                           (gid, uid())).fetchone()
+            return gid if ok else None
+
+        def _text(v, fallback):
+            return v if isinstance(v, str) else fallback
+
         if row is None:
             # 新加的股票默认给最高优先级 A（持仓不走这套，靠 bucket=hold 单独展示）
-            _bucket = payload.get("bucket", "watch")
-            _prio = _priority(payload.get("priority")) or ("A" if _bucket != "hold" else "")
+            _bucket_v = _bucket(payload.get("bucket", "watch"), "watch")
+            _prio = _priority(payload.get("priority")) or ("A" if _bucket_v != "hold" else "")
             cur = c.execute(
                 "INSERT INTO stocks(code,name,group_id,shares,cost,tags,custom_tags,note,focus,priority,sort,created_at,bucket,dca,user_id)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (code, payload.get("name", code), payload.get("group_id"),
-                 payload.get("shares", 0), payload.get("cost"),
+                (code, _text(payload.get("name"), code) or code,
+                 _group_id(payload.get("group_id"), None),
+                 _safe_float(payload.get("shares", 0), 0),
+                 _safe_float(payload.get("cost"), None) if payload.get("cost") is not None else None,
                  json.dumps(_tag_list(payload.get("tags", [])), ensure_ascii=False),
                  json.dumps(_tag_list(payload.get("custom_tags", [])), ensure_ascii=False),
-                 payload.get("note", ""),
-                 str(payload.get("focus") or "")[:500],
+                 _text(payload.get("note", ""), ""),
+                 str(payload.get("focus") or "")[:500] if isinstance(payload.get("focus"), (str, int, float)) else "",
                  _prio,
                  c.execute("SELECT COALESCE(MAX(sort),0)+1 FROM stocks WHERE user_id=?",
                            (uid(),)).fetchone()[0],
-                 now_bj(), _bucket, float(payload.get("dca") or 0), uid()),
+                 now_bj(), _bucket_v, _safe_float(payload.get("dca"), 0), uid()),
             )
             new = c.execute("SELECT * FROM stocks WHERE id=?", (cur.lastrowid,)).fetchone()
         else:
             c.execute(
                 "UPDATE stocks SET name=?, group_id=?, shares=?, cost=?, tags=?, custom_tags=?,"
                 " note=?, focus=?, priority=?, bucket=?, dca=? WHERE code=? AND user_id=?",
-                (payload.get("name", row["name"]),
-                 payload.get("group_id", row["group_id"]),
-                 payload.get("shares", row["shares"]),
-                 payload.get("cost", row["cost"]),
-                 json.dumps(_tag_list(payload.get("tags", _json_list(row["tags"]))), ensure_ascii=False),
-                 json.dumps(_tag_list(payload.get("custom_tags", _json_list(row["custom_tags"]))),
-                            ensure_ascii=False),
-                 payload.get("note", row["note"]),
-                 str(payload["focus"])[:500] if payload.get("focus") is not None else (row["focus"] or ""),
+                (_text(payload.get("name"), row["name"]) or row["name"],
+                 _group_id(payload.get("group_id", row["group_id"]), row["group_id"]),
+                 _safe_float(payload.get("shares", row["shares"]), row["shares"]),
+                 (_safe_float(payload.get("cost"), row["cost"])
+                  if payload.get("cost") is not None else
+                  (None if "cost" in payload else row["cost"])),
+                 json.dumps(_tag_list(payload["tags"]) if isinstance(payload.get("tags"), list)
+                            else _json_list(row["tags"]), ensure_ascii=False),
+                 json.dumps(_tag_list(payload["custom_tags"])
+                            if isinstance(payload.get("custom_tags"), list)
+                            else _json_list(row["custom_tags"]), ensure_ascii=False),
+                 _text(payload.get("note"), row["note"]),
+                 str(payload["focus"])[:500] if isinstance(payload.get("focus"), (str, int, float))
+                 else (row["focus"] or ""),
                  _priority(payload.get("priority", row["priority"])),
-                 payload.get("bucket", row["bucket"] or "watch"),
-                 float(payload.get("dca", row["dca"] if "dca" in row.keys() else 0) or 0),
+                 _bucket(payload.get("bucket"), row["bucket"] or "watch"),
+                 _safe_float(payload.get("dca"), row["dca"] if "dca" in row.keys() else 0),
                  code, uid()),
             )
             new = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
@@ -798,29 +1100,44 @@ def set_bucket(code: str, bucket: str) -> dict | None:
 
 
 def related_notes(code: str) -> dict:
-    """这只股相关的笔记：显式关联的（linked=True）+ 正文提到名字的；删除个股时只删前者。"""
+    """这只股相关的笔记：显式关联的（linked=True）+ 正文提到名字的；删除个股时只删前者。
+
+    items 仍只回最新 100 条（展示上限），但 count/linked_count 是真实总数。
+    """
     with conn() as c:
         r = c.execute("SELECT name FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         name = (r["name"] or "") if r else ""
+        like = "%" + name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where = ("deleted=0 AND user_id=? AND (stock_code=? OR (? != '' AND content LIKE ? ESCAPE '\\'))")
+        total = c.execute(f"SELECT COUNT(*) FROM notes WHERE {where}",
+                          (uid(), code, name, like)).fetchone()[0]
+        linked_total = c.execute(
+            "SELECT COUNT(*) FROM notes WHERE deleted=0 AND user_id=? AND stock_code=?",
+            (uid(), code)).fetchone()[0]
         rows = c.execute(
             "SELECT id, content, created_at, kind, COALESCE(stock_code,'') AS sc FROM notes"
-            " WHERE deleted=0 AND user_id=? AND (stock_code=? OR (? != '' AND content LIKE ?))"
-            " ORDER BY created_at DESC LIMIT 100",
-            (uid(), code, name, f"%{name}%"),
+            f" WHERE {where} ORDER BY created_at DESC LIMIT 100",
+            (uid(), code, name, like),
         ).fetchall()
     items = [{"id": x["id"], "kind": x["kind"], "linked": x["sc"] == str(code),
               "title": re.sub(r"\s+", " ", x["content"] or "").strip()[:80],
               "created_at": x["created_at"]} for x in rows]
     return {
-        "code": code, "name": name, "count": len(items),
-        "linked_count": sum(1 for x in items if x["linked"]), "items": items,
+        "code": code, "name": name, "count": int(total),
+        "linked_count": int(linked_total), "items": items,
     }
 
 
 def delete_stock(code: str, with_notes: bool = False) -> int:
-    """删个股；with_notes=True 时把「显式关联」它的笔记一起进回收站。返回删掉的笔记数。"""
+    """删个股；with_notes=True 时把「显式关联」它的笔记一起进回收站。返回删掉的笔记数。
+
+    关联笔记按 stock_code 全量处理（不走 related_notes 的展示上限 100 条）。
+    """
+    with conn() as c:
+        linked = [int(r[0]) for r in c.execute(
+            "SELECT id FROM notes WHERE deleted=0 AND user_id=? AND stock_code=? ORDER BY id",
+            (uid(), str(code)))]
     removed = 0
-    linked = [x for x in related_notes(code)["items"] if x["linked"]]
     with _lock, conn() as c:
         r = c.execute("SELECT * FROM stocks WHERE code=? AND user_id=?", (code, uid())).fetchone()
         if r:
@@ -828,17 +1145,17 @@ def delete_stock(code: str, with_notes: bool = False) -> int:
         c.execute("DELETE FROM stocks WHERE code=? AND user_id=?", (code, uid()))
         c.execute("DELETE FROM stock_flags WHERE code=? AND user_id=?", (code, uid()))
     if with_notes:
-        for it in linked:
+        for nid in linked:
             try:
-                delete_note(int(it["id"]))
-                removed += 1
+                if delete_note(nid):
+                    removed += 1
             except Exception:
                 continue
         return removed
     # 不删笔记也要断开关联，免得留个指向已删个股的代码
-    for it in linked:
+    for nid in linked:
         try:
-            update_note(int(it["id"]), stock_code="")
+            update_note(nid, stock_code="")
         except Exception:
             continue
     return 0
@@ -888,101 +1205,21 @@ def delete_group(gid: int) -> None:
         c.execute("DELETE FROM groups WHERE id=? AND user_id=?", (gid, uid()))
 
 
-# ---------- alerts ----------
-ALERT_KINDS = ("up", "down", "pct")
-
-
-def list_price_alerts(active_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM alerts WHERE user_id=?" + (" AND active=1" if active_only else "") \
-        + " ORDER BY created_at DESC"
-    with conn() as c:
-        return [dict(r) for r in c.execute(sql, (uid(),))]
-
-
-def get_price_alert(code: str, kind: str) -> dict | None:
-    with conn() as c:
-        r = c.execute("SELECT * FROM alerts WHERE code=? AND kind=? AND user_id=?",
-                      (code, kind, uid())).fetchone()
-    return dict(r) if r else None
-
-
-def upsert_price_alert(code: str, name: str, kind: str, value: float) -> dict:
-    if kind not in ALERT_KINDS:
-        raise ValueError("kind 只支持 up / down / pct")
-    with _lock, conn() as c:
-        c.execute(
-            "INSERT INTO alerts(code,name,kind,value,active,created_at,user_id) VALUES(?,?,?,?,1,?,?)"
-            # 改阈值就重新武装一次，否则把「涨到 5」改到 6 时，价格已经在 6 以上却永远不会响
-            " ON CONFLICT(user_id,code,kind) DO UPDATE SET value=excluded.value, active=1, name=excluded.name,"
-            " armed=CASE WHEN alerts.value<>excluded.value THEN 1 ELSE alerts.armed END",
-            (code, name or code, kind, float(value), now_bj(), uid()),
-        )
-        return dict(c.execute("SELECT * FROM alerts WHERE code=? AND kind=? AND user_id=?",
-                              (code, kind, uid())).fetchone())
-
-
-def delete_price_alert(aid: int) -> None:
-    with _lock, conn() as c:
-        c.execute("DELETE FROM alerts WHERE id=? AND user_id=?", (aid, uid()))
-
-
-def _alert_gap_ok(last: str, ts: str, minutes: int = 30) -> bool:
-    """距上次触发是否已过冷却时间（分钟）。时间都是北京时间字符串。"""
-    if not last:
-        return True
-    try:
-        a = datetime.strptime(last[:19], "%Y-%m-%d %H:%M:%S")
-        b = datetime.strptime(ts[:19], "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return True
-    return (b - a).total_seconds() >= minutes * 60
-
-
-def fire_price_alert(alert_id: int, price: float) -> dict | None:
-    """触发一次：写事件 + 记 last_fired。条件没回落的这段时间里不再重复发（边沿触发）。"""
-    ts = now_bj()
-    with _lock, conn() as c:
-        a = c.execute("SELECT * FROM alerts WHERE id=? AND user_id=?", (alert_id, uid())).fetchone()
-        if not a:
-            return None
-        if not int(a["armed"] if a["armed"] is not None else 1):
-            return None
-        if not _alert_gap_ok(a["last_fired"] or "", ts):
-            return None
-        c.execute("UPDATE alerts SET last_fired=?, armed=0 WHERE id=?", (ts, alert_id))
-        cur = c.execute(
-            "INSERT INTO alert_events(alert_id,code,name,kind,value,price,fired_at,user_id)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (alert_id, a["code"], a["name"], a["kind"], a["value"], price, ts, uid()),
-        )
-        return dict(c.execute("SELECT * FROM alert_events WHERE id=? AND user_id=?",
-                              (cur.lastrowid, uid())).fetchone())
-
-
-def arm_price_alert(alert_id: int) -> None:
-    """条件回落：重新武装，等下一次命中再发。已经是武装状态就不写库。"""
-    with _lock, conn() as c:
-        c.execute("UPDATE alerts SET armed=1 WHERE id=? AND armed=0 AND user_id=?", (alert_id, uid()))
-
-
-def list_price_alert_events(limit: int = 50, unread_only: bool = False) -> list[dict]:
-    sql = "SELECT * FROM alert_events WHERE user_id=?" + (" AND read_at IS NULL" if unread_only else "") \
-        + " ORDER BY fired_at DESC LIMIT ?"
-    with conn() as c:
-        return [dict(r) for r in c.execute(sql, (uid(), int(limit)))]
-
-
-def mark_price_alert_events_read() -> int:
-    with _lock, conn() as c:
-        cur = c.execute("UPDATE alert_events SET read_at=? WHERE read_at IS NULL AND user_id=?",
-                        (now_bj(), uid()))
-        return cur.rowcount
+# 价格提醒已拆到 store_alerts.py（批次4），原位置再导出，接口不变。
+from store_alerts import (  # noqa: F401
+    ALERT_KINDS, list_price_alerts, get_price_alert, upsert_price_alert, delete_price_alert, _alert_gap_ok, fire_price_alert, arm_price_alert, list_price_alert_events, mark_price_alert_events_read,
+)
 
 
 # ---------- notes ----------
 def list_notes(tag: str | None = None, q: str | None = None, code: str | None = None,
                kind: str | None = None, limit: int = 300, day: str | None = None,
                stage: str | None = None) -> list[dict]:
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 300
+    limit = max(1, min(limit, 1000))
     sql = "SELECT * FROM notes WHERE deleted=0 AND user_id=?"
     args: list = [uid()]
     if stage:
@@ -1000,12 +1237,16 @@ def list_notes(tag: str | None = None, q: str | None = None, code: str | None = 
     if q:
         sql += " AND content LIKE ?"
         args.append(f"%{q}%")
-    sql += " ORDER BY pinned DESC, created_at DESC LIMIT ?"
-    args.append(limit)
+    sql += " ORDER BY pinned DESC, created_at DESC"
+    if not tag:
+        # 无 tag 时 LIMIT 下推 SQL；有 tag 时先过滤再截断，
+        # 否则最新 300 条之外的老 tag 笔记永远查不到
+        sql += " LIMIT ?"
+        args.append(limit)
     with conn() as c:
         rows = [_row(r) for r in c.execute(sql, args).fetchall()]
     if tag:
-        rows = [r for r in rows if tag in r["tags"]]
+        rows = [r for r in rows if tag in r["tags"]][:limit]
     return rows
 
 
@@ -1098,7 +1339,7 @@ def _backfill_saved_notes(c) -> None:
     """收藏新闻迁进 notes（幂等）：saved=1 但还没有对应记录时补一条 kind='news'。"""
     try:
         rows = c.execute(
-            "SELECT n.* FROM news n WHERE n.saved=1 AND NOT EXISTS"
+            "SELECT n.* FROM news n WHERE n.saved=1 AND n.deleted_at IS NULL AND NOT EXISTS"
             " (SELECT 1 FROM notes t WHERE t.news_id=n.id AND t.deleted=0 AND t.user_id=?)",
             (uid(),)
         ).fetchall()
@@ -1123,7 +1364,7 @@ def _add_saved_note(c, r) -> None:
 
 def _sync_saved_note(c, nid: int) -> None:
     """收藏/取消收藏时同步 notes 里那条「新闻记录」：收藏=建/更新，取消收藏=删。"""
-    r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
+    r = c.execute("SELECT * FROM news WHERE id=? AND deleted_at IS NULL", (nid,)).fetchone()
     if not r:
         return
     note = c.execute("SELECT id FROM notes WHERE news_id=? AND deleted=0 AND user_id=?",
@@ -1217,166 +1458,10 @@ def note_counts_by_stock() -> dict[str, int]:
     return {r["stock_code"]: int(r["n"]) for r in rows}
 
 
-# ---------- 新闻总结（每天 08:00 / 20:00 各一张：上一张卡以来的新闻分领域汇总） ----------
-DIGEST_KEEP_DAYS = 30  # 用户要求：故事线看更长周期；留最近 30 天（每天早/晚两张，最多 60 张）供跨卡反查
-DIGEST_SLOTS = ("am", "pm")
-
-
-def prune_digests(keep_days: int = DIGEST_KEEP_DAYS) -> int:
-    """删掉早于「今天-(keep_days-1)」的总结卡片，只留最近 keep_days 天。"""
-    cutoff = (datetime.now(BJ) - timedelta(days=max(0, keep_days - 1))).strftime("%Y-%m-%d")
-    with _lock, conn() as c:
-        n = c.execute("SELECT COUNT(*) FROM news_digest WHERE day < ?", (cutoff,)).fetchone()[0]
-        c.execute("DELETE FROM news_digest WHERE day < ?", (cutoff,))
-        # 用户选择「标注随总结一起清理」：卡片过期后，上面的标红 / 批注也一起走
-        c.execute("DELETE FROM digest_marks WHERE day < ? AND user_id=?", (cutoff, uid()))
-    return n
-
-
-def upsert_digest(day: str, content: str, total: int = 0, slot: str = "am",
-                  window_start: str = "", window_end: str = "") -> dict:
-    slot = (slot or "am").strip().lower()
-    if slot not in DIGEST_SLOTS:
-        raise ValueError(f"bad digest slot: {slot!r}")
-    ts = now_bj()
-    with _lock, conn() as c:
-        c.execute(
-            "INSERT INTO news_digest(day,slot,content,total,window_start,window_end,created_at,updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(day,slot) DO UPDATE SET content=excluded.content, total=excluded.total,"
-            " window_start=excluded.window_start, window_end=excluded.window_end,"
-            " updated_at=excluded.updated_at",
-            (day, slot, content, int(total or 0), window_start or "", window_end or "", ts, ts),
-        )
-        r = c.execute("SELECT * FROM news_digest WHERE day=? AND slot=?", (day, slot)).fetchone()
-    prune_digests()
-    return _row(r)
-
-
-def get_digest(day: str, slot: str = "am") -> dict | None:
-    """取某天某个时段的一张总结；语音朗读按 day+slot 取正文做缓存键。"""
-    with conn() as c:
-        r = c.execute("SELECT * FROM news_digest WHERE day=? AND slot=?", (day, slot)).fetchone()
-    return _row(r) if r else None
-
-
-def list_digests(frm: str | None = None, to: str | None = None, limit: int = 60) -> list[dict]:
-    sql = "SELECT * FROM news_digest WHERE 1=1"
-    args: list = []
-    if frm:
-        sql += " AND day>=?"
-        args.append(frm)
-    if to:
-        sql += " AND day<=?"
-        args.append(to)
-    # 同一天晚班（pm）排在早班（am）前面，最新一张永远在最上面
-    sql += " ORDER BY day DESC, slot DESC LIMIT ?"
-    args.append(limit)
-    with conn() as c:
-        return [_row(r) for r in c.execute(sql, args).fetchall()]
-
-
-def count_digests(frm: str | None = None, to: str | None = None) -> int:
-    """当前保留的总结卡片总数（前端「查看更多」用真实总数，不按已加载条数算）。"""
-    sql = "SELECT COUNT(*) FROM news_digest WHERE 1=1"
-    args: list = []
-    if frm:
-        sql += " AND day>=?"
-        args.append(frm)
-    if to:
-        sql += " AND day<=?"
-        args.append(to)
-    with conn() as c:
-        return int(c.execute(sql, args).fetchone()[0])
-
-
-def delete_digest(day: str, slot: str | None = None) -> bool:
-    with _lock, conn() as c:
-        if slot:
-            cur = c.execute("DELETE FROM news_digest WHERE day=? AND slot=?", (day, slot))
-            c.execute("DELETE FROM digest_marks WHERE day=? AND slot=? AND user_id=?",
-                      (day, slot, uid()))
-        else:
-            cur = c.execute("DELETE FROM news_digest WHERE day=?", (day,))
-            c.execute("DELETE FROM digest_marks WHERE day=? AND user_id=?", (day, uid()))
-    return cur.rowcount > 0
-
-
-# ---------- 新闻总结标注（标红 / 下划线 / 批注） ----------
-DIGEST_MARK_STYLES = ("red", "underline", "note")
-
-
-def list_digest_marks(frm: str | None = None, to: str | None = None,
-                      q: str | None = None, limit: int = 500) -> list[dict]:
-    sql = "SELECT * FROM digest_marks WHERE user_id=?"
-    args: list = [uid()]
-    if frm:
-        sql += " AND day>=?"
-        args.append(frm)
-    if to:
-        sql += " AND day<=?"
-        args.append(to)
-    if q:
-        sql += " AND (quote LIKE ? OR note LIKE ?)"
-        args += [f"%{q}%", f"%{q}%"]
-    sql += " ORDER BY day DESC, slot DESC, block, start_off, id LIMIT ?"
-    args.append(max(1, min(int(limit or 500), 2000)))
-    with conn() as c:
-        return [_row(r) for r in c.execute(sql, args).fetchall()]
-
-
-def add_digest_mark(day: str, slot: str, block: str, start_off: int, end_off: int,
-                    quote: str, style: str = "red", note: str = "") -> dict:
-    slot = (slot or "am").strip().lower()
-    style = (style or "red").strip().lower()
-    if slot not in DIGEST_SLOTS:
-        raise ValueError(f"bad digest slot: {slot!r}")
-    if style not in DIGEST_MARK_STYLES:
-        raise ValueError(f"bad digest mark style: {style!r}")
-    ts = now_bj()
-    with _lock, conn() as c:
-        cur = c.execute(
-            "INSERT INTO digest_marks(day,slot,block,start_off,end_off,quote,style,note,created_at,updated_at,user_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (day, slot, block, int(start_off), int(end_off), quote, style, note or "", ts, ts, uid()),
-        )
-        r = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?",
-                      (cur.lastrowid, uid())).fetchone()
-    return _row(r)
-
-
-def update_digest_mark(mid: int, style: str | None = None, note: str | None = None) -> dict | None:
-    with _lock, conn() as c:
-        row = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?", (mid, uid())).fetchone()
-        if not row:
-            return None
-        new_style = (style or "").strip().lower() if style is not None else row["style"]
-        if new_style not in DIGEST_MARK_STYLES:
-            raise ValueError(f"bad digest mark style: {new_style!r}")
-        c.execute(
-            "UPDATE digest_marks SET style=?, note=?, updated_at=? WHERE id=? AND user_id=?",
-            (new_style, note if note is not None else row["note"], now_bj(), mid, uid()),
-        )
-        r = c.execute("SELECT * FROM digest_marks WHERE id=? AND user_id=?", (mid, uid())).fetchone()
-    return _row(r)
-
-
-def delete_digest_mark(mid: int) -> bool:
-    with _lock, conn() as c:
-        cur = c.execute("DELETE FROM digest_marks WHERE id=? AND user_id=?", (mid, uid()))
-    return cur.rowcount > 0
-
-
-def news_between(start: str, end: str, limit: int = 4000) -> list[dict]:
-    """按发布时间的闭区间取新闻（新闻总结的取数口）。"""
-    with conn() as c:
-        rows = c.execute(
-            "SELECT id,day,category,title,body,source,level,published_at,created_at FROM news"
-            " WHERE COALESCE(published_at, created_at) >= ? AND COALESCE(published_at, created_at) <= ?"
-            " ORDER BY COALESCE(published_at, created_at) ASC LIMIT ?",
-            (start, end, limit),
-        ).fetchall()
-    return [_row(r) for r in rows]
+# 新闻总结/标注已拆到 store_digest.py（批次4），原位置再导出，接口不变。
+from store_digest import (  # noqa: F401
+    DIGEST_KEEP_DAYS, DIGEST_SLOTS, prune_digests, upsert_digest, get_digest, list_digests, count_digests, delete_digest, DIGEST_MARK_STYLES, list_digest_marks, add_digest_mark, update_digest_mark, delete_digest_mark, news_between,
+)
 
 
 # ---------- 今日关注（从当天早/午/晚报告里按个股提取） ----------
@@ -1702,12 +1787,37 @@ def stock_sections(codes: list[str], limit: int = 6) -> dict[str, list[dict]]:
     return out
 
 
+def _alive_where(alias: str = "news") -> str:
+    """软删除过滤：admin/owner 删过的公共新闻（deleted_at 非空）全站不可见。
+
+    所有 news 读路径统一带这个条件；不带参数，可直接拼进 WHERE。
+    """
+    return f"{alias}.deleted_at IS NULL"
+
+
+def _tomb_where(alias: str = "news") -> str:
+    """本人删过（隐藏）的公共新闻过滤条件，带一个 ? 参数（uid）。
+
+    news 是公共表，成员删新闻只是对自己隐藏（见 delete_news）：靠 news_tomb
+    按 news_id 精确过滤，同标题被重新拉回来时靠 title 兜底（旧墓碑 title
+    截断到 200 字、且没有 news_id，用前缀匹配兼容）。
+    同时带软删除过滤（_alive_where）：凡是按本人可见口径读 news 的地方
+    （inbox/list/search/live/upcoming/news_days 等）都走这里，一处统一。
+    """
+    return (f"({_alive_where(alias)} AND NOT EXISTS"
+            " (SELECT 1 FROM news_tomb tb WHERE tb.user_id=? AND"
+            f" (tb.news_id={alias}.id OR tb.title={alias}.title"
+            f" OR (tb.news_id IS NULL AND length(tb.title)>=200"
+            f" AND substr({alias}.title,1,200)=tb.title))))")
+
+
 def list_manual_focus(limit: int = 200) -> list[dict]:
     """需关注里用户自己加的条目（不含日程；日程单独显示在最上面）。"""
     with conn() as c:
         rows = c.execute(
             "SELECT * FROM news WHERE source='manual' AND category!='日程'"
-            " ORDER BY day DESC, id DESC LIMIT ?", (limit,),
+            f" AND {_tomb_where()} ORDER BY day DESC, id DESC LIMIT ?",
+            (uid(), limit),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -1715,7 +1825,8 @@ def list_manual_focus(limit: int = 200) -> list[dict]:
 def get_news(nid: int) -> dict | None:
     """单条新闻（新闻总结引用跳转用）。"""
     with conn() as c:
-        r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
+        r = c.execute("SELECT * FROM news WHERE id=? AND deleted_at IS NULL",
+                      (nid,)).fetchone()
     return dict(r) if r else None
 
 
@@ -1735,7 +1846,7 @@ def news_by_ids(ids: list[int]) -> list[dict]:
             chunk = clean[start:start + 500]
             marks = ",".join("?" * len(chunk))
             out.extend(dict(r) for r in c.execute(
-                f"SELECT * FROM news WHERE id IN ({marks})", chunk))
+                f"SELECT * FROM news WHERE deleted_at IS NULL AND id IN ({marks})", chunk))
     return out
 
 
@@ -1749,22 +1860,51 @@ def update_news(nid: int, payload: dict) -> dict | None:
     if not fields:
         return None
     with _lock, conn() as c:
-        c.execute(f"UPDATE news SET {', '.join(fields)} WHERE id=?", [*args, nid])
-        r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
+        # 软删行不可编辑（也别借编辑把它改回可见）；deleted_at 不在可编辑字段里
+        c.execute(f"UPDATE news SET {', '.join(fields)} WHERE id=? AND deleted_at IS NULL",
+                  [*args, nid])
+        r = c.execute("SELECT * FROM news WHERE id=? AND deleted_at IS NULL",
+                      (nid,)).fetchone()
     return dict(r) if r else None
+
+
+def _user_meta(base: str):
+    """个人 meta 键按 uid 分开存；owner 读不到新键时回退旧全局键（存量数据不丢）。
+
+    返回 None 表示没存过（与存了空值区分）。
+    """
+    v = get_meta(f"{base}:{uid()}", None)
+    if v is None and uid() == "u0001":
+        v = get_meta(base, None)
+    return v
 
 
 def hidden_events() -> set[str]:
     try:
-        return set(json.loads(get_meta("event_hide", "[]") or "[]"))
+        return set(json.loads(_user_meta("event_hide") or "[]"))
     except Exception:
         return set()
 
 
 def hide_event(day: str, title: str) -> None:
-    keys = hidden_events()
-    keys.add(f"{day}|{title}")
-    set_meta("event_hide", json.dumps(sorted(keys), ensure_ascii=False))
+    # 隐藏日程是个人偏好：按 uid 存，成员隐藏不能让全站都看不见
+    key = f"event_hide:{uid()}"
+    with _lock, conn() as c:
+        r = c.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+        raw = r["v"] if r else None
+        if raw is None and uid() == "u0001":
+            r = c.execute("SELECT v FROM meta WHERE k='event_hide'").fetchone()
+            raw = r["v"] if r else None
+        try:
+            keys = set(json.loads(raw or "[]"))
+        except Exception:
+            keys = set()
+        keys.add(f"{day}|{title}")
+        # 过期日程的隐藏记录没用了，顺手清掉防无限涨
+        today = today_bj()
+        keys = {k for k in keys if str(k)[:10] >= today}
+        c.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (key, json.dumps(sorted(keys), ensure_ascii=False)))
 
 
 
@@ -1831,7 +1971,8 @@ def sync_reports() -> int:
         _report_sig[key] = sig
     # cron 输出目录会轮转/清理，顺手把已消失文件的签名删掉
     live = {f"{uid()}:{f}" for f in files}
-    for p in [p for p in _report_sig if p not in live]:
+    prefix = f"{uid()}:"
+    for p in [p for p in _report_sig if p.startswith(prefix) and p not in live]:
         _report_sig.pop(p, None)
     if changed:
         try:
@@ -1990,7 +2131,7 @@ def extract_news() -> int:
 
         with _lock, conn() as c:
             # 只重建没收藏的抽取条目：收藏过的要留在收藏夹里
-            c.execute("DELETE FROM news WHERE day=? AND source='report' AND NOT EXISTS"
+            c.execute("DELETE FROM news WHERE day=? AND source='report' AND deleted_at IS NULL AND NOT EXISTS"
                       " (SELECT 1 FROM notes t WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)",
                       (day,))
             for cat, arr in picks.items():
@@ -2016,7 +2157,7 @@ def extract_news() -> int:
                     (day, "建议", a, rep["title"], 9 - min(i, 4), "report", now_bj()),
                 )
                 added += cur.rowcount
-            c.execute("DELETE FROM news WHERE source='report' AND day < date('now','-14 day')"
+            c.execute("DELETE FROM news WHERE source='report' AND deleted_at IS NULL AND day < date('now','-14 day')"
                       " AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.news_id=news.id"
                       " AND t.kind='news' AND t.deleted=0)")
     # 注意：报告摘录是「复盘/涨停梯队」类长句，里面常顺手提到个股，自动匹配会刷屏；
@@ -2027,8 +2168,8 @@ def extract_news() -> int:
 def list_news(day: str | None = None, limit: int = 120,
               start: str | None = None, end: str | None = None) -> list[dict]:
     """需关注（报告抽取 + 人工），不含实时新闻。start/end 为闭区间 YYYY-MM-DD。"""
-    sql = "SELECT * FROM news WHERE source!='live'"
-    args: list = []
+    sql = f"SELECT * FROM news WHERE source!='live' AND {_tomb_where()}"
+    args: list = [uid()]
     if day:
         sql += " AND day=?"
         args.append(day)
@@ -2047,9 +2188,13 @@ def list_news(day: str | None = None, limit: int = 120,
 
 
 def _unread_where() -> str:
-    """未读判定：公共表 news + 私有表 news_read（按当前用户）。"""
+    """未读判定：公共表 news + 私有表 news_read（按当前用户）。
+
+    带两个 ? 参数，都是 uid：已读判定 + 本人隐藏（墓碑）过滤。
+    """
     return ("source='live' AND NOT EXISTS"
-            " (SELECT 1 FROM news_read r WHERE r.news_id=news.id AND r.user_id=?)")
+            " (SELECT 1 FROM news_read r WHERE r.news_id=news.id AND r.user_id=?)"
+            f" AND {_tomb_where()}")
 
 
 def _with_read_at(r) -> dict:
@@ -2068,53 +2213,77 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
       挤进当前页。
     - level="A"|"B"|"C"：只出该级别的未读（财联社 level，缺省=全部）。
     - only="read"：今天已读过的，按 read_at 倒序，不分页（回看用）。
+    - only="all"：已读+未读同一条时间线；max_id 回真实最大 id（不是条数）。
+    本人删过（隐藏）的新闻在三种模式里都不出现，unread_total 永远是真实未读数。
     """
-    size = max(10, min(int(size or 50), 200))
-    page = max(1, int(page or 1))
-    lv = (level or "").strip().upper()
+    try:
+        size = max(10, min(int(size or 50), 200))
+    except (TypeError, ValueError):
+        size = 50
+    try:
+        page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        max_id = int(max_id) if max_id else None
+    except (TypeError, ValueError):
+        max_id = None
+    lv = (level or "").strip().upper() if isinstance(level, str) else ""
     lv = lv if lv in ("A", "B", "C") else ""
     with conn() as c:
+        unread_total = int(c.execute(
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}",
+            (uid(), uid())).fetchone()[0])
+        newer = int(c.execute(
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
+            (uid(), uid(), max_id)).fetchone()[0]) if max_id else 0
+        unread_levels = {"A": 0, "B": 0, "C": 0}
+        for k, n in c.execute(
+                "SELECT CASE WHEN UPPER(COALESCE(level,'')) IN ('A','B') THEN UPPER(level)"
+                f" ELSE 'C' END, COUNT(*) FROM news WHERE {_unread_where()} GROUP BY 1",
+                (uid(), uid())).fetchall():
+            unread_levels[str(k)] = int(n)
         if only == "read":
             since = (datetime.now(BJ) - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
             rows = c.execute(
                 "SELECT n.*, r.read_at AS mu_read_at FROM news n JOIN news_read r"
                 " ON r.news_id=n.id AND r.user_id=?"
-                " WHERE r.read_at >= ? AND n.source='live'"
-                " ORDER BY r.read_at DESC, n.id DESC LIMIT 200", (uid(), since)
+                f" WHERE r.read_at >= ? AND n.source='live' AND {_tomb_where('n')}"
+                " ORDER BY r.read_at DESC, n.id DESC LIMIT 200", (uid(), since, uid())
             ).fetchall()
             rows = [_with_read_at(r) for r in rows]
+            live_max = int(c.execute(
+                "SELECT COALESCE(MAX(id),0) FROM news WHERE source='live'"
+                f" AND {_tomb_where()}", (uid(),)).fetchone()[0])
             return {"items": [dict(r) for r in rows], "total": len(rows),
-                    "page": 1, "pages": 1, "size": size, "max_id": max_id,
-                    "unread_total": 0, "newer": 0, "level": "", "levels": {"A": 0, "B": 0, "C": 0}}
+                    "page": 1, "pages": 1, "size": size,
+                    "max_id": int(max_id or live_max),
+                    "unread_total": unread_total, "newer": newer, "level": "",
+                    "levels": unread_levels}
         if only == "all":
             # 「资讯」全量时间流：已读的和未读的在同一条时间线上，不再单独开一页
-            where0 = "n.source='live'"
-            args0: list = []
-            lv_where0, lv_args0 = where0, list(args0)
+            where0 = f"n.source='live' AND {_tomb_where('n')}"
+            args0: list = [uid()]
             if lv:
-                lv_where0 += " AND UPPER(COALESCE(NULLIF(n.level,''),'C')) = ?"
-                lv_args0.append(lv)
-            total = c.execute(
-                f"SELECT COUNT(*) FROM news n WHERE {lv_where0}", lv_args0).fetchone()[0]
+                where0 += " AND UPPER(COALESCE(NULLIF(n.level,''),'C')) = ?"
+                args0.append(lv)
+            total, live_max = c.execute(
+                f"SELECT COUNT(*), COALESCE(MAX(n.id),0) FROM news n WHERE {where0}",
+                args0).fetchone()
             pages = max(1, (int(total) + size - 1) // size)
             page = min(page, pages)
             rows = c.execute(
                 f"SELECT n.*, r.read_at AS mu_read_at FROM news n LEFT JOIN news_read r"
-                f" ON r.news_id=n.id AND r.user_id=? WHERE {lv_where0}"
+                f" ON r.news_id=n.id AND r.user_id=? WHERE {where0}"
                 " ORDER BY COALESCE(NULLIF(n.published_at,''), n.created_at) DESC, n.id DESC"
                 " LIMIT ? OFFSET ?",
-                [uid()] + lv_args0 + [size, (page - 1) * size],
+                [uid()] + args0 + [size, (page - 1) * size],
             ).fetchall()
-            unread_total = c.execute(
-                f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
-            newer = c.execute(
-                f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
-                (uid(), int(max_id or 0))
-            ).fetchone()[0] if max_id else 0
             levels = {"A": 0, "B": 0, "C": 0}
             for k, n in c.execute(
                     "SELECT CASE WHEN UPPER(COALESCE(level,'')) IN ('A','B') THEN UPPER(level)"
-                    " ELSE 'C' END, COUNT(*) FROM news WHERE source='live' GROUP BY 1").fetchall():
+                    " ELSE 'C' END, COUNT(*) FROM news WHERE source='live'"
+                    f" AND {_tomb_where()} GROUP BY 1", (uid(),)).fetchall():
                 levels[str(k)] = int(n)
             base0 = (page - 1) * size
             items0 = []
@@ -2123,14 +2292,15 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
                 d0["seq"] = int(total) - (base0 + i)
                 items0.append(d0)
             return {"items": items0, "total": int(total), "page": page,
-                    "pages": pages, "size": size, "max_id": int(max_id or total),
-                    "unread_total": int(unread_total), "newer": int(newer),
+                    "pages": pages, "size": size,
+                    "max_id": int(max_id or live_max),
+                    "unread_total": unread_total, "newer": newer,
                     "level": lv, "levels": levels}
         where = _unread_where()
-        args: list = [uid()]
+        args: list = [uid(), uid()]
         if max_id:
             where += " AND id <= ?"
-            args.append(int(max_id))
+            args.append(max_id)
         lv_where, lv_args = where, list(args)
         if lv:
             # 缺 level 的行（金十兜底源）显示和统计都当 C 级，筛选也必须一致，否则
@@ -2146,17 +2316,6 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
             " ORDER BY COALESCE(NULLIF(published_at,''), created_at) DESC, id DESC LIMIT ? OFFSET ?",
             lv_args + [size, (page - 1) * size],
         ).fetchall()
-        unread_total = c.execute(
-            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
-        newer = c.execute(
-            f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
-            (uid(), int(max_id or 0))
-        ).fetchone()[0] if max_id else 0
-        levels = {"A": 0, "B": 0, "C": 0}
-        for k, n in c.execute(
-                f"SELECT CASE WHEN UPPER(COALESCE(level,'')) IN ('A','B') THEN UPPER(level) ELSE 'C' END,"
-                f" COUNT(*) FROM news WHERE {where} GROUP BY 1", args).fetchall():
-            levels[str(k)] = int(n)
     base = (page - 1) * size
     items = []
     for i, r in enumerate(rows):
@@ -2166,9 +2325,8 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None,
         items.append(d)
     return {"items": items, "total": int(total), "page": page,
             "pages": pages, "size": size, "max_id": int(newest),
-            "unread_total": int(unread_total), "newer": int(newer),
-            "level": lv, "levels": levels}
-
+            "unread_total": unread_total, "newer": newer,
+            "level": lv, "levels": unread_levels}
 
 def mark_read_before(day: str) -> int:
     """次日自动已读：把发布日期早于 day（北京时间 YYYY-MM-DD）的实时资讯批量标已读。
@@ -2184,7 +2342,7 @@ def mark_read_before(day: str) -> int:
     with _lock, conn() as c:
         return c.execute(
             "INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
-            " SELECT ?, id, ? FROM news WHERE source='live'"
+            " SELECT ?, id, ? FROM news WHERE source='live' AND deleted_at IS NULL"
             " AND substr(COALESCE(NULLIF(published_at,''), created_at),1,10) < ?"
             " AND NOT EXISTS (SELECT 1 FROM news_read r WHERE r.news_id=news.id AND r.user_id=?)",
             (uid(), ts, day, uid())).rowcount
@@ -2206,14 +2364,18 @@ def mark_news_read(ids: list[int]) -> int:
 
 def mark_pages_read(pages: list, size: int = 50, max_id: int | None = None,
                     level: str | None = None) -> dict:
-    """按页把未读新闻标成已读：一次请求内先按同一快照取页、再统一写 read_at。
+    """按页把未读新闻标成已读：先按同一快照取齐所有页的 id，再统一写。
 
     页序与 news_inbox 完全一致（新→旧、可选 max_id 会话边界与 level 级别筛选），
     所以「第 3 页」和收件箱里点下一页看到的第 3 页是同一条边界。
+    逐页查+立即写会让未读集合随标随缩、后面的页整体错位跳页，必须先取后写。
     """
-    size = max(10, min(int(size or 50), 200))
+    try:
+        size = max(10, min(int(size or 50), 200))
+    except (TypeError, ValueError):
+        size = 50
     clean: list[int] = []
-    for p in (pages or []):
+    for p in (pages if isinstance(pages, (list, tuple)) else []):
         try:
             v = int(p)
         except (TypeError, ValueError):
@@ -2221,12 +2383,15 @@ def mark_pages_read(pages: list, size: int = 50, max_id: int | None = None,
         if v > 0 and v not in clean:
             clean.append(v)
     clean = sorted(clean)[:200]
-    lv = (level or "").strip().upper()
+    lv = (level or "").strip().upper() if isinstance(level, str) else ""
     lv = lv if lv in ("A", "B", "C") else ""
-    where, args = _unread_where(), [uid()]
+    where, args = _unread_where(), [uid(), uid()]
     if max_id:
-        where += " AND id <= ?"
-        args.append(int(max_id))
+        try:
+            where += " AND id <= ?"
+            args.append(int(max_id))
+        except (TypeError, ValueError):
+            pass
     if lv:
         where += " AND UPPER(COALESCE(NULLIF(level,''),'C')) = ?"
         args.append(lv)
@@ -2234,26 +2399,26 @@ def mark_pages_read(pages: list, size: int = 50, max_id: int | None = None,
     ts = now_bj()
     n = 0
     with _lock, conn() as c:
-        for p in clean:
-            ids = [r[0] for r in c.execute(
+        ids: list[int] = []
+        for p in clean:                      # 快照阶段：只查不写
+            ids.extend(int(r[0]) for r in c.execute(
                 f"SELECT id FROM news WHERE {where}{order} LIMIT ? OFFSET ?",
-                args + [size, (p - 1) * size]).fetchall()]
-            for i in ids:
-                n += c.execute("INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
-                               " VALUES(?,?,?)", (uid(), int(i), ts)).rowcount
+                args + [size, (p - 1) * size]).fetchall())
+        for i in dict.fromkeys(ids):         # 写入阶段：去重后统一标
+            n += c.execute("INSERT OR IGNORE INTO news_read(user_id, news_id, read_at)"
+                           " VALUES(?,?,?)", (uid(), i, ts)).rowcount
     return {"read": n, "pages": len(clean)}
-
 
 def unread_newer(max_id: int | None = None) -> dict:
     """收件箱提示条用：还有多少条未读、其中比 max_id 新的有几条。"""
     with conn() as c:
         total = c.execute(
-            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(),)).fetchone()[0]
+            f"SELECT COUNT(*) FROM news WHERE {_unread_where()}", (uid(), uid())).fetchone()[0]
         newer = 0
         if max_id:
             newer = c.execute(
                 f"SELECT COUNT(*) FROM news WHERE {_unread_where()} AND id > ?",
-                (uid(), int(max_id))).fetchone()[0]
+                (uid(), uid(), int(max_id))).fetchone()[0]
     return {"unread_total": int(total), "newer": int(newer)}
 
 
@@ -2267,11 +2432,11 @@ def search_news(q: str, limit: int = 500) -> list[dict]:
         "SELECT id, day, category, title, source, published_at, level, alert, created_at,"
         " (SELECT COUNT(*) FROM notes t WHERE t.news_id=news.id AND t.kind='news'"
         "   AND t.deleted=0 AND t.user_id=?) AS saved"
-        " FROM news WHERE title LIKE ? ESCAPE '\\'"
+        f" FROM news WHERE title LIKE ? ESCAPE '\\' AND {_tomb_where()}"
         " ORDER BY COALESCE(published_at, day || ' 00:00') DESC, id DESC LIMIT ?"
     )
     with conn() as c:
-        return [dict(r) for r in c.execute(sql, (uid(), like, limit)).fetchall()]
+        return [dict(r) for r in c.execute(sql, (uid(), like, uid(), limit)).fetchall()]
 
 
 def _tomb_hash(title: str) -> str:
@@ -2281,46 +2446,74 @@ def _tomb_hash(title: str) -> str:
 
 
 def add_live(items: list[dict]) -> int:
-    """写入实时新闻（source='live'），按 天+类+标题 去重；用户删过的标题不再写回。"""
+    """写入实时新闻（source='live'），按 天+类+标题 去重；用户删过的标题不再写回。
+
+    逐条容错：一条脏数据（weight 非数字、字段类型错位）只跳过它自己，
+    不能整批回滚把实时新闻入库堵死。
+    """
     added = 0
     hits: list[tuple[str, str, str]] = []
+    if not isinstance(items, (list, tuple)):
+        return 0
     with _lock, conn() as c:
         c.execute("DELETE FROM news_tomb WHERE del_at < datetime('now','-30 day') AND user_id=?",
                   (uid(),))
         tomb = {r["hash"] for r in c.execute("SELECT hash FROM news_tomb WHERE user_id=?",
                                               (uid(),)).fetchall()}
+        # 软删防重拉：墓碑只记在操作者名下，换个 uid 拉取时同标题（哪怕换了
+        # 天/分类、唯一键撞不上）也不能复活成新行；靠软删行本身的标题指纹挡。
+        tomb |= {_tomb_hash(r["title"]) for r in c.execute(
+            "SELECT title FROM news WHERE deleted_at IS NOT NULL")}
         for it in items:
-            title = (it.get("title") or "").strip()
-            if not title:
+            if not isinstance(it, dict):
                 continue
-            if _tomb_hash(title) in tomb:
+            try:
+                title = str(it.get("title") or "").strip()
+                if not title:
+                    continue
+                if _tomb_hash(title) in tomb:
+                    continue
+                try:
+                    weight = int(float(it.get("weight")))
+                except (TypeError, ValueError):
+                    weight = 5
+                weight = max(1, min(weight, 10))
+                level = str(it.get("level") or "").strip().upper()
+                if level not in ("A", "B", "C"):
+                    level = "B" if weight >= 8 else "C"
+                day = str(it.get("day") or "").strip()[:10]
+                try:
+                    date.fromisoformat(day)
+                except ValueError:
+                    day = today_bj()
+                published = str(it.get("published_at") or "").strip()[:19] or now_bj()
+                body = str(it.get("body") or "")
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO news(day,category,title,body,weight,source,created_at,published_at,level,alert)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (day, str(it.get("category") or "宏观")[:40] or "宏观",
+                     title[:MAX_LIVE_TITLE], body[:80], weight, "live", now_bj(),
+                     published, level, 1 if it.get("alert") else 0),
+                )
+            except sqlite3.Error as e:
+                log.warning("add_live 跳过一条脏数据：%s", e)
                 continue
-            cur = c.execute(
-                "INSERT OR IGNORE INTO news(day,category,title,body,weight,source,created_at,published_at,level,alert)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (it.get("day") or today_bj(), it.get("category") or "宏观", title[:MAX_LIVE_TITLE],
-                 (it.get("body") or "")[:80], int(it.get("weight") or 5), "live", now_bj(),
-                 it.get("published_at") or now_bj(),
-                 (it.get("level") or ("B" if int(it.get("weight") or 5) >= 8 else "C")),
-                 1 if it.get("alert") else 0),
-            )
             added += cur.rowcount
-            if cur.rowcount and (int(it.get("weight") or 5) >= 8
-                                 or (it.get("level") or "").upper() in ("A", "B")):
-                hits.append((title, it.get("published_at") or "", it.get("body") or ""))
+            if cur.rowcount and (weight >= 8 or level in ("A", "B")):
+                hits.append((title, published, body))
         # 时间兜底：留 90 天；真正生效的是下面的条数上限（LIVE_MAX_ROWS）
-        c.execute("DELETE FROM news WHERE source='live' AND day < date('now','-90 day')"
+        c.execute("DELETE FROM news WHERE source='live' AND deleted_at IS NULL AND day < date('now','-90 day')"
                   " AND NOT EXISTS (SELECT 1 FROM notes t WHERE t.news_id=news.id"
                   " AND t.kind='news' AND t.deleted=0)")
         # 条数上限：超过就删最旧的（收藏的 saved=1 不删；只清 live，报告/公告不受影响）
         extra = c.execute(
-            "SELECT COUNT(*) FROM news WHERE source='live' AND NOT EXISTS"
+            "SELECT COUNT(*) FROM news WHERE source='live' AND deleted_at IS NULL AND NOT EXISTS"
             " (SELECT 1 FROM notes t WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)"
         ).fetchone()[0] - LIVE_MAX_ROWS
         if extra > 0:
             c.execute(
                 "DELETE FROM news WHERE id IN ("
-                " SELECT id FROM news WHERE source='live' AND NOT EXISTS (SELECT 1 FROM notes t"
+                " SELECT id FROM news WHERE source='live' AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM notes t"
                 " WHERE t.news_id=news.id AND t.kind='news' AND t.deleted=0)"
                 " ORDER BY id ASC LIMIT ?)",
                 (int(extra),),
@@ -2333,12 +2526,11 @@ def add_live(items: list[dict]) -> int:
             pass
     return added
 
-
 def _live_filters(day: str | None = None, start: str | None = None,
                   end: str | None = None) -> tuple[str, list]:
     """实时快讯的 WHERE 条件（day 与 start/end 可组合）。"""
-    where = "source='live'"
-    args: list = []
+    where = f"source='live' AND {_tomb_where()}"
+    args: list = [uid()]
     if day:
         where += " AND day=?"
         args.append(day)
@@ -2399,12 +2591,13 @@ def live_stats(day: str | None = None, start: str | None = None,
 def live_days(limit: int = 10) -> list[str]:
     with conn() as c:
         return [r[0] for r in c.execute(
-            "SELECT DISTINCT day FROM news WHERE source='live' ORDER BY day DESC LIMIT ?", (limit,)
+            "SELECT DISTINCT day FROM news WHERE source='live' AND deleted_at IS NULL"
+            " ORDER BY day DESC LIMIT ?", (limit,)
         ).fetchall()]
 
 
 ALERT_WHERE = (
-    "source='live' AND (UPPER(COALESCE(level,''))='A'"
+    "source='live' AND deleted_at IS NULL AND (UPPER(COALESCE(level,''))='A'"
     " OR (UPPER(COALESCE(level,''))='B' AND COALESCE(alert,0)=1))"
 )
 
@@ -2440,9 +2633,9 @@ def set_meta(k: str, v: str) -> None:
 
 
 def get_tag_order(bucket: str) -> list[str]:
-    """标签筛选条的手动顺序（按 持仓/关注 分开存）。不存在的标签自动忽略。"""
+    """标签筛选条的手动顺序（按 持仓/关注 + 账号 分开存）。不存在的标签自动忽略。"""
     try:
-        rows = json.loads(get_meta(f"tag_order:{bucket}", "[]") or "[]")
+        rows = json.loads(_user_meta(f"tag_order:{bucket}") or "[]")
     except Exception:
         return []
     return [str(t) for t in rows if isinstance(t, str) and t]
@@ -2454,17 +2647,21 @@ def set_tag_order(bucket: str, names: list[str]) -> list[str]:
         n = str(n).strip()
         if n and n not in clean:
             clean.append(n[:20])
-    set_meta(f"tag_order:{bucket}", json.dumps(clean[:200], ensure_ascii=False))
+    set_meta(f"tag_order:{bucket}:{uid()}", json.dumps(clean[:200], ensure_ascii=False))
     return clean
 
 
 def toggle_save(nid: int, saved: int = 1) -> dict | None:
     """收藏/取消收藏：只写本人的 notes（收藏状态按 user_id 隔离，公共表 news 不再存 saved）。"""
     with _lock, conn() as c:
-        r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
+        # 软删行不可收藏/取消收藏（收藏记录保留，恢复后原样回来）
+        r = c.execute("SELECT * FROM news WHERE id=? AND deleted_at IS NULL",
+                      (nid,)).fetchone()
         if not r:
             return None
         if saved:
+            c.execute("DELETE FROM news_tomb WHERE user_id=? AND (news_id=? OR title=?)",
+                      (uid(), nid, r["title"] or ""))
             if not c.execute("SELECT 1 FROM notes WHERE news_id=? AND kind='news' AND deleted=0"
                              " AND user_id=?", (nid, uid())).fetchone():
                 _add_saved_note(c, r)
@@ -2477,10 +2674,12 @@ def toggle_save(nid: int, saved: int = 1) -> dict | None:
 
 
 def count_saved() -> int:
+    """收藏数与 list_saved 同口径（join news）：指向已删新闻的孤儿 notes 不计数。"""
     with conn() as c:
         return int(c.execute(
-            "SELECT COUNT(*) FROM notes WHERE kind='news' AND deleted=0 AND news_id IS NOT NULL"
-            " AND user_id=?", (uid(),)).fetchone()[0])
+            "SELECT COUNT(DISTINCT t.news_id) FROM notes t JOIN news n ON n.id=t.news_id"
+            " WHERE t.kind='news' AND t.deleted=0 AND t.user_id=? AND n.deleted_at IS NULL",
+            (uid(),)).fetchone()[0])
 
 
 def list_saved(limit: int = 500) -> list[dict]:
@@ -2488,7 +2687,7 @@ def list_saved(limit: int = 500) -> list[dict]:
     with conn() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT n.* FROM news n JOIN notes t ON t.news_id=n.id"
-            " WHERE t.kind='news' AND t.deleted=0 AND t.user_id=?"
+            " WHERE t.kind='news' AND t.deleted=0 AND t.user_id=? AND n.deleted_at IS NULL"
             " ORDER BY COALESCE(n.published_at, n.created_at, n.day) DESC, n.id DESC LIMIT ?",
             (uid(), limit)
         ).fetchall()]
@@ -2499,7 +2698,8 @@ def list_saved(limit: int = 500) -> list[dict]:
 
 def last_live_at() -> str | None:
     with conn() as c:
-        r = c.execute("SELECT MAX(created_at) FROM news WHERE source='live'").fetchone()
+        r = c.execute("SELECT MAX(created_at) FROM news WHERE source='live'"
+                      " AND deleted_at IS NULL").fetchone()
     return r[0] if r else None
 
 
@@ -2508,29 +2708,40 @@ def add_news(day: str, category: str, title: str, body: str = "", weight: int = 
     with _lock, conn() as c:
         c.execute(
             "INSERT INTO news(day,category,title,body,weight,source,created_at,tag) VALUES(?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(day,category,title) DO UPDATE SET weight=excluded.weight, body=excluded.body, tag=excluded.tag",
+            " ON CONFLICT(day,category,title) DO UPDATE SET weight=excluded.weight, body=excluded.body, tag=excluded.tag"
+            " WHERE news.deleted_at IS NULL",
             (day, category, title, body, weight, source, now_bj(), tag or ""),
         )
         r = c.execute("SELECT * FROM news WHERE day=? AND category=? AND title=?", (day, category, title)).fetchone()
+        if r and not r["deleted_at"]:
+            c.execute("DELETE FROM news_tomb WHERE user_id=? AND (news_id=? OR title=?)",
+                      (uid(), r["id"], title))
     return dict(r)
 
 
-def bulk_delete(kind: str, ids: list, with_notes: bool = False) -> dict:
+def bulk_delete(kind: str, ids: list, with_notes: bool = False,
+                role: str | None = None) -> dict:
     """多选删除：stock=代码，note/news=id。逐条走原来的删除逻辑（含回收站/墓碑）。
 
     with_notes 只对 stock 生效：把「显式关联」这些个股的笔记一起进回收站；
     仅在正文里提到名字、没有关联的笔记保留。
+    deleted 只数真的删到的条目（不存在/重复的 id 不算）。
     """
     n = 0
     notes_removed = 0
+    if not isinstance(ids, (list, tuple)):
+        return {"deleted": 0, "notes_removed": 0}
     for x in ids:
         try:
             if kind == "stock":
+                if get_stock(str(x)) is None:
+                    continue
                 notes_removed += delete_stock(str(x), with_notes=with_notes)
             elif kind == "note":
-                delete_note(int(x))
+                if not delete_note(int(x)):
+                    continue
             elif kind == "news":
-                if not delete_news(int(x)):
+                if not delete_news(int(x), role=role):
                     continue
             else:
                 raise ValueError("未知类型")
@@ -2539,30 +2750,81 @@ def bulk_delete(kind: str, ids: list, with_notes: bool = False) -> dict:
             continue
     return {"deleted": n, "notes_removed": notes_removed}
 
+def _hard_delete_news(c, nid: int) -> None:
+    """彻底删除一条公共新闻行并清理所有人的关联（原 owner 真删的清理逻辑）。
 
-def delete_news(nid: int) -> bool:
-    """真删：实时新闻额外写墓碑，保证下次拉取不会又冒出来。"""
+    只在 owner 从回收站 drop/clear、或回收站过期 purge 时调用（见 trash 一节）；
+    日常 delete_news 一律软删/隐藏，不走这里。
+    """
+    c.execute("DELETE FROM notes WHERE news_id=? AND kind='news' AND deleted=0",
+              (nid,))
+    # 其他 kind 的个人笔记只断链，不删人家的笔记
+    c.execute("UPDATE notes SET news_id=NULL WHERE news_id=? AND kind!='news'",
+              (nid,))
+    c.execute("DELETE FROM news_read WHERE news_id=?", (nid,))
+    c.execute("DELETE FROM stock_live_news WHERE news_id=?", (nid,))
+    c.execute("DELETE FROM news WHERE id=?", (nid,))
+
+
+def delete_news(nid: int, role: str | None = None) -> bool:
+    """删新闻，按角色分口径（news 是公共表，统一软删除策略）：
+
+    - 普通成员（member）：只对自己隐藏（写墓碑按 news_id+title 过滤，
+      见 _tomb_where），公共行和别人的收藏/已读都不动；进本人回收站，
+      恢复即取消隐藏。本人收藏 notes / 个股匹配随隐藏一并清掉（恢复重建）。
+    - 管理员（admin）与主人（owner）：软删公共行——写 deleted_at/deleted_by，
+      全站所有读路径靠 deleted_at IS NULL 过滤（见 _alive_where），行本身
+      不真删、他人的收藏/已读/stock_live_news 都保留，恢复后原样回来；
+      进操作者回收站，payload 带 _soft/_deleted_by 标记。墓碑照写防重拉，
+      add_live 还会按软删标题指纹挡同标题新行。
+    role 由 app 层传（authmu 的角色）；缺省时按 uid 推断：u0001=owner，
+    其余=member，兼容旧调用。已软删的行再删返回 False（不重复进回收站）。
+    """
+    if role is None:
+        role = "owner" if uid() == "u0001" else "member"
+    role = str(role).strip().lower()
+    soft = role in ("owner", "admin")
     with _lock, conn() as c:
         r = c.execute("SELECT * FROM news WHERE id=?", (nid,)).fetchone()
-        if not r:
+        if not r or r["deleted_at"]:
             return False
-        _trash_add(c, "news", r)
-        # 只删本人的「新闻记录」，别人收藏的同一条不能跟着消失
-        c.execute("DELETE FROM notes WHERE news_id=? AND deleted=0 AND user_id=?", (nid, uid()))
-        if (r["source"] or "") == "live":
-            c.execute(
-                "INSERT OR IGNORE INTO news_tomb(hash,title,del_at,user_id) VALUES(?,?,?,?)",
-                (_tomb_hash(r["title"]), (r["title"] or "")[:200], now_bj(), uid()),
-            )
-        c.execute("DELETE FROM news WHERE id=?", (nid,))
+        # payload 只存本人的收藏 notes（恢复重建用）；软删不删任何人的收藏，
+        # 存全员的等于把别人的收藏抄进操作者回收站，没必要。
+        saved_notes = [dict(x) for x in c.execute(
+            "SELECT * FROM notes WHERE news_id=? AND kind='news' AND deleted=0"
+            " AND user_id=?", (nid, uid()))]
+        payload = dict(r)
+        payload["_saved_notes"] = saved_notes
+        ts = now_bj()
+        if soft:
+            payload["_soft"] = True
+            payload["_deleted_by"] = uid()
+            payload["deleted_at"] = ts
+            payload["deleted_by"] = uid()
+        _trash_add(c, "news", payload)
+        # 墓碑：实时新闻防重拉；非实时也写，成员隐藏靠它过滤
+        c.execute(
+            "INSERT INTO news_tomb(hash,title,del_at,user_id,news_id) VALUES(?,?,?,?,?)"
+            " ON CONFLICT(user_id,hash) DO UPDATE SET title=excluded.title,"
+            " del_at=excluded.del_at, news_id=excluded.news_id",
+            (_tomb_hash(r["title"]), r["title"] or "", ts, uid(), nid),
+        )
+        if soft:
+            c.execute("UPDATE news SET deleted_at=?, deleted_by=? WHERE id=?",
+                      (ts, uid(), nid))
+        else:
+            c.execute("DELETE FROM notes WHERE news_id=? AND kind='news' AND deleted=0"
+                      " AND user_id=?", (nid, uid()))
+            c.execute("DELETE FROM stock_live_news WHERE news_id=? AND user_id=?",
+                      (nid, uid()))
         return True
-
 
 def news_days(limit: int = 8) -> list[str]:
     """需关注有内容的日子（实时新闻不算，避免周末空日期）。"""
     with conn() as c:
         return [r[0] for r in c.execute(
-            "SELECT DISTINCT day FROM news WHERE source!='live' ORDER BY day DESC LIMIT ?", (limit,)
+            f"SELECT DISTINCT day FROM news WHERE source!='live' AND {_tomb_where()}"
+            " ORDER BY day DESC LIMIT ?", (uid(), limit)
         ).fetchall()]
 
 
@@ -2573,397 +2835,16 @@ def upcoming_events(days: int = 14) -> list[dict]:
     with conn() as c:
         rows = c.execute(
             "SELECT id, day, title, body, source, tag FROM news"
-            " WHERE source!='live' AND category='日程' AND day>=? AND day<=?"
-            " ORDER BY day ASC, id ASC", (today, end),
+            f" WHERE source!='live' AND category='日程' AND day>=? AND day<=? AND {_tomb_where()}"
+            " ORDER BY day ASC, id ASC", (today, end, uid()),
         ).fetchall()
     return [dict(r) for r in rows]
 
 
-# ---------- 个股红标（新闻/公告命中持仓或关注股） ----------
-def purge_past_events() -> int:
-    """手工日程过了当天自动删除（当天仍显示，第二天起清掉）。"""
-    with _lock, conn() as c:
-        rows = c.execute(
-            "SELECT id FROM news WHERE category='日程' AND source!='live' AND day < ?",
-            (today_bj(),),
-        ).fetchall()
-        for r in rows:
-            c.execute("DELETE FROM news WHERE id=?", (r["id"],))
-    return len(rows)
-
-
-FLAG_KEEP_DAYS = 14    # 红标保留天数（已读也保留，方便个股页回看）
-FLAG_MAX_UNREAD = 8    # 单只股最多同时挂 8 条未读，超出把最早的标为已读，避免刷屏
-FLAG_RED_HOURS = 24    # 红标只算最近 24 小时：和「最新新闻」同一个窗口，看过就白、没消息就不红
-
-# 名称之外的匹配词：ETF 简称、银行习惯简称等（2 字词只在这里显式开，避免「黄金」这类词刷屏）
-FLAG_ALIASES = {
-    "159148": ["石油ETF"],
-    "601398": ["工行"],
-    "601811": ["文轩"],
-    "300014": ["亿纬"],
-}
-
-
-_FULL2HALF = str.maketrans(
-    "ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ",
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+# 个股红标已拆到 store_flags.py（批次4），原位置再导出，接口不变。
+from store_flags import (  # noqa: F401
+    purge_past_events, FLAG_KEEP_DAYS, FLAG_MAX_UNREAD, FLAG_RED_HOURS, FLAG_ALIASES, _FULL2HALF, flag_keywords, FLAG_AGG_RE, _flag_lead, flag_match, stock_codes_in, flag_push, flag_scan, sync_live_news, list_live_news, search_live_recent, list_flags, get_flag, delete_flag, note_content_by_ref, live_news_by_prefix, flag_summary, flag_scan_note, flag_clear_ref, flag_mark_read,
 )
-
-
-def flag_keywords(code: str, name: str) -> set[str]:
-    """一只股的匹配词：全名、去 -W/-U 后缀的主体名、半角全角变体、代码、ETF 前缀、显式别名。"""
-    kw = {name or "", str(code), (name or "").translate(_FULL2HALF)}
-    # 科创板/未盈利标的常带 -W / -U / -UW 后缀，新闻里一般只写主体名
-    base = re.split(r"[-－＿_]", name or "")[0].strip()
-    if base and base != name:
-        kw.add(base)
-    kw |= set(FLAG_ALIASES.get(str(code), []))
-    if re.search(r"ETF", name or "", re.I):
-        head = re.split(r"ETF", name, flags=re.I)[0].strip()
-        if len(head) >= 3:
-            kw.add(head)
-    return {k for k in kw if len(k) >= 2}
-
-
-# ---- 红标匹配的“主位”规则（2026-10-29 用户反馈“没啥消息个股还是红的”后加的）----
-# 汇编/综述类电报一条里塞十几条消息，个股往往在第 8 条才被顺带提一句，点开看不出为什么红。
-# 这类只认标题前 30 字；普通新闻认前 40 字。纯代码命中一律不算（长文里 6 位数字容易撞）。
-FLAG_AGG_RE = re.compile(
-    r"^\s*[【\[]?\s*(?:财联社\s*\d+\s*月\s*\d+\s*日\s*)?"
-    r"(?:新闻精选|早间新闻|晚间新闻|午间新闻|收评|午评|盘前|盘中|收盘|投资日历|"
-    r"涨停分析|跌停分析|竞价看龙头|公告速递|业绩汇总|早知道|复盘|异动|快照)"
-)
-
-
-def _flag_lead(text: str, n: int) -> str:
-    """取标题的“主位区”：去掉【】和「财联社X月X日」前缀后的前 n 个字。"""
-    t = re.sub(r"[【】\[\]]", "", (text or "").strip())
-    t = re.sub(r"^财联社\s*\d+\s*月\s*\d+\s*日\s*", "", t)
-    return t[:n]
-
-
-def flag_match(title: str, code: str, name: str) -> bool:
-    """这条标题算不算这只股的消息：名字要出现在主位区，光有代码不算。"""
-    t = (title or "").strip()
-    if len(t) < 4:
-        return False
-    lead = _flag_lead(t, 30 if FLAG_AGG_RE.match(t) else 40)
-    hay = [lead, lead.translate(_FULL2HALF)]
-    words = {k for k in flag_keywords(code, name) if not k.isdigit()}
-    return any(w and any(w in h for h in hay) for w in words)
-
-
-def stock_codes_in(text: str) -> list[str]:
-    """文本里命中的持仓/关注股代码（按主位规则，汇编类只认开头）。"""
-    t = (text or "").strip()
-    if len(t) < 4:
-        return []
-    with conn() as c:
-        rows = c.execute("SELECT code,name FROM stocks WHERE user_id=? ORDER BY sort",
-                         (uid(),)).fetchall()
-    return [r["code"] for r in rows if flag_match(t, r["code"], r["name"])]
-
-
-def flag_push(items: list[dict]) -> int:
-    """写入红标。items 每项：code/title/kind/source/url/published_at。按 (代码,标题) 去重，只收持仓/关注里的股。"""
-    ts = now_bj()
-    n = 0
-    items = [it for it in (items or []) if isinstance(it, dict)]
-    if not items:
-        return 0
-    with _lock, conn() as c:
-        names = {r["code"]: (r["name"] or "") for r in
-                 c.execute("SELECT code,name FROM stocks WHERE user_id=?", (uid(),))}
-        tomb = {(r["code"], r["title"]) for r in
-                c.execute("SELECT code,title FROM stock_flag_tomb WHERE user_id=?", (uid(),))}
-        for it in items:
-            code = str(it.get("code") or "").strip()
-            title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()
-            if code not in names or len(title) < (1 if it.get("kind") == "note" else 6):
-                continue
-            if (code, title[:300]) in tomb:
-                continue
-            # read=True：直接落成已读（笔记关联个股就是这种，挂在个股消息里但不标红）
-            cur = c.execute(
-                "INSERT OR IGNORE INTO stock_flags(code,name,title,kind,source,url,published_at,created_at,read_at,ref,user_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (code, names[code], title[:300], (str(it.get("kind") or "news"))[:16],
-                 (str(it.get("source") or ""))[:40], (str(it.get("url") or ""))[:400],
-                 (str(it.get("published_at") or ts))[:19], ts,
-                 ts if it.get("read") else None, (str(it.get("ref") or ""))[:64], uid()),
-            )
-            n += cur.rowcount
-        for code in {str(it.get("code") or "").strip() for it in items}:
-            ids = [r["id"] for r in c.execute(
-                "SELECT id FROM stock_flags WHERE code=? AND read_at IS NULL AND user_id=?"
-                " ORDER BY id DESC", (code, uid())
-            ).fetchall()]
-            for fid in ids[FLAG_MAX_UNREAD:]:
-                c.execute("UPDATE stock_flags SET read_at=? WHERE id=? AND user_id=?",
-                          (ts, fid, uid()))
-        cutoff = (datetime.now(BJ) - timedelta(days=FLAG_KEEP_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
-        # 笔记关联是对个股的长期标注，不随红标一起过期
-        c.execute("DELETE FROM stock_flags WHERE created_at < ? AND kind != 'note' AND user_id=?",
-                  (cutoff, uid()))
-    return n
-
-
-def flag_scan(text: str, source: str = "", kind: str = "news", published_at: str | None = None,
-              title: str | None = None, url: str = "") -> int:
-    """把一段新闻/公告文本匹配到个股并写红标；title 只作展示，匹配用全文。"""
-    body = text or ""
-    codes = stock_codes_in(body)
-    if not codes:
-        return 0
-    shown = (title or body).strip()
-    return flag_push([
-        {"code": code, "title": shown, "kind": kind, "source": source,
-         "url": url, "published_at": published_at} for code in codes
-    ])
-
-
-def sync_live_news(hours: int = 2) -> int:
-    """把近 N 小时（默认 2h）的实时新闻匹配到持仓/关注股，写进 stock_live_news。
-
-    个股详情页的「公司 · 消息」只读这张表：不再回查笔记 / 日报 / 历史新闻，
-    就是「最近两小时、跟这只股有关的实时快讯」。后台每小时刷一次。
-    """
-    h = max(1, int(hours or 2))
-    since = (datetime.now(BJ) - timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S")
-    with conn() as c:
-        stocks = [(r["code"], r["name"] or "") for r in
-                  c.execute("SELECT code,name FROM stocks WHERE user_id=?", (uid(),))]
-        rows = c.execute(
-            "SELECT id,title,published_at,created_at FROM news"
-            " WHERE source='live' AND COALESCE(NULLIF(published_at,''),created_at) >= ?",
-            (since,),
-        ).fetchall()
-    if not stocks or not rows:
-        return 0
-    kws = [(code, name) for code, name in stocks]
-    ts = now_bj()
-    added = 0
-    with _lock, conn() as c:
-        for r in rows:
-            title = (r["title"] or "").strip()
-            if len(title) < 4:
-                continue
-            pub = (r["published_at"] or r["created_at"] or "")[:16]
-            for code, name in kws:
-                # 主位规则：汇编类只认标题开头，纯代码命中不算（见 flag_match）
-                if not flag_match(title, code, name):
-                    continue
-                n = c.execute(
-                    "INSERT OR IGNORE INTO stock_live_news(code,name,news_id,title,published_at,created_at)"
-                    " VALUES(?,?,?,?,?,?)",
-                    (code, name, int(r["id"]), title[:300], pub, ts),
-                ).rowcount
-                added += n
-        # 页面只需要近 2h；留 1 天方便跨小时回看和排查
-        cutoff = (datetime.now(BJ) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
-        c.execute("DELETE FROM stock_live_news WHERE published_at < ?", (cutoff,))
-        # 匹配规则改过之后，把不合规的旧行和已不在持仓/关注里的股清掉
-        valid = {code for code, _ in kws}
-        for old in c.execute("SELECT id,code,name,title FROM stock_live_news").fetchall():
-            if old["code"] not in valid or not flag_match(old["title"] or "", old["code"], old["name"]):
-                c.execute("DELETE FROM stock_live_news WHERE id=?", (old["id"],))
-    # 每小时这一轮同时上红标（用户要求：个股每小时检索一次，有相关消息就标红）
-    # 以 stock_live_news 里近 N 小时的命中为准，保证「个股消息有几条，名字就红」
-    try:
-        with conn() as c:
-            pairs = c.execute(
-                "SELECT code,title,published_at FROM stock_live_news WHERE published_at >= ?",
-                (since[:16],),
-            ).fetchall()
-        flag_push([{"code": r["code"], "title": r["title"], "kind": "news",
-                    "source": "实时新闻", "published_at": r["published_at"]} for r in pairs])
-    except Exception as e:  # 红标失败不影响个股消息
-        log.warning("flag push from live news failed: %s", e)
-    return added
-
-
-def list_live_news(code: str, hours: int = 2, limit: int = 20) -> list[dict]:
-    """个股详情「公司 · 消息」：只返回近 N 小时的实时新闻（不含笔记/日报/公告）。"""
-    h = max(1, int(hours or 2))
-    since = (datetime.now(BJ) - timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
-    with conn() as c:
-        rows = c.execute(
-            "SELECT news_id,title,published_at FROM stock_live_news"
-            " WHERE code=? AND published_at >= ?"
-            " ORDER BY published_at DESC, news_id DESC LIMIT ?",
-            (str(code), since, max(1, min(int(limit or 20), 50))),
-        ).fetchall()
-    return [{"id": r["news_id"], "title": r["title"], "published_at": r["published_at"],
-             "kind": "news", "source": "实时新闻"} for r in rows]
-
-
-def search_live_recent(terms: list[str], hours: int = 24, limit: int = 20) -> list[dict]:
-    """在近 N 小时实时新闻标题里匹配一组关键词（ETF 名称 + 前十大成分股名）。
-
-    ETF 详情「最新新闻」用：不依赖 stock_live_news（未关注的 ETF 没有后台扫描），
-    直接扫新闻库，返回命中的标题和命中的词。
-    """
-    cleaned = []
-    for t in terms or []:
-        t = str(t or "").strip()
-        if len(t) >= 2 and t not in cleaned:
-            cleaned.append(t)
-    if not cleaned:
-        return []
-    h = max(1, min(int(hours or 24), 72))
-    since = (datetime.now(BJ) - timedelta(hours=h)).strftime("%Y-%m-%d %H:%M")
-    with conn() as c:
-        rows = c.execute(
-            "SELECT id,title,published_at FROM news WHERE source='live' AND published_at>=?"
-            " ORDER BY published_at DESC, id DESC LIMIT 3000",
-            (since,),
-        ).fetchall()
-    out, seen = [], set()
-    cap = max(1, min(int(limit or 20), 50))
-    for r in rows:
-        title = r["title"] or ""
-        hit = next((t for t in cleaned if t in title), "")
-        if not hit:
-            continue
-        key = (title, r["published_at"])
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append({"id": r["id"], "title": title, "published_at": r["published_at"],
-                    "kind": "news", "source": "实时新闻", "match": hit})
-        if len(out) >= cap:
-            break
-    return out
-
-
-def list_flags(code: str | None = None, unread_only: bool = True, limit: int = 200) -> list[dict]:
-    sql = "SELECT * FROM stock_flags WHERE user_id=?"
-    args: list = [uid()]
-    if code:
-        sql += " AND code=?"
-        args.append(str(code))
-    if unread_only:
-        sql += " AND read_at IS NULL"
-    sql += " ORDER BY COALESCE(NULLIF(published_at,''), created_at) DESC, id DESC LIMIT ?"
-    args.append(int(limit))
-    with conn() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
-
-
-def get_flag(fid: int) -> dict | None:
-    with conn() as c:
-        r = c.execute("SELECT * FROM stock_flags WHERE id=? AND user_id=?",
-                      (int(fid), uid())).fetchone()
-    return dict(r) if r else None
-
-
-def delete_flag(fid: int) -> bool:
-    """删除一条个股消息红标，并写墓碑，防止定时任务下次又扫回来。"""
-    with _lock, conn() as c:
-        r = c.execute("SELECT * FROM stock_flags WHERE id=? AND user_id=?",
-                      (int(fid), uid())).fetchone()
-        if not r:
-            return False
-        c.execute("DELETE FROM stock_flags WHERE id=? AND user_id=?", (int(fid), uid()))
-        c.execute(
-            "INSERT OR REPLACE INTO stock_flag_tomb(code,title,del_at,user_id) VALUES(?,?,?,?)",
-            (r["code"], r["title"], now_bj(), uid()),
-        )
-        cutoff = (datetime.now(BJ) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
-        c.execute("DELETE FROM stock_flag_tomb WHERE del_at < ? AND user_id=?", (cutoff, uid()))
-        return True
-
-
-def note_content_by_ref(ref: str) -> str:
-    """笔记关联产生的红标：用 ref=note:<id> 取回完整正文。"""
-    m = re.match(r"note:(\d+)$", (ref or "").strip())
-    if not m:
-        return ""
-    with conn() as c:
-        r = c.execute("SELECT content FROM notes WHERE id=? AND user_id=?",
-                      (int(m.group(1)), uid())).fetchone()
-    return (r["content"] or "").strip() if r else ""
-
-
-def live_news_by_prefix(prefix: str) -> dict | None:
-    """实时新闻红标的标题被截到 300 字，用它反查新闻库里的完整正文。"""
-    p = re.sub(r"\s+", " ", (prefix or "")).strip()
-    if len(p) < 10:
-        return None
-    like = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    with conn() as c:
-        r = c.execute(
-            "SELECT title, published_at, category FROM news"
-            " WHERE source='live' AND title LIKE ? ESCAPE '\\'"
-            " ORDER BY id DESC LIMIT 1",
-            (like,),
-        ).fetchone()
-    return dict(r) if r else None
-
-
-def flag_summary(hours: int = FLAG_RED_HOURS) -> dict:
-    """未读红标汇总：{代码: {n, name, title(最新一条), last, kind}}，给 /board 用。
-
-    只统计最近 hours 小时（默认 24h）的未读红标——和个股「最新新闻」同一个窗口，
-    避免出现“最新新闻空的、名字还红着”。更早的红标仍留在库里，方便个股页回看。
-    """
-    since = (datetime.now(BJ) - timedelta(hours=max(1, int(hours or FLAG_RED_HOURS)))).strftime("%Y-%m-%d %H:%M")
-    out: dict[str, dict] = {}
-    with conn() as c:
-        rows = c.execute(
-            "SELECT code,name,title,kind,published_at,created_at FROM stock_flags"
-            " WHERE read_at IS NULL AND user_id=? AND COALESCE(NULLIF(published_at,''), created_at) >= ?"
-            " ORDER BY COALESCE(NULLIF(published_at,''), created_at) DESC, id DESC",
-            (uid(), since),
-        ).fetchall()
-    for r in rows:
-        d = out.setdefault(r["code"], {"n": 0, "name": r["name"] or "", "title": "", "last": "", "kind": r["kind"]})
-        d["n"] += 1
-        if not d["title"]:
-            d["title"] = r["title"]
-            d["last"] = r["published_at"] or r["created_at"]
-    return out
-
-
-def flag_scan_note(nid: int, content: str, stock_code: str | None = None,
-                   created_at: str | None = None) -> int:
-    """笔记只在「显式关联了个股」时，在那只股的消息列表里挂一条「笔记」。
-
-    - 不再按正文关键词自动匹配个股（持仓/关注只吃新闻库 + 三次定时任务的报告）；
-    - 写入即已读 read_at，所以不会标红、不计入 📰 未读数；
-    - ref=note:<id>，改笔记/删笔记时先按 ref 清掉旧的重建。
-    """
-    code = str(stock_code or "").strip()
-    if not code:
-        return 0
-    text = re.sub(r"\s+", " ", (content or "")).strip()
-    if not text:
-        return 0
-    return flag_push([{
-        "code": code, "title": text[:160], "kind": "note", "source": "笔记",
-        "published_at": (created_at or now_bj())[:16], "ref": f"note:{nid}", "read": True,
-    }])
-
-
-def flag_clear_ref(ref: str) -> int:
-    with _lock, conn() as c:
-        return c.execute("DELETE FROM stock_flags WHERE ref=? AND user_id=?",
-                         (str(ref), uid())).rowcount
-
-
-def flag_mark_read(codes: list | None = None, ids: list | None = None) -> int:
-    """标已读（颜色恢复）；按代码或按条目 id。"""
-    ts = now_bj()
-    n = 0
-    with _lock, conn() as c:
-        for code in codes or []:
-            n += c.execute("UPDATE stock_flags SET read_at=? WHERE code=? AND read_at IS NULL"
-                           " AND user_id=?", (ts, str(code), uid())).rowcount
-        for fid in ids or []:
-            n += c.execute("UPDATE stock_flags SET read_at=? WHERE id=? AND read_at IS NULL"
-                           " AND user_id=?", (ts, int(fid), uid())).rowcount
-    return n
 
 
 # ---------- 回收站 ----------
@@ -2997,9 +2878,56 @@ def _trash_add(c, kind: str, row) -> None:
     )
 
 
+def _trash_payload_soft_news(payload: str) -> int | None:
+    """回收站条目若是软删新闻，返回其 news id，否则 None。"""
+    try:
+        d = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(d, dict) and d.get("_soft") and d.get("id") is not None:
+        try:
+            return int(d["id"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _maybe_hard_delete_soft(c, payload: str) -> None:
+    """owner 永久丢弃回收站里的软删新闻时，连公共行一起彻底删除。
+
+    只认当前仍处于软删状态的行：行已被恢复（deleted_at 为空）时只丢
+    回收站条目，绝不误删一条活新闻。admin/member 调用方不走这里，
+    他们 drop/clear/过期只删自己的回收站条目，软删行保留（仍不可见）。
+    """
+    nid = _trash_payload_soft_news(payload)
+    if nid is None:
+        return
+    row = c.execute("SELECT deleted_at FROM news WHERE id=?", (nid,)).fetchone()
+    if row and row["deleted_at"]:
+        _hard_delete_news(c, nid)
+
+
 def purge_trash(days: int = TRASH_DAYS) -> int:
+    # A-34 核查：trash.deleted_at 由 _trash_add 以 UTC 写入（_utc_now），
+    # 这里 cutoff 同样按 UTC 算、字符串同格式直接比较，边界就是精确的
+    # days*24 小时，与时区无关——不需要（也不能）换成北京时间字符串，
+    # 否则会整体偏移 8 小时。北京时间只影响前端展示，不影响过期判定。
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
     with _lock, conn() as c:
+        if uid() == "u0001":
+            # owner 的过期软删新闻：回收站条目过期即彻底删除公共行
+            for r in c.execute(
+                    "SELECT payload FROM trash WHERE deleted_at < ? AND kind='news'"
+                    " AND user_id=?", (cutoff, uid())).fetchall():
+                _maybe_hard_delete_soft(c, r["payload"])
+            # admin 软删的新闻只进 admin 回收站，owner 没有对应条目：
+            # 按 news.deleted_at（北京时间文本）做过期 sweep，超期彻底删除，
+            # 避免软删行长期留存（大厂回收站过期清理口径）。
+            bj_cutoff = (datetime.now(BJ) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+            for r in c.execute(
+                    "SELECT id FROM news WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+                    (bj_cutoff,)).fetchall():
+                _hard_delete_news(c, int(r["id"]))
         # 想法里的笔记只能由用户手动永久删除/清空，回收站里也不自动过期
         cur = c.execute(
             "DELETE FROM trash WHERE deleted_at < ? AND kind != 'note' AND user_id=?", (cutoff, uid())
@@ -3010,17 +2938,43 @@ def purge_trash(days: int = TRASH_DAYS) -> int:
 def list_trash(days: int = TRASH_DAYS) -> list[dict]:
     purge_trash(days)
     with conn() as c:
-        rows = c.execute("SELECT id,kind,title,deleted_at FROM trash WHERE user_id=?"
+        rows = c.execute("SELECT id,kind,title,payload,deleted_at FROM trash WHERE user_id=?"
                          " ORDER BY deleted_at DESC, id DESC", (uid(),)).fetchall()
     out = []
     for r in rows:
-        d = dict(r)
+        d = {k: r[k] for k in ("id", "kind", "title", "deleted_at")}
         d["kind_label"] = TRASH_KIND.get(d["kind"], d["kind"])
+        try:
+            payload = json.loads(r["payload"])
+        except (TypeError, ValueError):
+            payload = {}
+        if isinstance(payload, dict):
+            deleted_by = payload.get("_deleted_by") or payload.get("deleted_by")
+            if deleted_by:
+                d["deleted_by"] = deleted_by
+            if payload.get("_soft"):
+                d["soft"] = True
         out.append(d)
     return out
 
 
 def restore_trash(tid: int) -> dict | None:
+    """从回收站恢复。绝不覆盖现有行：
+
+    - 笔记是软删：原行还在就只取消 deleted（不拿旧 payload 盖掉现内容）。
+    - 新闻公共行还在（成员隐藏 / 他人重加了同标题）：只取消本人隐藏，
+      现有正文原样保留；行真没了才按 payload 插回，并重建收藏 notes。
+    - 软删新闻（payload 带 _soft）：清 deleted_at/deleted_by 并删本人墓碑，
+      全站重新可见，删除时保留的收藏/已读原样回来。只有软删操作者本人
+      （或 owner）能这样恢复；成员的隐藏条目恢复只取消本人隐藏，不撤销
+      别人的软删。隐藏条目对应的行已被彻底删除时不插回（那是 owner 的
+      永久删除，成员恢复不能把它复活），只清墓碑、消费条目。
+    - 个股/日报的业务唯一键（user+code / user+day+kind）已被新行占用：
+      冲突，回收站条目保留，返回 ok=False + conflict=True 让用户自己处理。
+    - 仅 id 被占用：去掉 id 作为新行插入。
+    payload 里的列名按目标表实际列过滤，user_id 强制为本人（新闻除外，
+    它是公共表；其收藏 notes 按各自原 user_id 重建）。
+    """
     with _lock, conn() as c:
         r = c.execute("SELECT * FROM trash WHERE id=? AND user_id=?", (tid, uid())).fetchone()
         if not r:
@@ -3029,33 +2983,133 @@ def restore_trash(tid: int) -> dict | None:
         table = TRASH_TABLE.get(kind)
         if not table:
             return None
-        d = json.loads(r["payload"])
-        cols = list(d.keys())
-        vals = [d[k] for k in cols]
-        sql = f"INSERT OR REPLACE INTO {table}({','.join(cols)}) VALUES({','.join(['?'] * len(cols))})"
         try:
-            c.execute(sql, vals)
-        except sqlite3.IntegrityError:
-            # 主键/唯一键撞了：去掉 id 重来，已有的就不覆盖
-            if "id" not in cols:
-                raise
-            cols2 = [k for k in cols if k != "id"]
-            sql2 = f"INSERT OR IGNORE INTO {table}({','.join(cols2)}) VALUES({','.join(['?'] * len(cols2))})"
-            c.execute(sql2, [d[k] for k in cols2])
+            d = json.loads(r["payload"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(d, dict):
+            return None
+        saved_notes = d.pop("_saved_notes", []) if kind == "news" else []
+        soft = bool(d.pop("_soft", False)) if kind == "news" else False
+        d.pop("_deleted_by", None)
         if kind == "news":
-            c.execute("DELETE FROM news_tomb WHERE hash=? AND user_id=?",
-                      (_tomb_hash(d.get("title") or ""), uid()))
+            # 插回时必须是活行：payload 里存的是软删时刻的 deleted_at/by
+            d["deleted_at"] = None
+            d["deleted_by"] = None
+        table_cols = [x["name"] for x in c.execute(f'PRAGMA table_info("{table}")')]
+        cols = [k for k in d.keys() if k in table_cols]
+        if "user_id" in table_cols and kind != "news":
+            d["user_id"] = uid()
+            if "user_id" not in cols:
+                cols.append("user_id")
+
+        def _insert(use_cols):
+            sql = (f"INSERT INTO {table}({','.join(use_cols)})"
+                   f" VALUES({','.join(['?'] * len(use_cols))})")
+            return c.execute(sql, [d[k] for k in use_cols]).lastrowid
+
+        def _conflict():
+            return {"ok": False, "conflict": True, "kind": kind, "title": r["title"]}
+
+        news_id = None
+        if kind == "note" and d.get("id") is not None:
+            cur = c.execute("SELECT id,deleted FROM notes WHERE id=? AND user_id=?",
+                            (d["id"], uid())).fetchone()
+            if cur:
+                c.execute("UPDATE notes SET deleted=0, updated_at=? WHERE id=? AND user_id=?",
+                          (now_bj(), d["id"], uid()))
+                c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid()))
+                return {"ok": True, "kind": kind, "title": r["title"]}
+        if kind == "stock":
+            if c.execute("SELECT 1 FROM stocks WHERE code=? AND user_id=?",
+                         (d.get("code"), uid())).fetchone():
+                return _conflict()
+        if kind == "report":
+            if c.execute("SELECT 1 FROM reports WHERE day=? AND kind=? AND user_id=?",
+                         (d.get("day"), d.get("kind"), uid())).fetchone():
+                return _conflict()
+        if kind == "news":
+            existing = None
+            if d.get("id") is not None:
+                existing = c.execute("SELECT id,deleted_at,deleted_by FROM news WHERE id=?",
+                                     (d["id"],)).fetchone()
+            if not existing:
+                existing = c.execute(
+                    "SELECT id,deleted_at,deleted_by FROM news"
+                    " WHERE day=? AND category=? AND title=?",
+                    (d.get("day"), d.get("category"), d.get("title"))).fetchone()
+            if existing:
+                news_id = int(existing["id"])
+                if existing["deleted_at"] and soft and (
+                        existing["deleted_by"] == uid() or uid() == "u0001"):
+                    c.execute("UPDATE news SET deleted_at=NULL, deleted_by=NULL"
+                              " WHERE id=?", (news_id,))
+            elif not soft and uid() != "u0001":
+                # 隐藏条目 + 行已彻底删除：不复活，只清本人墓碑（见 docstring）
+                c.execute("DELETE FROM news_tomb WHERE user_id=?"
+                          " AND (news_id=? OR hash=? OR title=?)",
+                          (uid(), d.get("id"), _tomb_hash(d.get("title") or ""),
+                           d.get("title") or ""))
+                c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid()))
+                return {"ok": True, "kind": kind, "title": r["title"]}
+        if news_id is None:
+            try:
+                news_id = _insert(cols)
+            except sqlite3.IntegrityError:
+                # 只剩 id 撞车一种可能（业务键上面已查过）：去掉 id 重插
+                if "id" not in cols:
+                    return _conflict()
+                try:
+                    news_id = _insert([k for k in cols if k != "id"])
+                except sqlite3.IntegrityError:
+                    return _conflict()
+        if kind == "news":
+            c.execute("DELETE FROM news_tomb WHERE user_id=? AND (news_id=? OR hash=? OR title=?)",
+                      (uid(), news_id, _tomb_hash(d.get("title") or ""), d.get("title") or ""))
+            # 重建删除时连带清掉的收藏 notes（已有的不重复建）
+            note_cols = [x["name"] for x in c.execute('PRAGMA table_info("notes")')]
+            for sn in saved_notes if isinstance(saved_notes, list) else []:
+                if not isinstance(sn, dict):
+                    continue
+                sn = dict(sn)
+                sn["news_id"] = news_id
+                sn["deleted"] = 0
+                if c.execute("SELECT 1 FROM notes WHERE news_id=? AND kind='news'"
+                             " AND deleted=0 AND user_id=?",
+                             (news_id, sn.get("user_id") or uid())).fetchone():
+                    continue
+                use = [k for k in sn.keys() if k in note_cols and k != "id"]
+                if use:
+                    c.execute(f"INSERT INTO notes({','.join(use)})"
+                              f" VALUES({','.join(['?'] * len(use))})",
+                              [sn[k] for k in use])
         c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid()))
     return {"ok": True, "kind": kind, "title": r["title"]}
 
-
 def drop_trash(tid: int) -> bool:
+    """永久丢弃一条回收站条目。
+
+    owner 丢弃软删新闻 = 彻底删除公共行（连带清理收藏/已读/live）；
+    admin/member 只删自己的条目，软删行保留、仍全站不可见。
+    """
     with _lock, conn() as c:
-        return c.execute("DELETE FROM trash WHERE id=? AND user_id=?", (tid, uid())).rowcount > 0
+        r = c.execute("SELECT kind,payload FROM trash WHERE id=? AND user_id=?",
+                      (tid, uid())).fetchone()
+        if not r:
+            return False
+        if uid() == "u0001" and r["kind"] == "news":
+            _maybe_hard_delete_soft(c, r["payload"])
+        return c.execute("DELETE FROM trash WHERE id=? AND user_id=?",
+                         (tid, uid())).rowcount > 0
 
 
 def clear_trash() -> int:
+    """清空本人回收站；owner 清空时其中的软删新闻一并彻底删除（同 drop）。"""
     with _lock, conn() as c:
+        if uid() == "u0001":
+            for r in c.execute("SELECT payload FROM trash WHERE kind='news'"
+                               " AND user_id=?", (uid(),)).fetchall():
+                _maybe_hard_delete_soft(c, r["payload"])
         return c.execute("DELETE FROM trash WHERE user_id=?", (uid(),)).rowcount
 
 
@@ -3148,7 +3202,7 @@ def work_del_type(tid: int) -> int:
 
 
 def _wk_days(raw) -> list:
-    """把「周几」读成 [1..7]；空数组 = 不重复（每天）。"""
+    """把「周几」读成 [1..7]；空/非法 = 不重复（不是每天）。"""
     try:
         ds = json.loads(raw) if isinstance(raw, str) else list(raw or [])
     except Exception:
@@ -3169,14 +3223,24 @@ def _wk_roll(c, ahead: int = 35) -> None:
     规则行 = days 非空且 head=0；由它铺出来的条目 head 指向规则行。
     滚动窗口：今天 … +35 天，每次读列表都往后补齐一次，所以不用定时任务。"""
     today = today_bj()[:10]
-    # 「晚点 10 分钟」只算当天这一条：过了一天就作废，别让昨天的推迟把明天的提醒也推后
-    c.execute("UPDATE work_tasks SET snooze_at='' WHERE snooze_at<>'' AND substr(snooze_at,1,10)<>?"
+    # 「晚点 10 分钟」只算当天这一条：过了那天就作废；预设的未来推迟不能清
+    c.execute("UPDATE work_tasks SET snooze_at='' WHERE snooze_at<>'' AND substr(snooze_at,1,10)<?"
               " AND user_id=?", (today, uid()))
     t0 = datetime.strptime(today, "%Y-%m-%d").date()
     span = [(t0 + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(0, ahead + 1)]
-    rules = [dict(r) for r in c.execute(
-        "SELECT id,type_id,title,note,due_at,done,days FROM work_tasks"
-        " WHERE head=0 AND days<>'[]' AND user_id=?", (uid(),))]
+    rules = []
+    for r in c.execute(
+            "SELECT id,type_id,title,note,due_at,done,days FROM work_tasks"
+            " WHERE head=0 AND days IS NOT NULL AND days NOT IN ('','[]') AND user_id=?",
+            (uid(),)):
+        d = dict(r)
+        d["_days"] = _wk_days(d["days"])
+        if not d["_days"]:
+            # days 是脏数据（''/非法 JSON/越界）：不展开，更不能当「每天」铺 36 条；
+            # 它之前铺出来的未来条目按规则已失效清掉（alive 里不含它）
+            log.warning("work_tasks %s 的重复 days 不合法（%r），不展开", d["id"], d["days"])
+            continue
+        rules.append(d)
     alive = {int(r["id"]) for r in rules}
     # 规则行被删掉后，它铺出来的未来条目（还没做的）跟着清掉
     for row in c.execute("SELECT id,head FROM work_tasks WHERE head>0 AND done=0"
@@ -3184,8 +3248,8 @@ def _wk_roll(c, ahead: int = 35) -> None:
         if int(row["head"]) not in alive:
             c.execute("DELETE FROM work_tasks WHERE id=? AND user_id=?", (row["id"], uid()))
     for r in rules:
-        days = _wk_days(r["days"])
-        want = [d for d in span if not days or ((datetime.strptime(d, "%Y-%m-%d").weekday() + 1) in days)]
+        days = r["_days"]
+        want = [d for d in span if (datetime.strptime(d, "%Y-%m-%d").weekday() + 1) in days]
         have = {str(x["due_at"])[:10]: x for x in c.execute(
             "SELECT id,due_at FROM work_tasks WHERE head=? AND done=0 AND substr(due_at,1,10)>=?"
             " AND user_id=?", (r["id"], today, uid()))}
@@ -3209,16 +3273,51 @@ def _wk_roll(c, ahead: int = 35) -> None:
                        now_bj(), r["id"], uid()))
 
 
+def _nice_due(v) -> str:
+    """due_at 校验：YYYY-MM-DD HH:MM（可带秒，截到分钟），且是真实日期时间。"""
+    due = str(v or "").strip().replace("T", " ")[:16]
+    try:
+        datetime.strptime(due, "%Y-%m-%d %H:%M")
+    except ValueError:
+        raise ValueError("时间格式要 YYYY-MM-DD HH:MM")
+    return due
+
+
+def _valid_days(days) -> list:
+    """重复周几校验：必须是数组、元素是 1..7；非法直接报错，不静默改口径。"""
+    if days is None:
+        return []
+    if not isinstance(days, (list, tuple)):
+        raise ValueError("重复日需为数组")
+    out = set()
+    for x in days:
+        try:
+            n = int(x)
+        except (TypeError, ValueError):
+            raise ValueError("重复日只能是周一到周日")
+        if isinstance(x, bool) or n < 1 or n > 7:
+            raise ValueError("重复日只能是周一到周日")
+        out.add(n)
+    return sorted(out)
+
+
 def work_add_task(type_id: int, title: str, note: str, due_at: str, days=None) -> dict:
-    title = (title or "").strip()[:120]
+    title = str(title or "").strip()[:120]
     if not title:
         raise ValueError("内容不能为空")
-    due_at = (due_at or "").strip()[:16]
-    ds = _wk_days(days)
+    due_at = _nice_due(due_at)
+    ds = _valid_days(days)
+    try:
+        type_id = int(type_id)
+    except (TypeError, ValueError):
+        raise ValueError("没有这个类型")
     with _lock, conn() as c:
+        if not c.execute("SELECT 1 FROM work_types WHERE id=? AND user_id=?",
+                         (type_id, uid())).fetchone():
+            raise ValueError("没有这个类型")
         c.execute("INSERT INTO work_tasks(type_id,title,note,due_at,done,created_at,sort,days,head,user_id)"
                   " VALUES(?,?,?,?,0,?,0,?,0,?)",
-                  (type_id, title, (note or "")[:200], due_at, now_bj(), json.dumps(ds), uid()))
+                  (type_id, title, str(note or "")[:200], due_at, now_bj(), json.dumps(ds), uid()))
         rid = c.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         if ds:
             _wk_roll(c)
@@ -3228,6 +3327,21 @@ def work_add_task(type_id: int, title: str, note: str, due_at: str, days=None) -
 def work_update_task(tid: int, fields: dict) -> bool:
     allow = {"title", "note", "due_at", "type_id", "done", "notified_at", "snooze_at"}
     patch = {k: v for k, v in (fields or {}).items() if k in allow}
+    if "title" in patch:
+        patch["title"] = str(patch["title"] or "").strip()[:120]
+        if not patch["title"]:
+            raise ValueError("内容不能为空")
+    if "note" in patch:
+        patch["note"] = str(patch["note"] or "")[:200]
+    if "due_at" in patch:
+        patch["due_at"] = _nice_due(patch["due_at"])
+    if "snooze_at" in patch and patch["snooze_at"]:
+        patch["snooze_at"] = _nice_due(patch["snooze_at"])
+    if "type_id" in patch:
+        try:
+            patch["type_id"] = int(patch["type_id"])
+        except (TypeError, ValueError):
+            raise ValueError("没有这个类型")
     if "done" in patch:
         patch["done_at"] = now_bj() if patch["done"] else ""
     # 改期了就要能再提醒一次：旧时间点已经通知过，不清掉的话新时间永远不响
@@ -3236,7 +3350,7 @@ def work_update_task(tid: int, fields: dict) -> bool:
     # 推迟这一次也要能再响一次；而 due_at 本身不动，重复规则不会连带被改
     if "snooze_at" in patch and "notified_at" not in patch:
         patch["notified_at"] = ""
-    ds = _wk_days(fields.get("days")) if "days" in (fields or {}) else None
+    ds = _valid_days(fields.get("days")) if "days" in (fields or {}) else None
     if not patch and ds is None:
         return False
     with _lock, conn() as c:
@@ -3244,6 +3358,10 @@ def work_update_task(tid: int, fields: dict) -> bool:
                         (tid, uid())).fetchone()
         if not cur:
             return False
+        if "type_id" in patch and not c.execute(
+                "SELECT 1 FROM work_types WHERE id=? AND user_id=?",
+                (patch["type_id"], uid())).fetchone():
+            raise ValueError("没有这个类型")
         head = int(cur["head"] or 0)
         rule_id = head or tid                       # 改条目就是改整组：落到规则行上
         ok = True
@@ -3446,7 +3564,7 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
             d["modes"] = []
         types[int(d["id"])] = d
     rosters = []
-    for r in c.execute("SELECT id,name,pattern,start_date,effective_from,end_date"
+    for r in c.execute("SELECT id,name,pattern,start_date,effective_from,end_date,days"
                        " FROM shift_rosters WHERE user_id=? ORDER BY effective_from, id", (uid(),)):
         d = dict(r)
         d["end_date"] = (d.get("end_date") or "")[:10] or None
@@ -3454,6 +3572,11 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
             d["pattern"] = [int(x) for x in json.loads(d.get("pattern") or "[]")]
         except ValueError:
             d["pattern"] = []
+        try:
+            rd = sorted({int(x) for x in json.loads(d.get("days") or "[]")})
+            d["days"] = rd if rd and all(1 <= x <= 7 for x in rd) else None
+        except (TypeError, ValueError):
+            d["days"] = None
         rosters.append(d)
     overrides = {r["day"]: int(r["shift_id"] or 0)
                  for r in c.execute("SELECT day,shift_id FROM shift_overrides WHERE user_id=?",
@@ -3477,7 +3600,11 @@ def _shift_min_map(c: sqlite3.Connection, days: list[str]) -> dict:
                 if str(r["effective_from"])[:10] <= day and (not r["end_date"] or r["end_date"] >= day):
                     roster = r                      # 已按 effective_from 升序，取最后一个
             sid = 0
-            if roster and roster["pattern"]:
+            # 在岗日：轮转表设了 days 就只在这些周几排班（与前端/_ai_shift_ahead 同口径），
+            # 手调覆盖在上面已优先处理，不受在岗日限制
+            if roster and roster["pattern"] and (
+                    not roster.get("days")
+                    or datetime.strptime(day, "%Y-%m-%d").isoweekday() in roster["days"]):
                 off = (datetime.strptime(day, "%Y-%m-%d") - datetime.strptime(str(roster["start_date"])[:10], "%Y-%m-%d")).days
                 sid = int(roster["pattern"][off % len(roster["pattern"])]) or 0
             t = types.get(sid)
@@ -3513,6 +3640,11 @@ def work_overview(start: str, end: str, mode_id: int | None = None,
     start = str(start or "").strip()[:10]
     end = str(end or "").strip()[:10]
     if not _OV_DAY.match(start) or not _OV_DAY.match(end):
+        raise ValueError("日期要 YYYY-MM-DD")
+    try:
+        date.fromisoformat(start)
+        date.fromisoformat(end)
+    except ValueError:
         raise ValueError("日期要 YYYY-MM-DD")
     if start > end:
         start, end = end, start
@@ -3669,6 +3801,8 @@ def focus_list() -> dict:
 def _clean_steps(steps: list) -> list[tuple]:
     clean: list[tuple] = []
     for s in (steps or []):
+        if not isinstance(s, dict):
+            raise ValueError("步骤格式不对")
         title = str(s.get("title") or "").strip()[:60]
         if not title:
             continue
@@ -3693,9 +3827,7 @@ def _clean_steps(steps: list) -> list[tuple]:
 
 def focus_step_done_list(day: str, days: int = 3) -> dict:
     """某一天（以及往后 days 天内含当天）已勾掉的步骤。跨午夜的步骤会落在次日，所以多取几天。"""
-    day = str(day or "").strip()
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
-        raise ValueError("日期要用 YYYY-MM-DD")
+    day = _nice_day(day)
     end = day
     try:
         d = date.fromisoformat(day) + timedelta(days=max(0, min(int(days), 7)))
@@ -3711,9 +3843,7 @@ def focus_step_done_list(day: str, days: int = 3) -> dict:
 
 
 def focus_set_step_done(day: str, mode_id: int, step_idx: int, done: bool, by: str = "") -> dict:
-    day = str(day or "").strip()
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
-        raise ValueError("日期要用 YYYY-MM-DD")
+    day = _nice_day(day)
     try:
         mid, idx = int(mode_id), int(step_idx)
     except Exception:
@@ -3891,16 +4021,39 @@ def focus_get_run(run_id: int) -> dict:
 
 
 def focus_update_run(run_id: int, fields: dict) -> dict:
+    """更新一场专注。同一时间只允许一场 running（与 focus_start_run 同规则）：
+    把旧场次改回 running 会先结掉其他 running 并清 ended_at；
+    step_idx 按快照长度钳制，不许越界。
+    """
     allow = {"step_idx", "status", "cur_start", "ended_at"}
     patch = {k: v for k, v in (fields or {}).items() if k in allow}
     if "status" in patch and patch["status"] not in ("running", "done", "quit"):
         raise ValueError("状态不合法")
+    if "step_idx" in patch:
+        try:
+            patch["step_idx"] = int(patch["step_idx"])
+        except (TypeError, ValueError):
+            raise ValueError("步骤编号不对")
     if patch.get("status") in ("done", "quit") and not patch.get("ended_at"):
         patch["ended_at"] = now_bj()
+    if patch.get("status") == "running":
+        patch["ended_at"] = ""
     with _lock, conn() as c:
-        if not c.execute("SELECT id FROM focus_runs WHERE id=? AND user_id=?",
-                         (run_id, uid())).fetchone():
+        row = c.execute("SELECT * FROM focus_runs WHERE id=? AND user_id=?",
+                        (run_id, uid())).fetchone()
+        if not row:
             raise ValueError("没有这场专注")
+        if "step_idx" in patch:
+            try:
+                snap = json.loads(row["snapshot"] or "[]")
+            except ValueError:
+                snap = []
+            hi = max(0, len(snap) - 1) if isinstance(snap, list) and snap else 0
+            patch["step_idx"] = max(0, min(patch["step_idx"], hi))
+        if patch.get("status") == "running":
+            c.execute("UPDATE focus_runs SET status='quit', ended_at=?"
+                      " WHERE status='running' AND id<>? AND user_id=?",
+                      (now_bj(), run_id, uid()))
         if patch:
             cols = ",".join(f"{k}=?" for k in patch)
             c.execute(f"UPDATE focus_runs SET {cols} WHERE id=? AND user_id=?",
@@ -3913,7 +4066,6 @@ def focus_update_run(run_id: int, fields: dict) -> dict:
         except Exception:
             d["snapshot"] = []
     return {"ok": True, "run": d}
-
 
 def _span_min(start: str, end: str) -> int:
     """两个 HH:MM 之间隔了多少分钟；end<=start 视为跨天。"""
@@ -4224,8 +4376,19 @@ def _shift_rows(c: sqlite3.Connection) -> dict:
 
 
 def _shift_seed(c: sqlite3.Connection) -> None:
-    """第一次打开：给两套最常见的班次和一张四班两倒的轮转表，用户随时可改可删。"""
-    if c.execute("SELECT COUNT(*) FROM shift_types WHERE user_id=?", (uid(),)).fetchone()[0]:
+    """第一次打开：给两套最常见的班次和一张四班两倒的轮转表，用户随时可改可删。
+
+    只种一次（meta 标记按 uid）：用户删光班次/轮转表后读接口不能把种子复活；
+    已有班次或轮转表的存量用户直接打标记，不补种、不塞重复轮转表。
+    """
+    mark = f"shift_seeded:{uid()}"
+    if c.execute("SELECT 1 FROM meta WHERE k=?", (mark,)).fetchone():
+        return
+    has = c.execute("SELECT COUNT(*) FROM shift_types WHERE user_id=?", (uid(),)).fetchone()[0] \
+        or c.execute("SELECT COUNT(*) FROM shift_rosters WHERE user_id=?", (uid(),)).fetchone()[0]
+    c.execute("INSERT INTO meta(k,v) VALUES(?,'1') ON CONFLICT(k) DO UPDATE SET v='1'",
+              (mark,))
+    if has:
         return
     day = today_bj()
     c.execute("INSERT INTO shift_types(name,short,start,end,cross_day,sort,user_id)"
@@ -4493,18 +4656,21 @@ def shift_del_roster(rid: int) -> bool:
 
 
 def _nice_day(day) -> str:
+    """YYYY-MM-DD 且是真实日历日期（2026-02-31 这种不许落库）。"""
     d = str(day or "").strip()[:10]
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        raise ValueError("日期格式要 YYYY-MM-DD")
+    try:
+        date.fromisoformat(d)
+    except ValueError:
         raise ValueError("日期格式要 YYYY-MM-DD")
     return d
 
 
 def shift_clear_overrides(start: str, end: str) -> int:
     """把一段日期里的手动调班清掉（恢复轮转），返回清掉的条数。"""
-    s0 = str(start or "").strip()[:10]
-    s1 = str(end or "").strip()[:10] or s0
-    if not s0:
-        raise ValueError("缺开始日期")
+    s0 = _nice_day(start)
+    s1 = _nice_day(end) if str(end or "").strip() else s0
     if s1 < s0:
         s0, s1 = s1, s0
     with _lock, conn() as c:

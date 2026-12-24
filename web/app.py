@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
@@ -18,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 import requests
 
@@ -31,6 +32,7 @@ import etf as etf_mod
 import fundflow
 import heat
 import hot
+import jobhealth
 import kline as kline_mod
 import tags as tags_mod
 import livefeed
@@ -46,150 +48,18 @@ import weather
 import urllib.request
 import urllib.error
 
-BASE = Path(__file__).resolve().parent
-# 版本号唯一真源：stock-site/VERSION。发布时只改那一个文件，health 与部署打印都读它。
-VERSION = ((BASE / "VERSION").read_text(encoding="utf-8").strip()
-           if (BASE / "VERSION").exists() else "")
-DATA = BASE / "data"
-STATIC = BASE / "static"
-SESSION_TTL = 24 * 3600
-TOKEN_TTL = 30 * 24 * 3600
-APP_TTL = 365 * 24 * 3600
-FEED_LIVE_LIMIT = 30   # 首屏 30 条就够读一屏半，更多走 /api/v1/live 分页，别让首屏背 60 条
-
-# 首次启动（data/auth.json 不存在）时的初始密码：环境变量优先，否则随机生成并打日志，
-# 不再内置任何固定密码（原主人设置的密码已从代码中彻底移除）
-DEFAULT_PASSWORD = os.environ.get("STOCK_SITE_PASSWORD", "")
-log = logging.getLogger("stock-site")
-if not log.handlers:
-    _handler = logging.StreamHandler()
-    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    log.addHandler(_handler)
-    log.setLevel(logging.INFO)
-    log.propagate = False
-
-
-def _load_secret() -> bytes:
-    p = DATA / "secret"
-    if not p.exists():
-        p.write_bytes(secrets.token_bytes(32))
-        p.chmod(0o600)
-    return p.read_bytes()
-
-
-def _load_hash() -> tuple[bytes, bytes]:
-    p = DATA / "auth.json"
-    if not p.exists():
-        pw = DEFAULT_PASSWORD or secrets.token_urlsafe(12)
-        salt = secrets.token_bytes(16)
-        h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
-        p.write_text(json.dumps({"salt": salt.hex(), "hash": h.hex()}))
-        p.chmod(0o600)
-        log.warning("初始化登录密码：%s（请登录后自行保管）", pw)
-    d = json.loads(p.read_text())
-    return bytes.fromhex(d["salt"]), bytes.fromhex(d["hash"])
-
-
-def _load_appkey() -> str:
-    """APK 内嵌的长期访问密钥：?k=<key> 直接换 365 天 cookie，不需要输密码。"""
-    p = DATA / "appkey"
-    if not p.exists():
-        p.write_text(secrets.token_urlsafe(24))
-        p.chmod(0o600)
-    return p.read_text().strip()
-
-
-SECRET = _load_secret()
-SALT, PASS_HASH = _load_hash()
-APP_KEY = _load_appkey()
-
-
-def check_password(pw: str) -> bool:
-    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), SALT, 200_000)
-    return hmac.compare_digest(h, PASS_HASH)
-
-
-def save_password(pw: str) -> None:
-    """改密码只改 data/auth.json：旧 cookie 仍然有效，下一次登录用新密码。"""
-    global SALT, PASS_HASH
-    salt = secrets.token_bytes(16)
-    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
-    p = DATA / "auth.json"
-    p.write_text(json.dumps({"salt": salt.hex(), "hash": h.hex()}))
-    p.chmod(0o600)
-    SALT, PASS_HASH = salt, h
-
-
-def _sign(exp: int) -> str:
-    msg = str(exp).encode()
-    return f"{exp}.{hmac.new(SECRET, msg, hashlib.sha256).hexdigest()}"
-
-
-def _verify(val: str | None) -> bool:
-    if not val or "." not in val:
-        return False
-    exp_s, sig = val.rsplit(".", 1)
-    try:
-        exp = int(exp_s)
-    except ValueError:
-        return False
-    if exp < time.time():
-        return False
-    return hmac.compare_digest(sig, hmac.new(SECRET, exp_s.encode(), hashlib.sha256).hexdigest())
-
-
-def is_authed(request: Request) -> bool:
-    """cookie / Bearer token / X-App-Key 三种都认。
-
-    以前只有 require_app 认 X-App-Key，于是同一个 key 打 health 能过、打 quotes 就 401，
-    脚本要记两套写法。这里统一收口。
-
-    多用户会话 mu.<token> 由中间件解析后写进 request.state.uid，这里必须认它；
-    否则新登录会话会被下面 100 多个 require_auth 路由一律拒成 401。
-    """
-    if getattr(request.state, "uid", None):
-        return True
-    if _verify(request.cookies.get(COOKIE_NAME)):
-        return True
-    k = (request.headers.get("x-app-key") or "").strip()
-    if k and hmac.compare_digest(k, APP_KEY):
-        return True
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer ") and _verify(auth[7:].strip()):
-        return True
-    return False
-
-
-def require_auth(request: Request) -> None:
-    if not is_authed(request):
-        raise HTTPException(status_code=401, detail="未登录")
-
-
-def require_app(request: Request) -> None:
-    """本机脚本 / 定时任务用：cookie、Bearer token 或 X-App-Key（data/appkey）任一通过。"""
-    k = (request.headers.get("x-app-key") or request.query_params.get("k") or "").strip()
-    if k and hmac.compare_digest(k, APP_KEY):
-        return
-    require_auth(request)
-
-
-def _etag_response(request: Request, payload: dict, hash_payload: dict | None = None) -> Response:
-    """带 ETag 的 JSON 响应：内容没变返回 304，省隧道流量。
-
-    hash_payload 用于排除 server_time 这类每次都变、但客户端并不依赖的字段，
-    否则 ETag 每秒都不同，永远命中不了 304。
-    """
-    stable = payload if hash_payload is None else hash_payload
-    etag = '"' + hashlib.sha1(
-        json.dumps(stable, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ).hexdigest() + '"'
-    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-    inm = request.headers.get("if-none-match", "")
-    if inm and any(v.strip().removeprefix("W/") == etag for v in inm.split(",")):
-        return Response(status_code=304, headers=headers)
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return Response(content=body, media_type="application/json", headers=headers)
-
+# 共享基础层已拆到 webcore.py（批次4）；此处再导出原名，app 内调用点不变。
+# SECRET/SALT/PASS_HASH/APP_KEY 不在此拷贝（改密轮换后会过期），需要时读 webcore.*。
+import leader
+import webcore
+from webcore import (  # noqa: F401
+    APP_TTL, BASE, COOKIE_NAME, COOKIE_PATH, DATA, FEED_LIVE_LIMIT, SESSION_TTL,
+    STATIC, TOKEN_TTL, VERSION, _APPKEY_WRITE_WHITELIST, _api_path, _appkey_hit,
+    _cookie_response, _cross_site, _device_token, _etag_response, _get_side_effect,
+    _id_list, _need_perm, _opt_int, _raw_token, _req_str, _session_response,
+    _sign, _verify, appkey_compat_enabled, check_password, current_uid, is_authed,
+    log, require_admin, require_app, require_auth, save_password,
+)
 
 def _warm_hot():
     """启动即预热热门板块：有磁盘快照是秒回 + 后台刷新，没有就现抓一次。"""
@@ -199,33 +69,58 @@ def _warm_hot():
         log.warning("hot warmup failed: %s", e)
 
 
-def _for_each_user(fn, name: str = "job") -> None:
-    """后台任务按账号扇出：每个 uid 单独跑一遍，单个账号出错不影响其他账号。"""
+def _for_each_user(fn, name: str = "job") -> list[str]:
+    """后台任务按账号扇出：每个 uid 单独跑一遍，单个账号出错不影响其他账号。
+    返回错误摘要列表（供任务健康记录），旧调用方忽略返回值即可。"""
+    errors: list[str] = []
     for u in authmu.active_uids():
         store.set_uid(u)
         try:
             fn()
         except Exception as e:
             log.warning("%s failed for %s: %s", name, u, e)
+            errors.append(f"{u}: {e}")
     store.set_uid(authmu.OWNER_UID)
+    return errors
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    store.init()
-    authmu.init()
-    # 旧单口令账号登记为 u0001(owner)：老密码继续可登录，uid 从此稳定
+
+def _job_record(name: str, errors) -> None:
+    """后台循环一轮结果落任务健康状态；失败告警 owner（限频 6 小时）。"""
+    if errors:
+        jobhealth.record_failure(name, "; ".join(str(e) for e in errors))
+        jobhealth.maybe_alert(name, "failure")
+    else:
+        jobhealth.record_success(name)
+
+_leader_bg_started = False
+
+
+def _warm_watch():
+    # 手表快照预热：进程启动 3 秒后在后台算一次，首个请求直接命中。
+    # A-07: 只预热 owner 自己的键，绝不能用 owner 持仓填共享键给首个成员。
+    time.sleep(3)
     try:
-        authmu.ensure_owner(SALT.hex(), PASS_HASH.hex())
+        _watch_swr(authmu.OWNER_UID)
     except Exception as e:
-        log.warning("owner bootstrap failed: %s", e)
-    _ai_seed_owner()
+        log.warning("预热 watch_summary 失败：%s", e)
+
+
+def _start_leader_background() -> None:
+    """leader 专属：启动一次性任务 + brief/monitor 线程（每进程至多一次）。
+
+    多 worker 时只有 leader 执行（见 leader.py）；follower 接管时由
+    leader_watch 在线程里调用本函数补跑。单 worker 行为与选主前一致。
+    """
+    global _leader_bg_started
+    if _leader_bg_started:
+        return
+    _leader_bg_started = True
     _for_each_user(store.sync_reports, "report sync")
     _for_each_user(store.purge_trash, "purge trash")
     _for_each_user(store.prune_digests, "prune digests")
     digest_tts.prune()
     threading.Thread(target=_warm_hot, daemon=True).start()
-    # 手表快照预热：进程启动 3 秒后在后台算一次，首个请求直接命中
-    quote_service.warm("watch_summary", _watch_summary_build, delay=3)
+    threading.Thread(target=_warm_watch, daemon=True, name="warm-watch_summary").start()
     brief.start()
     try:
         import monitor
@@ -234,40 +129,106 @@ async def lifespan(app: FastAPI):
         log.warning("异动监控没起来：%s", e)
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # 多 worker 同时启动时 init/迁移跨进程串行化，避免并发 DDL 撞锁；
+    # 第二个 worker 等第一个做完再跑一遍幂等 init（ensure_owner/ai_seed 均幂等）。
+    with webcore.FileRLock(DATA / "init.lock"):
+        store.init()
+        authmu.init()
+        # 旧单口令账号登记为 u0001(owner)：老密码继续可登录，uid 从此稳定
+        try:
+            authmu.ensure_owner(webcore.SALT.hex(), webcore.PASS_HASH.hex())
+        except Exception as e:
+            log.warning("owner bootstrap failed: %s", e)
+        _ai_seed_owner()
+    if leader.try_acquire():
+        _start_leader_background()
+    else:
+        log.info("本 worker 为 follower pid=%s，后台任务由 leader pid=%s 执行",
+                 os.getpid(), leader.leader_pid())
+
+    async def _wait_leader():
+        while not leader.is_leader():
+            await asyncio.sleep(10)
+
+    async def leader_watch():
+        """follower 每 15 秒重试抢 leader；抢到（原 leader 退出）即补启后台任务。"""
+        while not leader.is_leader():
+            await asyncio.sleep(15)
+            if leader.try_acquire():
+                log.warning("已接管 leader，后台任务在本 worker 启动")
+                await asyncio.to_thread(_start_leader_background)
+                return
+
+
 
     async def sync_loop():
         while True:
+            await _wait_leader()
             await asyncio.sleep(300)
             try:
-                await asyncio.to_thread(_for_each_user, store.sync_reports, "report sync")
+                errs = await asyncio.to_thread(
+                    _for_each_user, store.sync_reports, "report sync")
+                _job_record("report_sync", errs)
             except Exception as e:
                 log.warning("report sync failed: %s", e)
+                _job_record("report_sync", [e])
 
     async def live_loop():
         while True:
+            await _wait_leader()
             try:
-                await asyncio.to_thread(livefeed.refresh)
+                r = await asyncio.to_thread(livefeed.refresh)
+                err = (r or {}).get("error")
+                if err and (not (r or {}).get("source") or "add_live" in str(err)):
+                    _job_record("livefeed", [err])
+                else:
+                    _job_record("livefeed", [])
             except Exception as e:
                 log.warning("livefeed refresh failed: %s", e)
+                _job_record("livefeed", [e])
+            # 与 notify tick 互为看门狗：notify timer 死了这边也能报超期
+            try:
+                await asyncio.to_thread(jobhealth.check_overdue)
+            except Exception as e:
+                log.warning("jobhealth overdue check failed: %s", e)
             # A 级通知要求时效：CLS 增量拉取 1 次/分钟，成本很低
             await asyncio.sleep(60)
 
     async def stock_news_loop():
         """个股详情「公司 · 消息」只看近 2h 实时新闻：每小时整点后匹配一次。"""
         while True:
+            await _wait_leader()
             try:
-                await asyncio.to_thread(_for_each_user, lambda: store.sync_live_news(2),
-                                        "stock live news sync")
+                errs = await asyncio.to_thread(
+                    _for_each_user, lambda: store.sync_live_news(2),
+                    "stock live news sync")
+                _job_record("stock_news_sync", errs)
             except Exception as e:
                 log.warning("stock live news sync failed: %s", e)
+                _job_record("stock_news_sync", [e])
             now = datetime.now(store.BJ)
             nxt = now.replace(minute=5, second=0, microsecond=0)
             if nxt <= now:
                 nxt += timedelta(hours=1)
             await asyncio.sleep((nxt - now).total_seconds())
 
+    async def holiday_loop():
+        """休市日历自动同步：启动即查一次，之后每 6 小时查（sync 内部节流，
+        成功 3 天内不重复拉、失败 6 小时内不重试；结果记 jobhealth）。"""
+        while True:
+            await _wait_leader()
+            try:
+                await asyncio.to_thread(quotes.sync_holidays)
+            except Exception as e:
+                log.warning("holiday sync failed: %s", e)
+            await asyncio.sleep(6 * 3600)
+
     tasks = [asyncio.create_task(sync_loop()), asyncio.create_task(live_loop()),
-             asyncio.create_task(stock_news_loop())]
+             asyncio.create_task(holiday_loop()),
+             asyncio.create_task(stock_news_loop()),
+             asyncio.create_task(leader_watch())]
     yield
     for t in tasks:
         t.cancel()
@@ -276,102 +237,79 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="A股日刊", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
-# ---------------- auth ----------------
-COOKIE_NAME = "sk"
-COOKIE_PATH = "/stocks"
-
-
-def _cookie_response(payload: dict, ttl: int) -> JSONResponse:
-    """旧版签名 cookie（兼容保留）：只在内部老流程用到。"""
-    exp = int(time.time()) + ttl
-    r = JSONResponse(dict(payload, ok=True, expires_at=exp))
-    r.set_cookie(COOKIE_NAME, _sign(exp), max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
-    return r
-
-
-def _session_response(uid: str, request: Request, ttl: int = SESSION_TTL,
-                      payload: dict | None = None) -> JSONResponse:
-    """新版会话：服务端 sessions 表 + cookie 值 mu.<token>，可单点撤销。"""
-    ip = request.client.host if request.client else None
-    ua = request.headers.get("user-agent")
-    token, exp = authmu.issue_session(uid, ip, ua, ttl)
-    body = dict(payload or {})
-    body.update(ok=True, uid=uid, username=authmu.username_of(uid), expires_at=exp,
-                must_change=authmu.must_change(uid), perms=authmu.perms(uid))
-    r = JSONResponse(body)
-    r.set_cookie(COOKIE_NAME, "mu." + token, max_age=ttl, httponly=True, samesite="lax", path=COOKIE_PATH)
-    return r
-
-
-def _raw_token(request: Request) -> str | None:
-    v = request.cookies.get(COOKIE_NAME) or ""
-    if v.startswith("mu."):
-        return v[3:]
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        t = auth[7:].strip()
-        if t.startswith("mu."):
-            return t[3:]
-    return None
-
-
-def current_uid(request: Request) -> str:
-    uid = getattr(request.state, "uid", None)
-    if not uid:
-        raise HTTPException(status_code=401, detail="未登录")
-    return uid
-
-
-def require_admin(request: Request) -> None:
-    uid = current_uid(request)
-    if authmu.role_of(uid) != "admin":
-        raise HTTPException(status_code=403, detail="需要管理员")
-
-
-# 页面级权限：行情页与新闻页按账号开放。只拦「纯展示/取数」入口，
-# 自选、标签、搜索、日历、工作这些共用输入不拦，避免把工作页一起卡死。
-_QUOTE_PREFIX = ("/api/v1/quotes", "/api/v1/board", "/api/v1/market", "/api/v1/quote/",
-                 "/api/v1/kline", "/api/v1/rank", "/api/v1/heat", "/api/v1/trend",
-                 "/api/v1/global-markets", "/api/v1/dashboard", "/api/v1/watch/",
-                 "/api/v1/price-alerts", "/api/v1/chip/", "/api/v1/fundflow/",
-                 "/api/v1/profile/", "/api/v1/etf/", "/api/v1/fund/", "/api/v1/funds",
-                 "/api/v1/keylevels")
-_NEWS_PREFIX = ("/api/v1/news", "/api/v1/feed", "/api/v1/hot")
-
-
-def _need_perm(path: str) -> str | None:
-    """该请求属于哪个页面权限；None 表示不受页面权限限制。"""
-    if path.endswith("/live-news") or "/etf/news/" in path or path.endswith("/news"):
-        return "news"
-    for pre in _NEWS_PREFIX:
-        if path.startswith(pre):
-            return "news"
-    for pre in _QUOTE_PREFIX:
-        if path.startswith(pre):
-            return "quotes"
-    return None
-
+# ---------------- auth（共享 helpers 在 webcore.py，此处再导出）----------------
 
 @app.middleware("http")
 async def _uid_middleware(request: Request, call_next):
-    """把请求解析成 uid：新会话优先，旧 cookie / 旧 Bearer / appkey 一律映射 owner。"""
+    """把请求解析成 uid，优先级：mu. 会话 > 设备 token(dt.) > 旧签名 cookie >
+    旧 appkey（兼容期内映射 owner，只读降级）。auth_via 记录来源。
+    hr 作用域令牌故意不在这里解析成登录态，只在 hr handler 内校验。"""
     request.state.uid = None
+    request.state.auth_via = None
     tok = _raw_token(request)
     if tok:
         request.state.uid = authmu.resolve(tok)
+        if request.state.uid:
+            request.state.auth_via = "session"
+    if not request.state.uid:
+        dtok = _device_token(request)
+        resolver = getattr(authmu, "resolve_device_token", None)
+        if dtok and resolver is not None:
+            try:
+                request.state.uid = resolver(dtok)
+            except Exception:
+                request.state.uid = None
+            if request.state.uid:
+                request.state.auth_via = "device"
     if not request.state.uid:
         auth = request.headers.get("authorization", "")
         if _verify(request.cookies.get(COOKIE_NAME)) or (
             auth.lower().startswith("bearer ") and _verify(auth[7:].strip())
         ):
             request.state.uid = authmu.OWNER_UID
-        else:
-            k = (request.headers.get("x-app-key") or request.query_params.get("k") or "").strip()
-            if k and hmac.compare_digest(k, APP_KEY):
-                request.state.uid = authmu.OWNER_UID
-    # 把身份写进 store 的 contextvar，SQL 层统一按它过滤
-    store.set_uid(request.state.uid or authmu.OWNER_UID)
+            request.state.auth_via = "legacy_cookie"
+        elif _appkey_hit(request):
+            request.state.uid = authmu.OWNER_UID
+            request.state.auth_via = "appkey"
+    # 把身份写进 store 的 contextvar，SQL 层统一按它过滤。
+    # A-05: 未登录绝不能设成 owner（store 默认值 u0001 是给后台脚本的兼容设计，
+    # 请求路径必须显式覆盖）：设一个不存在的 anon 哨兵，漏挂鉴权的 handler
+    # 也只能查到空数据，而不是以主人身份读写。
+    store.set_uid(request.state.uid or "__anon__")
     uid = request.state.uid
+    # A-33: 有副作用的 GET 跨站拒绝（hr 带 bpm / hr/link / price-alerts/check /
+    # 首页 ?k= 换 cookie），与鉴权方式无关——带令牌也不许跨站借浏览器触发。
+    if _get_side_effect(request) and _cross_site(request):
+        return JSONResponse(
+            {"error": "跨站请求不允许触发该操作", "code": "cross_site"},
+            status_code=403,
+        )
+    # 旧 appkey 只读降级：写操作默认拒绝，白名单脚本路径除外。
+    # 发新凭据的 GET /hr/link 同样拒绝（等同写操作，不能用只读身份铸长效令牌）。
+    if request.state.auth_via == "appkey":
+        _api = _api_path(request)
+        _method = request.method.upper()
+        if _api == "/api/v1/hr/link" or (
+            _method in ("POST", "PUT", "PATCH", "DELETE")
+            and (_method, _api) not in _APPKEY_WRITE_WHITELIST
+        ):
+            return JSONResponse(
+                {"error": "旧 appkey 为只读兼容身份，请改用设备配对或登录会话",
+                 "code": "appkey_readonly"},
+                status_code=403,
+            )
+    # A-09: must_change 服务端强制——临时口令只放行改密/登出/查自己，其余 API 403。
+    # 设备 token 解析出的 uid 同样适用。静态资源与首页不拦，否则改密页打不开。
+    if uid:
+        _api = _api_path(request)
+        if _api.startswith("/api/v1/") and _api not in (
+                "/api/v1/password", "/api/v1/logout",
+                "/api/v1/me", "/api/v1/session", "/api/v1/login"):
+            if authmu.must_change(uid):
+                return JSONResponse(
+                    {"error": "首次登录请先修改密码", "code": "must_change"},
+                    status_code=403,
+                )
     if uid and uid != authmu.OWNER_UID:
         need = _need_perm(request.url.path)
         if need and not authmu.perms(uid).get(need):
@@ -381,7 +319,6 @@ async def _uid_middleware(request: Request, call_next):
                 status_code=403,
             )
     return await call_next(request)
-
 
 @app.post("/api/v1/login")
 def login(request: Request, password: str = Body(..., embed=True),
@@ -394,9 +331,15 @@ def login(request: Request, password: str = Body(..., embed=True),
         if not uid:
             raise HTTPException(status_code=401, detail="用户名或密码不正确")
         return _session_response(uid, request)
+    # A-08: owner 旧口令路径接入与 username=owner 相同的失败锁定
+    if authmu.owner_locked(ip):
+        authmu.audit(authmu.OWNER_UID, "owner", "login", False, ip, ua, "locked")
+        raise HTTPException(status_code=429, detail="登录尝试过多，请稍后再试")
     if not check_password(password):
+        authmu.record_owner_fail(ip)
         authmu.audit(authmu.OWNER_UID, "owner", "login", False, ip, ua, "legacy_bad_password")
         raise HTTPException(status_code=401, detail="密码不正确")
+    authmu.clear_owner_fail()
     return _session_response(authmu.OWNER_UID, request)
 
 
@@ -427,8 +370,12 @@ def issue_token(request: Request, password: str = Body(..., embed=True),
             raise HTTPException(status_code=401, detail="用户名或密码不正确")
         tok, exp = authmu.issue_session(uid, ip, ua, TOKEN_TTL)
         return {"token": "mu." + tok, "uid": uid, "expires_at": exp}
+    if authmu.owner_locked(ip):
+        raise HTTPException(status_code=429, detail="登录尝试过多，请稍后再试")
     if not check_password(password):
+        authmu.record_owner_fail(ip)
         raise HTTPException(status_code=401, detail="密码不正确")
+    authmu.clear_owner_fail()
     tok, exp = authmu.issue_session(authmu.OWNER_UID, ip, ua, TOKEN_TTL)
     return {"token": "mu." + tok, "uid": authmu.OWNER_UID, "expires_at": exp}
 
@@ -436,7 +383,8 @@ def issue_token(request: Request, password: str = Body(..., embed=True),
 @app.post("/api/v1/password")
 def change_password(request: Request, payload: dict = Body(...),
                     _: None = Depends(require_auth)):
-    """改自己的口令：owner 同步 auth.json，普通账号只改 users 表，旧会话全部作废。"""
+    """改自己的口令（A-11 文案对齐）：旧 mu. 会话全部作废、当前设备另发新会话；
+    owner 还同步 auth.json 并轮换 SECRET，旧版签名 cookie 一并失效。"""
     old = str(payload.get("old") or "")
     new = str(payload.get("new") or "")
     uid = current_uid(request)
@@ -477,9 +425,19 @@ def api_create_user(payload: dict = Body(...), _: None = Depends(require_admin))
 
 
 @app.post("/api/v1/users/{uid}/password")
-def api_set_user_password(uid: str, payload: dict = Body(...), _: None = Depends(require_admin)):
+def api_set_user_password(uid: str, request: Request, payload: dict = Body(...),
+                          _: None = Depends(require_admin)):
+    # A-10: 成员 admin 不得重置 owner 口令（停用/删号都保护 owner，这里此前漏了）；
+    # owner 本人走此入口时必须双写同步 auth.json，否则新旧口令在两条登录路径脱节。
+    if uid == authmu.OWNER_UID and current_uid(request) != authmu.OWNER_UID:
+        raise HTTPException(status_code=403, detail="不能重置主人账号的密码")
+    pw = _req_str(payload, "password")
+    if len(pw) < 8:
+        raise HTTPException(status_code=400, detail="密码至少 8 位")
     try:
-        authmu.set_password(uid, str(payload.get("password") or ""), bool(payload.get("must_change")))
+        if uid == authmu.OWNER_UID:
+            save_password(pw)
+        authmu.set_password(uid, pw, bool(payload.get("must_change")))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True, "uid": uid}
@@ -498,31 +456,47 @@ def api_me(request: Request, _: None = Depends(require_auth)):
 
 
 @app.patch("/api/v1/users/{uid}")
-def api_patch_user(uid: str, payload: dict = Body(...), _: None = Depends(require_admin)):
+def api_patch_user(uid: str, request: Request, payload: dict = Body(...),
+                   _: None = Depends(require_admin)):
+    """A-37: 逐字段全部应用，不再只处理第一个命中的字段组、其余静默丢弃报 ok。
+    未知字段明确 400；先做全部前置校验再落写，避免改一半才报错。"""
+    known = {"active", "perm", "value", "perm_quotes", "perm_news", "must_change"}
+    unknown = set(payload) - known
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"未知字段：{','.join(sorted(unknown))}")
+    if not ({"active", "perm", "perm_quotes", "perm_news", "must_change"} & set(payload)):
+        raise HTTPException(status_code=400, detail="没有可改的字段")
+    if "perm" in payload and payload.get("perm") not in authmu.PERM_KEYS:
+        raise HTTPException(status_code=400, detail="未知权限")
+    # A-10 同类保护：非 owner 本人不得给 owner 设 must_change 把主人锁在门外
+    if uid == authmu.OWNER_UID and "must_change" in payload \
+            and current_uid(request) != authmu.OWNER_UID:
+        raise HTTPException(status_code=403, detail="不能修改主人账号的改密标记")
+    if not authmu.get_user(uid):
+        raise HTTPException(status_code=400, detail="用户不存在")
+    if uid == authmu.OWNER_UID and ({"perm", "perm_quotes", "perm_news"} & set(payload)):
+        raise HTTPException(status_code=400, detail="主人账号始终全部开放")
+    if uid == authmu.OWNER_UID and "active" in payload and not payload.get("active"):
+        raise HTTPException(status_code=400, detail="不能停用主人账号")
+    out: dict = {"ok": True, "uid": uid}
     try:
-        if "active" in payload:
-            return {"ok": True, **authmu.set_active(uid, bool(payload.get("active")))}
-        if payload.get("perm") in authmu.PERM_KEYS:
-            return {"ok": True, **authmu.set_perm(uid, str(payload.get("perm")),
-                                                   bool(payload.get("value")))}
-        if "perm_quotes" in payload or "perm_news" in payload:
-            out = {"uid": uid}
-            if "perm_quotes" in payload:
-                out.update(authmu.set_perm(uid, "quotes", bool(payload.get("perm_quotes"))))
-            if "perm_news" in payload:
-                out.update(authmu.set_perm(uid, "news", bool(payload.get("perm_news"))))
-            return {"ok": True, **out}
+        if "perm" in payload:
+            out.update(authmu.set_perm(uid, str(payload.get("perm")),
+                                       bool(payload.get("value"))))
+        if "perm_quotes" in payload:
+            out.update(authmu.set_perm(uid, "quotes", bool(payload.get("perm_quotes"))))
+        if "perm_news" in payload:
+            out.update(authmu.set_perm(uid, "news", bool(payload.get("perm_news"))))
         if "must_change" in payload:
-            u = authmu.get_user(uid)
-            if not u:
-                raise ValueError("用户不存在")
             with store.conn() as c:
                 c.execute("UPDATE users SET must_change=? WHERE uid=?",
                           (1 if payload.get("must_change") else 0, uid))
-            return {"ok": True, "uid": uid, "must_change": 1 if payload.get("must_change") else 0}
-        raise ValueError("没有可改的字段")
+            out["must_change"] = 1 if payload.get("must_change") else 0
+        if "active" in payload:
+            out.update(authmu.set_active(uid, bool(payload.get("active"))))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    return out
 
 
 @app.delete("/api/v1/users/{uid}")
@@ -537,6 +511,169 @@ def api_delete_user(uid: str, _: None = Depends(require_admin)):
 def api_my_sessions(request: Request, _: None = Depends(require_auth)):
     return {"sessions": authmu.sessions_of(current_uid(request))}
 
+
+# ---------------- 设备配对 / 推送设置 ----------------
+def _authmu_fn(name: str):
+    """authmu 新接口（配对/hr 令牌/每用户推送）未就绪时回 503，不冒泡 500。"""
+    fn = getattr(authmu, name, None)
+    if fn is None:
+        raise HTTPException(status_code=503, detail="该功能暂未就绪")
+    return fn
+
+
+def _mask_secrets(obj):
+    """防御性掩码：notify_status 本应已掩码，这里再兜一层，
+    key/topic/token/password/secret 原文绝不经接口下发。"""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(v, str) and v and str(k).lower() in (
+                    "key", "topic", "token", "password", "secret"):
+                out[k] = v if ("*" in v or "•" in v) else "****" + v[-4:]
+            else:
+                out[k] = _mask_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [_mask_secrets(x) for x in obj]
+    return obj
+
+
+@app.post("/api/v1/devices/pair-code")
+def device_pair_code(request: Request, _: None = Depends(require_auth)):
+    """生成一次性设备配对码（登录态；appkey 只读身份已被中间件拦下）。"""
+    uid = current_uid(request)
+    r = _authmu_fn("create_pair_code")(uid)
+    r = r if isinstance(r, dict) else {"code": r}
+    return {"ok": True, "code": r.get("code"), "expires_at": r.get("expires_at")}
+
+
+@app.post("/api/v1/devices/redeem")
+def device_redeem(request: Request, payload: dict = Body(...)):
+    """公开兑换：配对码 + 设备名换 device token（dt.xxx），失败 401。
+    成功同时下发 mu. session cookie，兼容现有前端登录态。"""
+    code = _req_str(payload, "code").strip()
+    device_name = (_req_str(payload, "device_name") or _req_str(payload, "name")).strip()[:64]
+    if not code:
+        raise HTTPException(status_code=401, detail="配对码不正确或已过期")
+    r = _authmu_fn("redeem_pair_code")(code, device_name or "未命名设备")
+    if not r or not isinstance(r, dict) or not r.get("token") or not r.get("uid"):
+        raise HTTPException(status_code=401, detail="配对码不正确或已过期")
+    return _session_response(r["uid"], request, payload={
+        "token": r["token"], "device_id": r.get("device_id")})
+
+
+@app.get("/api/v1/devices")
+def device_list(request: Request, _: None = Depends(require_auth)):
+    uid = current_uid(request)
+    r = _authmu_fn("list_devices")(uid)
+    items = r.get("devices") if isinstance(r, dict) else r
+    clean = []
+    for it in items or []:
+        if isinstance(it, dict):
+            clean.append({k: v for k, v in it.items()
+                          if str(k).lower() not in ("token", "token_hash", "secret")})
+        else:
+            clean.append(it)
+    return {"ok": True, "devices": clean}
+
+
+@app.delete("/api/v1/devices/{device_id}")
+def device_revoke(device_id: str, request: Request, _: None = Depends(require_auth)):
+    uid = current_uid(request)
+    did = int(device_id) if device_id.isdigit() else device_id
+    if not _authmu_fn("revoke_device")(uid, did):
+        raise HTTPException(status_code=404, detail="设备不存在")
+    return {"ok": True}
+
+
+def _notify_status_payload(uid: str) -> dict:
+    """notify_status 掩码状态 + 前端友好的嵌套视图（仍只有掩码）。
+    authmu 实际形状为扁平字段 bark_url_masked/bark_key_masked/...。"""
+    r = _authmu_fn("notify_status")(uid)
+    if not isinstance(r, dict):
+        return {"ok": True, "notify": _mask_secrets(r)}
+    out = {"ok": True, **_mask_secrets(r)}
+    out["channels"] = (["bark"] if r.get("bark_configured") else []) + \
+                      (["ntfy"] if r.get("ntfy_configured") else [])
+    out["bark"] = {"url_masked": r.get("bark_url_masked") or "",
+                   "key_masked": r.get("bark_key_masked") or "",
+                   "configured": bool(r.get("bark_key_configured"))}
+    out["ntfy"] = {"server_masked": r.get("ntfy_server_masked") or "",
+                   "topic_masked": r.get("ntfy_topic_masked") or "",
+                   "configured": bool(r.get("ntfy_topic_configured"))}
+    return out
+
+
+@app.get("/api/v1/me/notify")
+def my_notify_get(request: Request, _: None = Depends(require_auth)):
+    """自己的推送配置状态（掩码，不下发 key/topic 原文）。"""
+    return _notify_status_payload(current_uid(request))
+
+
+@app.put("/api/v1/me/notify")
+def my_notify_put(request: Request, payload: dict = Body(...),
+                  _: None = Depends(require_auth)):
+    """保存自己的 bark/ntfy 配置。前端嵌套形状 {bark:{url,key},ntfy:{server,topic}}
+    在此翻译成 authmu 扁平字段；也接受扁平字段直传。字段留空/不传=保留已存值
+    （前端只见掩码，不能把空串写回去覆盖真 key）；显式清空传
+    clear_bark_key/clear_ntfy_topic（或扁平字段传空串且带 clear 标记同理）。"""
+    uid = current_uid(request)
+    cfg_in = payload.get("notify") if isinstance(payload.get("notify"), dict) else payload
+    if not isinstance(cfg_in, dict):
+        raise HTTPException(status_code=400, detail="配置需为对象")
+    flat: dict = {}
+    bark = cfg_in.get("bark") if isinstance(cfg_in.get("bark"), dict) else {}
+    ntfy = cfg_in.get("ntfy") if isinstance(cfg_in.get("ntfy"), dict) else {}
+    pairs = (("bark_url", bark.get("url")), ("bark_key", bark.get("key")),
+             ("ntfy_server", ntfy.get("server")), ("ntfy_topic", ntfy.get("topic")))
+    for field, val in pairs:
+        if val is not None and str(val).strip():
+            flat[field] = str(val).strip()[:512]
+    for field in ("bark_url", "bark_key", "ntfy_server", "ntfy_topic"):
+        if cfg_in.get(field) is not None and str(cfg_in[field]).strip():
+            flat[field] = str(cfg_in[field]).strip()[:512]
+    if payload.get("clear_bark_key") or cfg_in.get("clear_bark_key"):
+        flat["bark_key"] = ""
+    if payload.get("clear_ntfy_topic") or cfg_in.get("clear_ntfy_topic"):
+        flat["ntfy_topic"] = ""
+    for field in ("bark_url", "ntfy_server"):
+        u = flat.get(field) or ""
+        if u and not u.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail=f"{field} 需为 http(s) 地址")
+    try:
+        _authmu_fn("set_user_notify")(uid, flat)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _notify_status_payload(uid)
+
+
+@app.post("/api/v1/me/notify/test")
+def my_notify_test(request: Request, _: None = Depends(require_auth)):
+    """用自己的通道发一条测试推送（局部 import notify，避免循环导入）。
+    配置组装走 notify.user_conf（个人配置优先，owner 无个人配置回退全局）。"""
+    uid = current_uid(request)
+    import notify as notify_mod
+    send = getattr(notify_mod, "send", None)
+    if send is None:
+        raise HTTPException(status_code=503, detail="推送发送暂未就绪")
+    global_conf = {}
+    try:
+        global_conf = json.loads((DATA / "notify.json").read_text(encoding="utf-8"))
+    except Exception:
+        global_conf = {}
+    if hasattr(notify_mod, "user_conf"):
+        cfg = notify_mod.user_conf(uid, global_conf)
+    else:
+        personal = _authmu_fn("get_user_notify")(uid) or {}
+        cfg = {"bark": {"url": personal.get("bark_url") or "https://api.day.app",
+                        "key": personal.get("bark_key") or "", "group": "stock"},
+               "ntfy": {"server": personal.get("ntfy_server") or "",
+                        "topic": personal.get("ntfy_topic") or ""}}
+    got = send("测试推送", "设备与推送配置已生效，这是一条测试。", False, cfg, False)
+    channels = list(got) if isinstance(got, (list, tuple)) else (["ok"] if got else [])
+    if not channels:
+        raise HTTPException(status_code=400, detail="没有可用的推送通道（检查 bark key / ntfy 配置）")
+    return {"ok": True, "channels": channels}
 
 # ---------------- quotes ----------------
 def _codes() -> list[str]:
@@ -615,9 +752,9 @@ def release_info(_: None = Depends(require_app)):
     out["ipa"] = ipa
     # 安卓包同样下发带令牌的下载路径（前端按 window.AstockAndroid 取这一项）
     if isinstance(out.get("android"), dict):
-        a = dict(out["android"])
-        a["path"] = f"/dl/{a.get('token', '')}/{a.get('file', '')}"
-        out["android"] = a
+        an = dict(out["android"])
+        an["path"] = f"/dl/{an.get('token', '')}/{an.get('file', '')}"
+        out["android"] = an
     return {"ok": True, "release": out}
 
 
@@ -647,8 +784,37 @@ def release_download(token: str, name: str):
 def health(_: None = Depends(require_app)):
     """本机/监控用：行情缓存年龄、上游最近错误、实时新闻游标。"""
     m = quotes.market_status()
+    warnings = []
+    # B-24: 休市表（手动 ∪ 自动同步）未覆盖当年/明年、或同步失败时明确警告，
+    # 别等节假日被当交易日才发现；同步失败时有效表退回手动表/上次同步
+    try:
+        hol = quotes.holiday_info()
+    except Exception as e:
+        hol = {"years": [], "manual_years": [], "synced_years": [], "stale": True,
+               "source": "", "fetched_at": None, "last_error": str(e)[:200]}
+    try:
+        now_bj = datetime.now(quotes.BJ)
+    except Exception:
+        now_bj = datetime.now()
+    if hol.get("stale"):
+        warnings.append(f"A股休市表未覆盖 {now_bj.year} 年（现有 {hol.get('years') or '无'}），节假日可能被当作交易日")
+    if now_bj.month == 12 and (now_bj.year + 1) not in (hol.get("years") or []):
+        warnings.append(f"A股休市表未覆盖 {now_bj.year + 1} 年（现有 {hol.get('years') or '无'}），自动同步可能未取到新安排")
+    if hol.get("last_error"):
+        warnings.append(f"休市日历同步失败（已保留手动表/上次同步）：{hol['last_error']}")
+    src_quotes = quotes.source_status(detail=True)
+    src_news = livefeed.source_status(detail=True)
+    if src_quotes["degraded"]:
+        warnings.append(f"行情源降级：{src_quotes['message']}")
+    if src_news["degraded"]:
+        warnings.append(f"新闻源降级：{src_news['message']}")
     return {
         "ok": True,
+        "worker": {"pid": os.getpid(), "leader": leader.is_leader(),
+                   "leader_pid": leader.leader_pid()},
+        "appkey_compat": appkey_compat_enabled(),
+        "warnings": warnings,
+        "market_holidays": hol,
         "ver": VERSION,
         "time": m["server_time"],
         "market": m,
@@ -656,18 +822,35 @@ def health(_: None = Depends(require_app)):
         "unified": quote_service.stats(),
         "swr_fails": quote_service.fail_stats(),
         "notify": _notify_status(),
+        "jobs": jobhealth.snapshot(),
+        "sources": {"quotes": src_quotes, "news": src_news,
+                    "stock_news": quotes.stock_news_status(detail=True)},
         "live_at": store.last_live_at(),
     }
 
 
+_probe_lock = threading.Lock()
+_PROBE_MAX_PAYLOAD = 16 * 1024        # 前端 jitter 探针实际只有几百字节
+_PROBE_MAX_LOG = 5 * 1024 * 1024
+
+
 @app.post("/api/v1/debug/probe")
-def debug_probe(request: Request, payload: dict = Body(...), _: None = Depends(require_app)):
-    """前端版面抖动探针：只在 ?dbg=jitter 时上报，写 data/jitter.log 供排查。"""
+def debug_probe(request: Request, payload: dict = Body(...), _: None = Depends(require_admin)):
+    """前端版面抖动探针：只在 ?dbg=jitter 时上报，写 data/jitter.log 供排查。
+    A-02: 写盘的运维/debug 操作只认 admin（appkey 映射 owner 同样可过），成员会话不行。
+    A-17: payload 与日志文件都设上限，循环 POST 大包填不满磁盘。"""
+    body = json.dumps(payload, ensure_ascii=False)
+    if len(body.encode("utf-8")) > _PROBE_MAX_PAYLOAD:
+        raise HTTPException(status_code=413, detail="probe payload 过大")
     rec = {"ts": int(time.time()), "ua": (request.headers.get("user-agent") or "")[:140],
            "d": payload}
     try:
-        with open(DATA / "jitter.log", "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        with _probe_lock:
+            log_path = DATA / "jitter.log"
+            if log_path.exists() and log_path.stat().st_size > _PROBE_MAX_LOG:
+                log_path.replace(DATA / "jitter.log.old")
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         log.warning("probe 写盘失败：%s", e)
     return {"ok": True}
@@ -693,7 +876,7 @@ def kline_health(_: None = Depends(require_app)):
 # 状态落盘在 data/kline_run.json：服务重启后仍能知道「任务是不是还在跑」，
 # 重启时只要 systemd 里那条 oneshot 还没结束，界面不会误显示成没启动。
 KH_RUN_FILE = DATA / "kline_run.json"
-_KH_LOCK = threading.RLock()  # 终态补结果时会嵌套加锁，必须可重入
+_KH_LOCK = webcore.FileRLock(DATA / "kline-run.lock")  # 可重入+跨进程（多 worker 防双启动巡检）
 _KH_EMPTY = {"running": False, "started_at": None, "finished_at": None,
              "ok": None, "error": None, "checks": None, "failed": None}
 
@@ -806,7 +989,7 @@ def _kh_state() -> dict:
 
 
 @app.post("/api/v1/kline/health/run")
-def kline_health_run(_: None = Depends(require_app)):
+def kline_health_run(_: None = Depends(require_admin)):
     """手动跑一次巡检（全市场 ETF，和每天 16:35 的定时任务同一条命令）。"""
     st = _kh_state()
     if st.get("running"):
@@ -823,7 +1006,7 @@ def kline_health_run_status(_: None = Depends(require_app)):
     return _kh_state()
 
 # ---------- 今日看板 / 关键位 / 绩效 / 提醒 ----------
-_DASH_CACHE: dict = {"at": 0.0, "data": None}
+_DASH_CACHE: dict = {}   # A-07: uid -> {"at","data"}，看板含个人持仓/待办，必须分用户
 _IDX_LAST: dict = {"at": 0.0, "items": []}
 
 
@@ -1003,11 +1186,13 @@ def _auto_analysis_note(rows, per, todos, cost, mv, today) -> None:
 
 
 @app.get("/api/v1/dashboard")
-def dashboard(_: None = Depends(require_app)):
+def dashboard(request: Request, _: None = Depends(require_app)):
     """今日看板：指数条 + 我的今日 + 待办。一次请求给齐首页第一屏要用的东西。"""
+    uid = current_uid(request)
     now = time.time()
-    if _DASH_CACHE["data"] and now - _DASH_CACHE["at"] < 30:
-        return _DASH_CACHE["data"]
+    _hit = _DASH_CACHE.get(uid)
+    if _hit and _hit.get("data") and now - _hit.get("at", 0) < 30:
+        return _hit["data"]
     rows = _holds()
     codes = [r["code"] for r in rows]
     q = (quote_service.quotes_snapshot(codes).get("quotes") or {}) if codes else {}
@@ -1091,7 +1276,10 @@ def dashboard(_: None = Depends(require_app)):
         "todo": todos[:4],
         "alert_unread": len(store.list_price_alert_events(limit=99, unread_only=True)),
     }
-    _DASH_CACHE["at"], _DASH_CACHE["data"] = now, payload
+    # 顺手清过期条目，缓存不随用户数无限长
+    for _k in [k for k, v in _DASH_CACHE.items() if now - v.get("at", 0) >= 30]:
+        _DASH_CACHE.pop(_k, None)
+    _DASH_CACHE[uid] = {"at": now, "data": payload}
     return payload
 
 
@@ -1162,6 +1350,7 @@ def perf(range: str = "90", _: None = Depends(require_app)):
     rows = _holds()
     series: dict[str, dict[str, float]] = {}
     shares, costs, names = {}, [], {}
+    cost_missing: list[str] = []
     for r in rows:
         try:
             bars = (quote_service.kline(r["code"], "day", min(480, max(30, days))) or {}).get("items") or []
@@ -1173,11 +1362,20 @@ def perf(range: str = "90", _: None = Depends(require_app)):
             continue
         shares[r["code"]] = sh
         names[r["code"]] = r.get("name") or r["code"]
-        if r.get("cost") not in (None, ""):
-            costs.append(float(r["cost"]))
+        # A-38: 曲线含全部份额，成本却只累加填了 cost 的持仓时 pnl 系统性偏高。
+        # 任一入选持仓没填成本（空/0/非数字，与前端 pnl 口径一致），
+        # 成本与 pnl 整体回 null 并标出缺哪几只，不拿部分成本冒充总成本。
+        try:
+            cst = float(r.get("cost")) if r.get("cost") not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            cst = 0.0
+        if cst > 0:
+            costs.append(cst)
+        else:
+            cost_missing.append(names[r["code"]])
         series[r["code"]] = {str(b.get("t"))[:10]: float(b.get("c") or 0) for b in bars if b.get("c")}
     if not series:
-        return {"ok": False, "points": [], "cost": 0}
+        return {"ok": False, "points": [], "cost": None, "cost_missing": []}
     dates = sorted({d for s in series.values() for d in s})[-days:]
     last = {c: 0.0 for c in series}
     points, vals = [], []
@@ -1189,11 +1387,11 @@ def perf(range: str = "90", _: None = Depends(require_app)):
             v += last[c] * shares[c]
         vals.append(v)
         points.append({"d": d, "v": round(v, 2)})
-    cost = sum(costs)
+    cost = sum(costs) if costs and not cost_missing else None
     base = vals[0] or 1
     for p, v in zip(points, vals):
         p["r"] = round((v / base - 1) * 100, 2)
-        p["pnl"] = round(v - cost, 2) if cost else None
+        p["pnl"] = round(v - cost, 2) if cost is not None else None
     peak, maxdd, dd_at = -1e9, 0.0, None
     for p in points:
         peak = max(peak, p["v"])
@@ -1208,7 +1406,9 @@ def perf(range: str = "90", _: None = Depends(require_app)):
     for x in contrib:
         x["w"] = round(x["mv"] / total_mv * 100, 2)
     contrib.sort(key=lambda x: -x["mv"])
-    return {"ok": True, "points": points, "cost": round(cost, 2),
+    return {"ok": True, "points": points,
+            "cost": round(cost, 2) if cost is not None else None,
+            "cost_missing": cost_missing,
             "maxdd": round(maxdd, 2), "dd_at": dd_at, "contrib": contrib,
             "cur": round((vals[-1] / base - 1) * 100, 2) if vals else None}
 
@@ -1281,7 +1481,7 @@ def watch_summary(request: Request, _: None = Depends(require_app)):
     冷缓存原来要等 5.6 秒（场外基金净值 + 指数两路上游同步拉），现在走 stale-while-revalidate：
     进程启动就预热一次，之后过期先回旧值（带 stale 标记）、刷新丢后台线程。
     """
-    payload, stale, age = quote_service.swr("watch_summary", _watch_summary_build)
+    payload, stale, age = _watch_swr(current_uid(request))
     if payload is None:
         raise HTTPException(status_code=503, detail="行情暂时不可用，稍后重试")
     payload = dict(payload)
@@ -1289,10 +1489,24 @@ def watch_summary(request: Request, _: None = Depends(require_app)):
     if stale:
         payload["stale"] = True
         payload["age"] = int(age)
-    return _etag_response(request, payload)
+    # A-36: t/stale/age 每秒都变，排除出 ETag 哈希，否则 304 永不命中
+    stable = {k: v for k, v in payload.items() if k not in ("t", "stale", "age")}
+    return _etag_response(request, payload, stable)
 
 
-def _watch_summary_build() -> dict:
+def _watch_swr(uid: str):
+    """A-07: 手表快照含个人持仓，SWR 键带 uid；ttl 显式传，
+    否则带后缀的键名查不到 TTL 表会退回默认 60 秒。"""
+    return quote_service.swr(f"watch_summary:{uid}",
+                             lambda: _watch_summary_build(uid),
+                             ttl=quote_service.ttl_of("watch_summary"))
+
+
+def _watch_summary_build(uid: str | None = None) -> dict:
+    # SWR 后台刷新在新线程里跑，contextvar 不随线程复制（会默认 owner）：
+    # 必须在构建函数里显式把身份设回缓存键对应的 uid。
+    if uid:
+        store.set_uid(uid)
     rows = [s for s in store.list_stocks() if (s.get("bucket") or "watch") == "hold"]
     q = quote_service.quotes_snapshot([r["code"] for r in rows])["quotes"] if rows else {}
     try:
@@ -1403,6 +1617,7 @@ def _board_payload() -> dict:
             "today": round(htoday, 2) if rated else None}
     return {
         "server_time": q["server_time"], "market": q["market"], "stocks": out,
+        "source_status": q.get("source_status") or quotes.source_status(q.get("quotes") or {}),
         "sum": hsum,
         "alert_unread": len(store.list_price_alert_events(limit=99, unread_only=True)),
         # 定投「今天会不会真扣」也算好一起下发，手机少打一次 dca/plan
@@ -1497,6 +1712,9 @@ def etf_overlap(payload: dict = Body(...), _: None = Depends(require_auth)):
         raise HTTPException(400, "codes 需为数组")
     if not isinstance(compare, list):
         compare = []
+    # A-42: codes/compare 限长并只收短字符串，防超大数组打爆重合度计算
+    codes = [str(c).strip()[:16] for c in codes if isinstance(c, (str, int))][:50]
+    compare = [str(c).strip()[:16] for c in compare if isinstance(c, (str, int))][:20]
     tracked = store.list_stocks()
     return {"items": etf_mod.overlaps(codes, tracked, compare)}
 
@@ -2340,8 +2558,8 @@ def work_ai_filter(request: Request, payload: dict = Body(...), _: None = Depend
         stats = ov.get("mode_stats") or []
     except Exception:
         stats = []
-    cur_mid = int(payload.get("mode_id") or 0)
-    cur_weeks = int(payload.get("weeks") or 4)
+    cur_mid = _opt_int(payload.get("mode_id"), "mode_id", 0)
+    cur_weeks = _opt_int(payload.get("weeks"), "weeks", 4)
     cur_metric = str(payload.get("metric") or "focus")
     cur_q = str(payload.get("q") or "").strip()[:20]
     if not _ai_key(uid):
@@ -2522,274 +2740,11 @@ def _ai_norm_dt(v) -> str:
     return d
 
 
-@app.get("/api/v1/work")
-def work_all(_: None = Depends(require_auth)):
-    """工作台全量：类型清单 + 所有日程 + 每日提醒。"""
-    d = store.work_list()
-    d["daily"] = _daily_read()
-    return d
-
-
-# ---------- 每日提醒：一句话 + 一个时刻，按天重复 ----------
-# 不进 work_tasks（那张表是 type_id + due_at 的一次性日程），单独一份 JSON，
-# 前端跟着工作页一起取，服务端 notify.py --tick 也读同一份，两处只有一处真源。
-DAILY = DATA / "daily.json"
-
-
-def _daily_read() -> list:
-    try:
-        items = json.loads(DAILY.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [x for x in items if isinstance(x, dict) and x.get("time")]
-
-
-def _daily_write(items: list) -> None:
-    DAILY.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
-
-
-def _daily_norm(payload: dict, base: dict | None = None) -> dict:
-    it = dict(base or {})
-    t = str(payload.get("time", it.get("time", ""))).strip()[:5]
-    if not re.match(r"^\d{1,2}:\d{2}$", t):
-        raise HTTPException(400, "时间要 HH:MM")
-    hh, mm = t.split(":")
-    if int(hh) > 23 or int(mm) > 59:
-        raise HTTPException(400, "时间要 HH:MM")
-    it["time"] = "%02d:%s" % (int(hh), mm)
-    if "text" in payload or not it.get("text"):
-        it["text"] = str(payload.get("text", it.get("text", ""))).strip()[:24] or "每日提醒"
-    if "days" in payload or not it.get("days"):
-        it["days"] = "work" if str(payload.get("days", it.get("days", "all"))) == "work" else "all"
-    it["on"] = bool(payload.get("on", it.get("on", True)))
-    return it
-
-
-@app.get("/api/v1/daily")
-def daily_list(_: None = Depends(require_auth)):
-    return {"items": _daily_read()}
-
-
-@app.post("/api/v1/daily")
-def daily_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    items = _daily_read()
-    it = _daily_norm(payload)
-    it["id"] = (max([int(x.get("id") or 0) for x in items] or [0]) + 1)
-    items.append(it)
-    items.sort(key=lambda x: x["time"])
-    _daily_write(items)
-    return it
-
-
-@app.patch("/api/v1/daily/{rid}")
-def daily_edit(rid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    items = _daily_read()
-    cur = next((x for x in items if int(x.get("id") or 0) == rid), None)
-    if not cur:
-        raise HTTPException(404, "这条每日提醒不在了")
-    items[items.index(cur)] = _daily_norm(payload, cur)
-    items.sort(key=lambda x: x["time"])
-    _daily_write(items)
-    return cur
-
-
-@app.delete("/api/v1/daily/{rid}")
-def daily_del(rid: int, _: None = Depends(require_auth)):
-    items = _daily_read()
-    keep = [x for x in items if int(x.get("id") or 0) != rid]
-    if len(keep) == len(items):
-        raise HTTPException(404, "这条每日提醒不在了")
-    _daily_write(keep)
-    return {"ok": True}
-
-
-@app.post("/api/v1/work/types")
-def work_type_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.work_add_type(payload.get("name") or "")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/types/{tid}")
-def work_type_patch(tid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        ok = store.work_update_type(tid, payload.get("name") or "")
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    if not ok:
-        raise HTTPException(404, "没有这个类型")
-    return {"ok": True}
-
-
-@app.delete("/api/v1/work/types/{tid}")
-def work_type_del(tid: int, _: None = Depends(require_auth)):
-    return {"ok": True, "removed": store.work_del_type(tid)}
-
-
-@app.post("/api/v1/work/tasks")
-def work_task_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.work_add_task(int(payload.get("type_id") or 0),
-                                   payload.get("title") or "",
-                                   payload.get("note") or "",
-                                   payload.get("due_at") or "",
-                                   payload.get("days") or [])
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/tasks/{tid}")
-def work_task_patch(tid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    patch = {}
-    for k in ("title", "note", "due_at", "type_id", "done", "notified_at", "snooze_at", "days"):
-        if k in payload:
-            patch[k] = payload[k]
-    if not store.work_update_task(tid, patch):
-        raise HTTPException(404, "没有这条日程")
-    return {"ok": True}
-
-
-@app.delete("/api/v1/work/tasks/{tid}")
-def work_task_del(tid: int, _: None = Depends(require_auth)):
-    return {"ok": True, "removed": store.work_del_task(tid)}
-
-
-# ---- 专注模式 ----
-@app.get("/api/v1/work/day")
-def work_day(day: str, _: None = Depends(require_auth)):
-    try:
-        return store.work_day_brief(day)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.get("/api/v1/work/overview")
-def work_overview(start: str = "", end: str = "", mode: int | None = None, q: str = "",
-                  _: None = Depends(require_auth)):
-    """数据总览：按天汇总专注时长/场次/步数 + 任务完成数；批注和分析记录按天计数，q 只筛这两类。"""
-    try:
-        return store.work_overview(start, end, mode, q)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.get("/api/v1/work/focus")
-def work_focus(_: None = Depends(require_auth)):
-    return store.focus_list()
-
-
-@app.post("/api/v1/work/focus/modes")
-def focus_mode_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.focus_save_mode(None, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/focus/modes/{mid}")
-def focus_mode_patch(mid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.focus_save_mode(mid, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.delete("/api/v1/work/focus/modes/{mid}")
-def focus_mode_del(mid: int, _: None = Depends(require_auth)):
-    return {"ok": True, "removed": store.focus_del_mode(mid)}
-
-
-@app.post("/api/v1/work/focus/runs")
-def focus_run_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.focus_start_run(int(payload.get("mode_id") or 0), str(payload.get("plan") or "auto"))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/focus/runs/{rid}")
-def focus_run_patch(rid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.focus_update_run(rid, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-# ---- 步完成（跨设备共用一条账）----
-@app.get("/api/v1/work/focus/done")
-def focus_done_list(day: str = "", days: int = 3, _: None = Depends(require_auth)):
-    try:
-        return store.focus_step_done_list(day or store.today_bj(), days)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.post("/api/v1/work/focus/done")
-def focus_done_set(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.focus_set_step_done(
-            str(payload.get("day") or ""), int(payload.get("mode_id") or 0),
-            int(payload.get("step_idx") or 0), bool(payload.get("done")),
-            str(payload.get("by") or ""))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-# ---- 值班模式 ----
-@app.get("/api/v1/work/shift")
-def work_shift(_: None = Depends(require_auth)):
-    return store.shift_list()
-
-
-@app.post("/api/v1/work/shift/types")
-def shift_type_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.shift_save_type(None, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/shift/types/{tid}")
-def shift_type_patch(tid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.shift_save_type(tid, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.delete("/api/v1/work/shift/types/{tid}")
-def shift_type_del(tid: int, _: None = Depends(require_auth)):
-    return store.shift_del_type(tid)
-
-
-@app.post("/api/v1/work/shift/rosters")
-def shift_roster_add(payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.shift_save_roster(None, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.patch("/api/v1/work/shift/rosters/{rid}")
-def shift_roster_patch(rid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.shift_save_roster(rid, payload)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.delete("/api/v1/work/shift/rosters/{rid}")
-def shift_roster_del(rid: int, _: None = Depends(require_auth)):
-    return {"ok": True, "removed": store.shift_del_roster(rid)}
-
-
-@app.put("/api/v1/work/shift/overrides/{day}")
-def shift_override_set(day: str, payload: dict = Body(...), _: None = Depends(require_auth)):
-    try:
-        return store.shift_set_override(day, payload.get("shift_id"))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
+# 工作台路由已拆到 routers/work.py（批次4）；在此原位置 include，注册顺序不变。
+# _daily_read/_daily_write 再导出供上方 AI 助手调用（同一模块对象、同一把锁）。
+from routers import work as _work_router
+from routers.work import _daily_read, _daily_write  # noqa: F401
+app.include_router(_work_router.router)
 
 
 @app.get("/api/v1/fund/{code}/news")
@@ -2835,6 +2790,7 @@ def fund_news(code: str, limit: int = 20, _: None = Depends(require_auth)):
     items.sort(key=lambda x: x.get("time") or "", reverse=True)
     return {"code": code, "name": prof.get("name") or "",
             "report": pos.get("report") or "", "based_on": targets,
+            "source_status": quotes.stock_news_status(),
             "items": items[:max(1, min(int(limit), 40))]}
 
 
@@ -2844,6 +2800,7 @@ HOT_CAT = "热门板块"
 
 def _upcoming_events(days: int = 7) -> list[dict]:
     """需关注顶部的「关键日程」：固定日程 + 东财财经日历 + 用户手动加的 category=日程 条目。"""
+    days = max(1, min(int(days or 7), 366))   # A-42: 入口统一钳制
     events = market_calendar.upcoming(days)
     try:  # 自动日程（行业大会/央行议息/中美核心数据），抓不到就只用固定日程
         events += market_calendar.remote_events(days)
@@ -2925,6 +2882,7 @@ def _feed_payload() -> dict:
         "events": _upcoming_events(7),
         "trash_days": store.TRASH_DAYS,
         "market": mkt,
+        "news_source_status": livefeed.source_status(),
     }
 
 
@@ -2935,12 +2893,28 @@ def feed(request: Request, _: None = Depends(require_auth)):
 
 @app.get("/api/v1/boot")
 def boot(request: Request):
-    """一次拿齐 session + board + feed，减少移动网络下的往返（隧道单次 ~3s）。"""
+    """一次拿齐 session + board + feed，减少移动网络下的往返（隧道单次 ~3s）。
+    A-03: board/feed 单独走都被页面权限拦，聚合进 boot 不能绕过——
+    按 perm 裁剪，未开通的一侧回空形状（前端 applyBoard/applyFeed 不判空）。"""
     if not is_authed(request):
         return {"authed": False}
     uid = current_uid(request)
-    return {"authed": True, "board": _board_payload(), "feed": _feed_payload(),
-            "perms": authmu.perms(uid), "me": {"uid": uid,
+    perms = authmu.perms(uid)
+    board = _board_payload() if perms.get("quotes") else {
+        "server_time": "", "market": {}, "stocks": [], "sum": {},
+        "alert_unread": 0, "dca_plan": None, "lead": None, "lag": None,
+        "tags": [], "custom_tags": [], "tag_order": {"hold": [], "watch": []},
+        "flags": {}, "hold_count": 0, "watch_count": 0, "next_open_at": 0,
+    }
+    feed = _feed_payload() if perms.get("news") else {
+        "report": None, "read": False, "focus": [], "saved_count": 0,
+        "live": [], "live_limit": FEED_LIVE_LIMIT, "live_total": 0,
+        "live_stats": {}, "live_at": None, "days": [], "live_days": [],
+        "today": store.today_bj(), "events": [], "trash_days": store.TRASH_DAYS,
+        "market": {},
+    }
+    return {"authed": True, "board": board, "feed": feed,
+            "perms": perms, "me": {"uid": uid,
             "username": authmu.username_of(uid), "owner": uid == authmu.OWNER_UID}}
 
 
@@ -2953,10 +2927,10 @@ def read_report(rid: int, _: None = Depends(require_auth)):
 
 
 @app.delete("/api/v1/reports/{rid}/read")
-def unread_report(rid: int, _: None = Depends(require_auth)):
+def unread_report(rid: int, request: Request, _: None = Depends(require_auth)):
     with store.conn() as c:
         c.execute("DELETE FROM report_reads WHERE report_id=? AND user_id=?",
-                  (rid, current_uid(_)))
+                  (rid, current_uid(request)))
     return {"ok": True}
 
 
@@ -2968,7 +2942,7 @@ def weather_now(force: bool = False, _: None = Depends(require_auth)):
 
 # ---------------- 心率（快捷指令 / 壳把采样推上来，待机与体能页读） ----------------
 HR_FILE = DATA / "hr.json"
-_hr_lock = threading.Lock()
+_hr_lock = webcore.FileRLock(DATA / "hr.lock")  # 跨进程串行化 hr.json 读-改-写
 
 
 def _hr_load() -> dict:
@@ -2991,6 +2965,8 @@ def _hr_trim(d: dict) -> dict:
     now = time.time()
     keep = []
     for x in d.get("samples") or []:
+        if not isinstance(x, dict):
+            continue
         try:
             bpm = float(x.get("bpm"))
             at = float(x.get("at"))
@@ -3000,9 +2976,13 @@ def _hr_trim(d: dict) -> dict:
             continue
         if now - at > 3600:
             continue
+        # A-39: 未来采样（容忍 5 分钟时钟偏差）直接丢，否则 now-at 为负永不清掉
+        if at > now + 300:
+            continue
         keep.append({"bpm": round(bpm), "at": at})
+    keep.sort(key=lambda x: x["at"])
     d["samples"] = keep[-200:]
-    d["updated"] = keep[-1]["at"] if keep else 0
+    d["updated"] = d["samples"][-1]["at"] if d["samples"] else 0
     return d
 
 
@@ -3010,9 +2990,15 @@ def _hr_add(items: list, max_bpm: float | None = None) -> dict:
     now = time.time()
     with _hr_lock:
         d = _hr_load()
-        if max_bpm and 120 <= float(max_bpm) <= 230:
-            d["max_bpm"] = int(float(max_bpm))
+        try:
+            _mb = float(max_bpm) if max_bpm is not None else None
+        except (TypeError, ValueError):
+            _mb = None   # A-27: max_bpm 传非数字不再 500
+        if _mb and 120 <= _mb <= 230:
+            d["max_bpm"] = int(_mb)
         for it in items:
+            if not isinstance(it, dict):
+                continue
             try:
                 bpm = float(it.get("bpm"))
                 at = float(it.get("at") or now)
@@ -3025,10 +3011,35 @@ def _hr_add(items: list, max_bpm: float | None = None) -> dict:
         return d
 
 
+def _require_hr(request: Request) -> str:
+    """hr 接口鉴权：正常登录态（会话/设备/旧 cookie/兼容期 appkey）或 hr
+    作用域令牌（?k=<hr token> / X-Hr-Token）任一通过。hr 令牌只通 hr 接口：
+    中间件不把它解析成 uid 登录态，这里校验后只记 hr_uid，不写 state.uid。"""
+    uid = getattr(request.state, "uid", None)
+    if uid:
+        return uid
+    token = (request.query_params.get("k")
+             or request.headers.get("x-hr-token") or "").strip()
+    resolver = getattr(authmu, "resolve_hr_token", None)
+    hr_uid = None
+    if token and resolver is not None:
+        try:
+            hr_uid = resolver(token)
+        except Exception:
+            hr_uid = None
+    if not hr_uid:
+        raise HTTPException(status_code=401, detail="未登录")
+    request.state.hr_uid = hr_uid
+    store.set_uid(hr_uid)
+    return hr_uid
+
+
 @app.get("/api/v1/hr")
-def hr_get(bpm: float | None = None, at: float | None = None, max_bpm: float | None = None,
-           _: None = Depends(require_app)):
-    """不带参数就是读最近一小时采样；带 bpm 就是推一条（快捷指令直接 GET 这个 URL 最省事）。"""
+def hr_get(request: Request, bpm: float | None = None, at: float | None = None,
+           max_bpm: float | None = None):
+    """不带参数就是读最近一小时采样；带 bpm 就是推一条（快捷指令直接 GET 这个 URL 最省事）。
+    鉴权认登录态或 hr 作用域令牌；带 bpm 的 GET 跨站请求已被中间件拒绝（A-33）。"""
+    _require_hr(request)
     if bpm is not None:
         _hr_add([{"bpm": bpm, "at": at or time.time()}], max_bpm)
     d = _hr_load()
@@ -3036,333 +3047,60 @@ def hr_get(bpm: float | None = None, at: float | None = None, max_bpm: float | N
             "max_bpm": d.get("max_bpm") or 0, "metrics": d.get("metrics") or {},
             "metrics_at": d.get("metrics_at") or 0}
 
-
-# ---------- 音乐：正在播放的封面 + 第三方歌词匹配（个人自用，只做本机缓存） ----------
-# 歌词源是网易云那两个老接口，非官方，随时可能变；命中就落盘，之后离线直接用。
-# 封面优先用壳从系统「音乐」App 拿到的封面，拿不到时再按「歌名+歌手」问 iTunes。
-_LYRIC_FILE = DATA / "lyric_cache.json"
-_COVER_FILE = DATA / "cover_cache.json"
-_mus_lock = threading.Lock()
-_UA = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
-
-
-def _cache_load(p: Path) -> dict:
-    try:
-        return json.loads(p.read_text("utf-8"))
-    except Exception:
-        return {}
-
-
-def _cache_save(p: Path, d: dict) -> None:
-    try:
-        if len(d) > 800:                       # 只留最近 800 首，别无限长
-            for k in list(d.keys())[: len(d) - 800]:
-                d.pop(k, None)
-        p.write_text(json.dumps(d, ensure_ascii=False), "utf-8")
-    except Exception:
-        pass
-
-
-def _norm(s: str) -> str:
-    return re.sub(r"[\s\W_]+", "", (s or "").lower())
-
-
-def _lyric_key(title: str, artist: str) -> str:
-    # 前缀带源名：换源以后旧缓存自然作废，不会被上一版残留污染
-    return f"qq|{_norm(title)}|{_norm(artist)}"
-
-
-_QQ_H = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-         "Referer": "https://y.qq.com/"}
-
-
-def _qq_search(title: str, artist: str, limit: int = 8) -> list:
-    """QQ 音乐搜索（非官方接口）。返回 [{mid,name,artists,dur_s,album_mid}]。
-    「歌名 + 歌手」拼在一起查经常直接 0 条（接口按整串匹配），所以先用歌名查，
-    不够再补一次「歌名 歌手」并去重 —— 封面/歌词以前时有时无就是这里只剩一种查法。"""
-    def _one(w: str) -> list:
-        try:
-            r = requests.get("https://c.y.qq.com/soso/fcgi-bin/client_search_cp",
-                             params={"w": w, "n": limit, "format": "json"},
-                             headers=_QQ_H, timeout=8)
-            return (r.json() or {}).get("data", {}).get("song", {}).get("list") or []
-        except Exception:
-            return []
-    raw = _one(title) if title else []
-    if len(raw) < 3 and artist:
-        extra = _one(f"{title} {artist}".strip())
-        seen = {x.get("songmid") for x in raw}
-        raw += [x for x in extra if x.get("songmid") not in seen]
-    out = []
-    for x in raw:
-        out.append({
-            "mid": x.get("songmid") or "",
-            "name": x.get("songname") or "",
-            "artists": [a.get("name") or "" for a in (x.get("singer") or [])],
-            "dur_s": float(x.get("interval") or 0) / 1000.0,
-            "album_mid": x.get("albummid") or "",
-        })
-    return out
-
-
-def _itunes_cover(title: str, artist: str, dur_s: float = 0) -> tuple:
-    """iTunes Search（免费公开、无需登录、https），QQ 拿不到专辑图时兜底。
-    返回 (600x600 图 url, 匹配到的曲名)；拿不到就 ("", "")。"""
-    try:
-        r = requests.get("https://itunes.apple.com/search",
-                         params={"term": f"{title} {artist}".strip(), "entity": "song", "limit": 12},
-                         headers={"User-Agent": "Mozilla/5.0"}, timeout=9)
-        results = (r.json() or {}).get("results") or []
-    except Exception:
-        return "", ""
-    best, best_rate, best_url = "", -1.0, ""
-    for it in results:
-        name, arts = it.get("trackName") or "", it.get("artistName") or ""
-        rate = 0.0
-        if title and title == name: rate += 3
-        elif title and title in name: rate += 2
-        if artist and artist == arts: rate += 4
-        elif artist and artist in arts: rate += 2
-        try: ms = float(it.get("trackTimeMillis") or 0) / 1000.0
-        except Exception: ms = 0.0
-        if dur_s and ms and abs(ms - dur_s) <= 4: rate += 3
-        u = it.get("artworkUrl100") or ""
-        if rate >= 5 and u and rate > best_rate:
-            best, best_rate, best_url = name, rate, u.replace("100x100bb", "600x600bb")
-    return best_url, best
-
-
-def _qq_pick(items: list, title: str, artist: str, dur_s: float):
-    """挑最像的一首：歌名相等/包含、歌手相等/包含，时长差 3 秒内加分最多。原唱优先。"""
-    best, bestRate = None, -1.0
-    for i, it in enumerate(items):
-        arts = " ".join(it["artists"])
-        rate = 0.0
-        nt, ns = _norm(title), _norm(it["name"])
-        if nt and nt == ns:
-            rate += 3
-        elif nt and nt in ns:
-            rate += 2
-        na = _norm(artist)
-        if na:
-            if na == _norm(arts):
-                rate += 4
-            elif na in _norm(arts):
-                rate += 2
-            elif any(na in _norm(a) for a in it["artists"]):
-                rate += 1
-        if dur_s > 0 and it["dur_s"] > 0 and abs(it["dur_s"] - dur_s) <= 3:
-            rate += 3
-        rate -= i * 0.1
-        if rate > bestRate:
-            best, bestRate = it, rate
-    return best
-
-
-@app.get("/api/v1/lyric")
-def lyric_get(title: str = "", artist: str = "", dur: float = 0,
-              _: None = Depends(require_app)):
-    """按歌名+歌手（时长当校验）匹配歌词，命中返回 LRC 原文，解析交给前端。"""
-    title, artist = (title or "").strip(), (artist or "").strip()
-    if not title:
-        return {"ok": False, "error": "缺少歌名"}
-    key = _lyric_key(title, artist)
-    with _mus_lock:
-        cache = _cache_load(_LYRIC_FILE)
-    if key in cache:
-        return {"ok": True, "hit": True, "cached": True, "lrc": cache[key].get("lrc") or "",
-                "matched": cache[key].get("matched") or {}}
-    items = _qq_search(title, artist)
-    if not items:
-        return {"ok": False, "error": "搜索失败（QQ 源不可达）"}
-    it = _qq_pick(items, title, artist, float(dur or 0))
-    if not it or not it["mid"]:
-        return {"ok": True, "hit": False, "error": "没搜到"}
-    try:
-        r2 = requests.get("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
-                          params={"songmid": it["mid"], "format": "json", "nobase64": 1},
-                          headers=dict(_QQ_H, Referer="https://y.qq.com/portal/player.html"),
-                          timeout=8)
-        lrc = ((r2.json() or {}).get("lyric")) or ""
-    except Exception as e:
-        return {"ok": False, "error": f"取词失败：{type(e).__name__}"}
-    if not lrc.strip():
-        return {"ok": True, "hit": False, "error": "这首没有歌词"}
-    matched = {"mid": it["mid"], "title": it["name"], "artist": ",".join(it["artists"]),
-               "dur": int(it["dur_s"] * 1000)}
-    with _mus_lock:
-        cache = _cache_load(_LYRIC_FILE)
-        cache[key] = {"lrc": lrc, "matched": matched, "at": int(time.time())}
-        _cache_save(_LYRIC_FILE, cache)
-    return {"ok": True, "hit": True, "cached": False, "lrc": lrc, "matched": matched}
-
-
-@app.get("/api/v1/cover")
-def cover_get(title: str = "", artist: str = "", dur: float = 0, pic: str = "",
-              _: None = Depends(require_app)):
-    """壳拿不到封面（云端曲目常见）时的兜底：同一套 QQ 搜索的专辑图。
-    歌词和封面走同一个匹配函数，不会出现图跟词不是同一首。"""
-    title, artist = (title or "").strip(), (artist or "").strip()
-    if pic:
-        return {"ok": True, "url": pic, "cached": True}     # 壳已经拿到图，直接用
-    if not title:
-        return {"ok": False, "error": "缺少歌名"}
-    key = _lyric_key(title, artist)
-    with _mus_lock:
-        cache = _cache_load(_COVER_FILE)
-    if key in cache:
-        return {"ok": True, "url": cache[key], "cached": True}
-    items = _qq_search(title, artist)
-    with_pic = [x for x in items if x["album_mid"]]
-    it = _qq_pick(with_pic, title, artist, float(dur or 0)) if with_pic else None
-    if it:
-        url = f"https://y.gtimg.cn/music/photo_new/T002R500x500M000{it['album_mid']}.jpg"
-    else:
-        url, hit = _itunes_cover(title, artist, float(dur or 0))
-        if not url:
-            return {"ok": True, "url": "", "error": "两个源都没找到这张封面"}
-        it = {"name": hit}
-    with _mus_lock:
-        cache = _cache_load(_COVER_FILE)
-        cache[key] = url
-        _cache_save(_COVER_FILE, cache)
-    return {"ok": True, "url": url, "cached": False, "track": it["name"]}
-
-
-_COVER_IMG_DIR = DATA / "cover-img"
-_COVER_IMG_HOSTS = ("gtimg.cn", "qq.com", "mzstatic.com", "apple.com")
-
-
-@app.get("/api/v1/cover_img")
-def cover_img(url: str = "", _: None = Depends(require_app)):
-    """同源封面代理：待机歌词的粒子封面要读像素（getImageData），而 QQ / 苹果图床都不发
-    CORS 头，浏览器直连只能画不能采。这里只放行已知图床，按 URL 的 md5 落盘缓存。
-    只输出图片本身的字节，和不加这层一样用；区别是同源，画布不会被污染。"""
-    if not url:
-        raise HTTPException(status_code=400, detail="缺少 url")
-    host = (urllib.parse.urlparse(url).hostname or "").lower()
-    if not any(host == h or host.endswith("." + h) for h in _COVER_IMG_HOSTS):
-        raise HTTPException(status_code=403, detail="图片来源不允许")
-    os.makedirs(_COVER_IMG_DIR, exist_ok=True)
-    path = _COVER_IMG_DIR / (hashlib.md5(url.encode()).hexdigest() + ".img")
-    if path.exists() and path.stat().st_size > 1024:
-        return FileResponse(path, media_type="image/jpeg",
-                            headers={"Cache-Control": "public, max-age=604800"})
-    try:
-        r = requests.get(url, timeout=8,
-                         headers={"User-Agent": "Mozilla/5.0", "Referer": "https://y.qq.com/"})
-    except Exception:
-        raise HTTPException(status_code=502, detail="封面取不到")
-    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if r.status_code != 200 or not r.content or not ctype.startswith("image/"):
-        raise HTTPException(status_code=502, detail="封面取不到")
-    body = r.content[:8 * 1024 * 1024]
-    try:
-        tmp = str(path) + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(body)
-        os.replace(tmp, str(path))
-    except Exception:
-        pass
-    return Response(content=body, media_type=ctype,
-                    headers={"Cache-Control": "public, max-age=604800"})
-
-
-_MUSIC_SEARCH_CACHE = {}
-
-
-def _itunes_search(term: str, kind: str, limit: int) -> list:
-    """Apple 的公开目录检索（iTunes Search）。自签包没有 MusicKit 能力，
-    所以搜索只用这个不用登录的接口，播放交给系统「音乐」App。
-    kind=album 返回专辑，kind=song 返回单曲。"""
-    entity = "album" if kind == "album" else "song"
-    out = []
-    # 中文歌在 cn 店经常是 0 条（大陆曲库不在 iTunes 目录里），港台店最全；
-    # 三个店都试一遍、取结果最多的那个，英文歌才会落到默认店。
-    for country in ("cn", "hk", "tw", None):
-        params = {"term": term, "media": "music", "entity": entity, "limit": str(limit)}
-        if country:
-            params["country"] = country
-        try:
-            r = requests.get("https://itunes.apple.com/search", params=params,
-                             headers={"User-Agent": "Mozilla/5.0"}, timeout=9)
-            items = (r.json() or {}).get("results") or []
-        except Exception:
-            items = []
-        if len(items) > len(out):
-            out = items
-        if len(out) >= limit:
-            break
-    res = []
-    for it in out:
-        art = (it.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
-        if kind == "album":
-            res.append({
-                "id": str(it.get("collectionId") or ""),
-                "name": it.get("collectionName") or "",
-                "artist": it.get("artistName") or "",
-                "art": art,
-                "url": it.get("collectionViewUrl") or "",
-                "year": (it.get("releaseDate") or "")[:4],
-                "tracks": it.get("trackCount") or 0,
-            })
-        else:
-            res.append({
-                "id": str(it.get("trackId") or ""),
-                "name": it.get("trackName") or "",
-                "artist": it.get("artistName") or "",
-                "album": it.get("collectionName") or "",
-                "art": art,
-                "url": it.get("trackViewUrl") or "",
-                "dur": round(float(it.get("trackTimeMillis") or 0) / 1000.0, 1),
-            })
-    return [x for x in res if x["name"] and x["url"]]
-
-
-@app.get("/api/v1/music/search")
-def music_search(term: str = "", kind: str = "album", limit: int = 24,
-                 _: None = Depends(require_app)):
-    """搜 Apple Music 目录里的专辑/单曲。结果里带 Apple 的页面地址，
-    前端点一下就是把这个地址交给壳（UIApplication.open）打开系统「音乐」。"""
-    term = (term or "").strip()
-    if len(term) < 1:
-        return {"ok": True, "items": []}
-    kind = "song" if kind == "song" else "album"
-    limit = max(1, min(40, int(limit or 24)))
-    key = f"{kind}|{term.lower()}|{limit}"
-    hit = _MUSIC_SEARCH_CACHE.get(key)
-    if hit:
-        return {"ok": True, "items": hit, "cached": True}
-    items = _itunes_search(term, kind, limit)
-    if len(_MUSIC_SEARCH_CACHE) > 200:
-        _MUSIC_SEARCH_CACHE.clear()
-    if items:
-        _MUSIC_SEARCH_CACHE[key] = items
-    return {"ok": True, "items": items, "cached": False}
+# 音乐路由已拆到 routers/music.py（批次4）；在此原位置 include，注册顺序不变。
+from routers import music as _music_router
+app.include_router(_music_router.router)
 
 
 @app.get("/api/v1/hr/link")
-def hr_link(request: Request, _: None = Depends(require_app)):
-    """给快捷指令用的推送地址（带 appkey）：GET 带 bpm 或 POST JSON 都行。"""
+def hr_link(request: Request, ttl: int | None = None, ttl_days: float | None = None,
+            _: None = Depends(require_admin)):
+    """给快捷指令用的心率推送地址：只带 hr 作用域令牌，不再下发 APP_KEY。
+    令牌只能通 /api/v1/hr，泄露也不等于 owner 登录态。ttl 秒 / ttl_days 天
+    可选，默认 90 天（兼容快捷指令长期使用；authmu 机制默认 600s，app 层传
+    90 天），钳制 60 秒..365 天。require_admin 保持；appkey 只读身份已被
+    中间件拦下，不能用它铸令牌。"""
+    uid = current_uid(request)
+    if ttl is not None:
+        ttl_s = int(ttl)
+    elif ttl_days is not None:
+        ttl_s = int(float(ttl_days) * 86400)
+    else:
+        ttl_s = 90 * 86400
+    ttl_s = max(60, min(ttl_s, 365 * 86400))
+    r = _authmu_fn("create_hr_token")(uid, ttl=ttl_s)
+    r = r if isinstance(r, dict) else {"token": r}
+    token = str(r.get("token") or "")
+    if not token:
+        raise HTTPException(status_code=503, detail="hr 令牌生成失败")
+    q = urllib.parse.quote(token, safe="")
     base = str(request.base_url).rstrip("/")
     prefix = request.url.path.split("/api/")[0].rstrip("/")
-    return {"ok": True, "url": f"{base}{prefix}/api/v1/hr?k={APP_KEY}",
-            "path": f"api/v1/hr?k={APP_KEY}",
+    return {"ok": True, "url": f"{base}{prefix}/api/v1/hr?k={q}",
+            "path": f"api/v1/hr?k={q}",
+            "expires_at": r.get("expires_at"), "ttl": ttl_s,
+            "note": "链接带的是仅限心率接口的令牌，有效期见 expires_at；到期后重新复制新链接更新快捷指令。",
             "max_bpm": _hr_load().get("max_bpm") or 0}
 
-
 @app.post("/api/v1/hr")
-def hr_post(payload: dict = Body(...), _: None = Depends(require_app)):
+def hr_post(request: Request, payload: dict = Body(...)):
+    _require_hr(request)
     items = payload.get("samples")
     if not isinstance(items, list):
         items = [payload] if "bpm" in payload else []
-    d = _hr_add(items, payload.get("max_bpm"))
+    _mb = payload.get("max_bpm")
+    if _mb is not None:
+        try:
+            _mb = float(_mb)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "max_bpm 需为数字")
+    d = _hr_add(items, _mb)
     metrics = payload.get("metrics")
     if isinstance(metrics, dict) and metrics:
         with _hr_lock:
             d = _hr_load()
             clean = {}
-            for k, v in metrics.items():
+            for k, v in list(metrics.items())[:32]:   # A-39: metrics 键数设上限
                 try:
                     clean[str(k)[:32]] = round(float(v), 2)
                 except Exception:
@@ -3389,6 +3127,7 @@ def event_hide(payload: dict = Body(...), _: None = Depends(require_auth)):
 def events_list(request: Request, days: int = 7):
     """关键日程（固定 + 自动 + 手动），报告 cron 与外部工具共用同一口径。"""
     require_app(request)
+    days = max(1, min(int(days or 7), 366))   # A-42: days 钳制 1..366
     return {"today": store.today_bj(), "days": days, "events": _upcoming_events(days)}
 
 
@@ -3407,13 +3146,15 @@ def hot_board(force: bool = False, _: None = Depends(require_auth)):
 
 
 @app.get("/api/v1/analysis")
-def report_analysis(section: str = "", limit: int = 8, _: None = Depends(require_auth)):
+def report_analysis(request: Request, section: str = "", limit: int = 8,
+                    _: None = Depends(require_auth)):
     """报告里的分析原文：宏观政策 macro / 大盘行情 market / 热门板块 hot。
 
     一次拿齐前端要用的三段，避免隧道上多开请求；section 传了就只返回那一类。
     """
     limit = max(1, min(int(limit or 8), 20))
-    brief.ensure()   # 本站自生成：没有段落就现算一段，避免永远空着
+    # B-08 接线：显式传当前请求 uid，不靠 store 上下文隐式传递
+    brief.ensure(uid=current_uid(request))   # 本站自生成：没有段落就现算一段，避免永远空着
     if section:
         if section not in ("macro", "market", "hot"):
             raise HTTPException(400, "section 需为 macro/market/hot")
@@ -3431,228 +3172,10 @@ def hot_snapshot(payload: dict = Body(default={}), _: None = Depends(require_aut
             "at": s["fetched_at"], "text": hot.text("am")}
 
 
-# ---------------- stocks ----------------
-@app.get("/api/v1/stocks")
-def stocks(bucket: str | None = None, _: None = Depends(require_auth)):
-    return store.list_stocks(bucket)
-
-
-def _fill_auto_tags(code: str) -> None:
-    """后台补外网标签：快速关注先返回，不让 F10 接口拖住请求。"""
-    try:
-        if not store.get_stock(code):
-            return
-        new = tags_mod.auto_tags(code)
-        if new:
-            store.set_external_tags(code, new)  # 只 UPDATE 已存在的行，避免删了又被写回来
-    except Exception:
-        pass
-
-
-@app.post("/api/v1/stocks")
-def add_stock(background: BackgroundTasks, payload: dict = Body(...), _: None = Depends(require_auth)):
-    code = (payload.get("code") or "").strip()
-    if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码需为 6 位数字")
-    fast = bool(payload.get("fast"))
-    name = (payload.get("name") or "").strip()
-    if not (fast and name):  # 搜索/热度榜带名称时跳过同步行情校验
-        d = quote_service.quotes_fetch([code]).get(code)
-        if not d:
-            raise HTTPException(400, "取不到该代码的行情，请确认代码正确")
-        name = name or d["name"]
-    payload["code"] = code
-    payload["name"] = name
-    payload.setdefault("bucket", "watch")
-    has_tags = bool(payload.get("tags"))
-    if not has_tags and not fast:
-        payload["tags"] = tags_mod.auto_tags(code)
-    elif has_tags:
-        payload["tags"] = payload["tags"][:4]
-    existing = store.get_stock(code)
-    if existing:  # 已存在：不改所属页，避免把持仓改成关注；空的标签不覆盖旧值
-        payload.pop("bucket", None)
-        if not payload.get("tags"):
-            payload.pop("tags", None)
-        if not payload.get("custom_tags"):
-            payload.pop("custom_tags", None)
-    result = store.upsert_stock(payload)
-    if fast and not has_tags:
-        background.add_task(_fill_auto_tags, code)
-    return result
-
-
-@app.get("/api/v1/stocks/{code}/external-tags")
-def external_tags(code: str, _: None = Depends(require_auth)):
-    """给「添加个股」弹窗预览外网 API 标签；不写库。"""
-    code = code.strip()
-    if not code.isdigit() or len(code) != 6:
-        raise HTTPException(400, "代码需为 6 位数字")
-    return {"code": code, "tags": tags_mod.auto_tags(code)}
-
-
-@app.post("/api/v1/stocks/{code}/autotag")
-def autotag_stock(code: str, _: None = Depends(require_auth)):
-    s = store.get_stock(code)
-    if not s:
-        raise HTTPException(404, "个股不存在")
-    # 刷新外网标签，最多 4 个；抓取失败（空结果）时保留旧标签
-    new = tags_mod.auto_tags(code)
-    return store.set_external_tags(code, new) if new else s
-
-
-@app.patch("/api/v1/stocks/{code}")
-def edit_stock(code: str, payload: dict = Body(...), _: None = Depends(require_auth)):
-    if not store.get_stock(code):
-        raise HTTPException(404, "个股不存在")
-    return store.upsert_stock(payload, code)
-
-
-@app.post("/api/v1/stocks/{code}/bucket")
-def move_stock(code: str, payload: dict = Body(...), _: None = Depends(require_auth)):
-    r = store.set_bucket(code, (payload.get("bucket") or "").strip())
-    if not r:
-        raise HTTPException(400, "bucket 需为 hold 或 watch")
-    return r
-
-
-@app.get("/api/v1/stocks/{code}/live-news")
-def stock_live_news(code: str, hours: int = 2, name: str = "",
-                    _: None = Depends(require_auth)):
-    """个股详情「公司 · 消息」：只给近 N 小时（默认 2h）的实时新闻。
-
-    不做历史记录检索（笔记 / 日报 / 更早的新闻都不查），后台每小时刷新一次。
-    港股/美股没有个股级扫描，改在实时新闻库里按名称/代码匹配。
-    """
-    code = (code or "").strip()
-    if not code.isdigit() or len(code) != 6:
-        terms = [x for x in (name.strip(), code) if len(x) >= 2][:4]
-        h = max(1, min(int(hours or 24), 24))
-        return {"hours": h, "items": store.search_live_recent(terms, hours=h * 24, limit=12) if terms else []}
-    return {"hours": max(1, min(int(hours or 2), 24)),
-            "items": store.list_live_news(code, hours=hours)}
-
-
-@app.get("/api/v1/etf/news/{code}")
-def etf_news(code: str, name: str = "", hours: int = 24,
-             _: None = Depends(require_auth)):
-    """ETF「最新新闻」：近 N 小时新闻标题里，命中 ETF 名称或其前十大成分股名的消息。"""
-    code = (code or "").strip()
-    if not etf_mod.is_etf_code(code):
-        raise HTTPException(400, "代码需为 6 位 ETF 代码")
-    nm = (name or "").strip()
-    if not nm:
-        try:
-            nm = (quote_service.quotes_fetch([code]).get(code) or {}).get("name") or ""
-        except Exception:
-            nm = ""
-    etf_terms = []
-    if nm:
-        etf_terms.append(nm)
-        i = nm.find("ETF")
-        if i > 0:
-            etf_terms.append(nm[:i + 3])
-            base = nm[:i]
-            # 只保留较长的指数名（沪深300/中证500/红利低波…），避免「通信」「银行」
-            # 这种两字行业词把无关新闻（例如空管通信故障）也匹配进来。
-            if len(base) >= 4:
-                etf_terms.append(base)
-    hold_terms = []
-    try:
-        h = quote_service.etf_holdings(code)
-        for x in (h.get("stocks") or [])[:6]:
-            n = str(x.get("name") or "").strip()
-            if len(n) >= 2 and n not in hold_terms:
-                hold_terms.append(n)
-    except Exception:
-        pass
-    terms = list(dict.fromkeys(etf_terms + hold_terms))
-    etf_set = set(etf_terms)
-    items = store.search_live_recent(terms, hours=hours, limit=30)
-    for it in items:
-        it["match"] = "ETF" if it.get("match") in etf_set else "成分股"
-    h = max(1, min(int(hours or 24), 72))
-    return {"hours": h, "terms": terms[:12], "items": items}
-
-
-@app.get("/api/v1/stocks/{code}/related-notes")
-def stock_related_notes(code: str, _: None = Depends(require_auth)):
-    """删个股前问一句：笔记里还有多少跟它相关的内容。"""
-    return store.related_notes(code)
-
-
-@app.delete("/api/v1/stocks/{code}")
-def rm_stock(code: str, with_notes: bool = False, _: None = Depends(require_auth)):
-    removed = store.delete_stock(code, with_notes=with_notes)
-    return {"ok": True, "notes_removed": removed}
-
-
-# ---------------- groups（兼容保留） ----------------
-@app.get("/api/v1/groups")
-def groups(_: None = Depends(require_auth)):
-    return store.list_groups()
-
-
-@app.post("/api/v1/groups")
-def add_group(payload: dict = Body(...), _: None = Depends(require_auth)):
-    name = (payload.get("name") or "").strip()
-    if not name:
-        raise HTTPException(400, "组名不能为空")
-    return store.create_group(name, payload.get("color") or "#0a84ff")
-
-
-@app.patch("/api/v1/groups/{gid}")
-def edit_group(gid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    r = store.update_group(gid, payload.get("name"), payload.get("color"), payload.get("sort"))
-    if not r:
-        raise HTTPException(404, "分组不存在")
-    return r
-
-
-@app.delete("/api/v1/groups/{gid}")
-def rm_group(gid: int, _: None = Depends(require_auth)):
-    store.delete_group(gid)
-    return {"ok": True}
-
-
-# ---------------- notes ----------------
-@app.get("/api/v1/notes")
-def notes(tag: str | None = None, q: str | None = None, code: str | None = None,
-          kind: str | None = None, day: str | None = None, stage: str | None = None,
-          _: None = Depends(require_auth)):
-    return {"items": store.list_notes(tag=tag, q=q, code=code, kind=kind, day=day, stage=stage),
-            "tags": store.all_note_tags(), "days": store.note_days(),
-            "today": store.today_bj()}
-
-
-@app.post("/api/v1/notes")
-def add_note(payload: dict = Body(...), _: None = Depends(require_auth)):
-    content = (payload.get("content") or "").strip()
-    if not content:
-        raise HTTPException(400, "内容不能为空")
-    # day：按某一天写批注（created_at 落到那天中午，记录页/总览页看到的就是那天）
-    day = str(payload.get("day") or "").strip()[:10]
-    when = f"{day} 12:00:00" if re.match(r"^\d{4}-\d{2}-\d{2}$", day) else None
-    return store.add_note(content, payload.get("tags") or [], payload.get("stock_code"),
-                          payload.get("kind") or "idea", when=when,
-                          stage=(payload.get("stage") or "idea"))
-
-
-@app.patch("/api/v1/notes/{nid}")
-def edit_note(nid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    r = store.update_note(nid, payload.get("content"), payload.get("tags"),
-                          payload.get("pinned"), payload.get("stock_code"), payload.get("kind"),
-                          payload.get("answer"), payload.get("memo"), payload.get("stage"))
-    if not r:
-        raise HTTPException(404, "笔记不存在")
-    return r
-
-
-@app.delete("/api/v1/notes/{nid}")
-def rm_note(nid: int, _: None = Depends(require_auth)):
-    if not store.delete_note(nid):
-        raise HTTPException(404, "笔记不存在")
-    return {"ok": True}
+# 持仓/分组/笔记路由已拆到 routers/stocks.py（批次4）；原位置 include，顺序不变。
+from routers import stocks as _stocks_router
+from routers.stocks import notes, stocks  # noqa: F401  供 board/搜索/基金新闻直接调用
+app.include_router(_stocks_router.router)
 
 
 # ---------------- 新闻总结（记录·新闻 → 总结；每天 08:00/20:00 各一张） ----------------
@@ -3667,17 +3190,17 @@ def digests(frm: str | None = None, to: str | None = None, limit: int = 60,
 
 @app.post("/api/v1/digest")
 def save_digest(payload: dict = Body(...), _: None = Depends(require_auth)):
-    content = (payload.get("content") or "").strip()
+    content = _req_str(payload, "content").strip()
     if not content:
         raise HTTPException(400, "内容不能为空")
-    day = (payload.get("day") or store.today_bj()).strip()[:10]
-    slot = (payload.get("slot") or "am").strip().lower()
+    day = (_req_str(payload, "day").strip() or store.today_bj())[:10]
+    slot = (_req_str(payload, "slot", "am").strip() or "am").lower()
     if slot not in store.DIGEST_SLOTS:
         raise HTTPException(400, "slot 只能是 am 或 pm")
     row = store.upsert_digest(
-        day, content, payload.get("total") or 0, slot,
-        (payload.get("window_start") or "").strip(),
-        (payload.get("window_end") or "").strip(),
+        day, content, _opt_int(payload.get("total"), "total", 0), slot,
+        _req_str(payload, "window_start").strip(),
+        _req_str(payload, "window_end").strip(),
     )
     # 总结一入库就在后台预生成「重点」语音，用户打开时通常已经能直接播
     try:
@@ -3815,10 +3338,11 @@ def sync(_: None = Depends(require_auth)):
 @app.get("/api/v1/news")
 def news(day: str | None = None, start: str | None = None, end: str | None = None,
          _: None = Depends(require_auth)):
-    return {"items": store.list_news(day, start=start, end=end), "days": store.news_days()}
+    return {"items": store.list_news(day, start=start, end=end), "days": store.news_days(),
+            "source_status": livefeed.source_status()}
 
 
-_AUTO_READ = {"day": ""}
+_AUTO_READ: dict = {}   # A-07: uid -> 已自动已读的日期，按用户记
 
 
 def _auto_read_old_news() -> None:
@@ -3827,14 +3351,15 @@ def _auto_read_old_news() -> None:
     只在本进程每天跑一次，不额外扫表；跨天时下一次请求自然触发。
     """
     day = store.now_bj()[:10]
-    if _AUTO_READ.get("day") == day:
+    uid = store.uid()
+    if _AUTO_READ.get(uid) == day:
         return
     try:
         n = store.mark_read_before(day)
     except Exception:
         log.exception("自动已读旧资讯失败")
         return
-    _AUTO_READ["day"] = day
+    _AUTO_READ[uid] = day
     if n:
         log.info("跨天自动已读：%s 之前 %s 条", day, n)
 
@@ -3845,8 +3370,11 @@ def news_inbox(page: int = 1, size: int = 50, max_id: int | None = None, only: s
     """新闻收件箱：only=unread 从新到旧分页（max_id 冻结本次会话，level=A/B/C 筛级别），
     only=read 回看近 24h。"""
     _auto_read_old_news()
-    return store.news_inbox(page=page, size=size, max_id=max_id,
-                            only=only if only in ("read", "all") else "unread", level=level)
+    out = store.news_inbox(page=page, size=size, max_id=max_id,
+                           only=only if only in ("read", "all") else "unread", level=level)
+    if isinstance(out, dict):
+        out["source_status"] = livefeed.source_status()
+    return out
 
 
 @app.get("/api/v1/news/unread-count")
@@ -3857,9 +3385,14 @@ def news_unread_count(max_id: int | None = None, _: None = Depends(require_auth)
 
 @app.post("/api/v1/news/read")
 def news_mark_read(payload: dict = Body(...), _: None = Depends(require_auth)):
-    ids = payload.get("ids") or ([payload["id"]] if payload.get("id") else [])
+    if "ids" in payload and payload.get("ids") is not None:
+        ids = _id_list(payload.get("ids"))
+    elif payload.get("id"):
+        ids = [_opt_int(payload.get("id"), "id")]
+    else:
+        ids = []
     return {"ok": True, "read": store.mark_news_read(ids),
-            **store.unread_newer(payload.get("max_id"))}
+            **store.unread_newer(_opt_int(payload.get("max_id"), "max_id"))}
 
 
 @app.post("/api/v1/news/read-pages")
@@ -4009,7 +3542,12 @@ def _eastmoney_notice(url: str) -> dict | None:
     out = {"title": title, "content": content[:30000], "date": notice_date,
            "truncated": len(content) > 30000}
     with _em_notice_lock:
+        # A-35: 公告缓存加上限（200 条）并顺手清过期项，防长期运行无限长
+        for k in [k for k, (ts, _v) in _em_notice_cache.items() if now - ts >= 600]:
+            _em_notice_cache.pop(k, None)
         _em_notice_cache[code] = (now, out)
+        while len(_em_notice_cache) > 200:
+            _em_notice_cache.pop(next(iter(_em_notice_cache)), None)
     return out
 
 
@@ -4059,7 +3597,7 @@ def rm_flag(fid: int, _: None = Depends(require_auth)):
 
 
 @app.post("/api/v1/flags")
-def push_flags(payload: dict = Body(...), _: None = Depends(require_app)):
+def push_flags(payload: dict = Body(...), _: None = Depends(require_admin)):
     """定时任务/脚本推送个股新闻或公告：{code,title,kind,source,url,published_at} 或 {items:[...]}。"""
     items = payload.get("items")
     if not isinstance(items, list):
@@ -4071,14 +3609,17 @@ def push_flags(payload: dict = Body(...), _: None = Depends(require_app)):
 @app.post("/api/v1/flags/read")
 def read_flags(payload: dict = Body(default={}), _: None = Depends(require_app)):
     payload = payload or {}
-    n = store.flag_mark_read(codes=payload.get("codes") or [], ids=payload.get("ids") or [])
+    codes = payload.get("codes") or []
+    if not isinstance(codes, list) or not all(isinstance(x, str) for x in codes):
+        raise HTTPException(400, "codes 需为字符串数组")
+    n = store.flag_mark_read(codes=codes, ids=_id_list(payload.get("ids")))
     return {"ok": True, "read": n, "summary": store.flag_summary()}
 
 
 @app.post("/api/v1/events/parse")
 def events_parse(payload: dict = Body(...), _: None = Depends(require_auth)):
     """把一段话里的「日期 + 标的」拆成多条日程（只解析，不写库）。"""
-    text = (payload.get("text") or "").strip()
+    text = _req_str(payload, "text").strip()
     if not text:
         raise HTTPException(400, "先粘贴一段话")
     from datetime import date
@@ -4089,15 +3630,39 @@ def events_parse(payload: dict = Body(...), _: None = Depends(require_auth)):
 
 @app.post("/api/v1/news")
 def add_news(payload: dict = Body(...), _: None = Depends(require_auth)):
-    title = (payload.get("title") or "").strip()
+    """手动加需关注/日程条目。A-15: source 服务端固定 manual（成员不能伪造
+    live/report 进公共新闻流），day/weight 做范围校验，且不覆盖已有的公共行。"""
+    title = _req_str(payload, "title").strip()[:200]
     if not title:
         raise HTTPException(400, "标题不能为空")
-    return store.add_news(payload.get("day") or store.today_bj(),
-                          payload.get("category") or "市场", title,
-                          payload.get("body") or "", int(payload.get("weight") or 5),
-                          payload.get("source") or "manual",
-                          tag=(payload.get("tag") or "").strip())
-
+    day = _req_str(payload, "day").strip()[:10] or store.today_bj()
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, "day 需为 YYYY-MM-DD")
+    category = _req_str(payload, "category").strip()[:20] or "市场"
+    body = _req_str(payload, "body")[:5000]
+    tag = _req_str(payload, "tag").strip()[:20]
+    weight = _opt_int(payload.get("weight"), "weight", 5)
+    if not 1 <= weight <= 10:
+        raise HTTPException(400, "weight 需在 1-10")
+    # 不走 store.add_news 的无条件 ON CONFLICT DO UPDATE：那会覆盖同
+    # day+category+title 的公共新闻（live/report）。这里原子 upsert 且
+    # 只允许更新已有的 manual 行；命中公共行则 409，check-then-write 无竞态窗口。
+    with store.conn() as c:
+        c.execute(
+            "INSERT INTO news(day,category,title,body,weight,source,created_at,tag)"
+            " VALUES(?,?,?,?,?,'manual',?,?)"
+            " ON CONFLICT(day,category,title) DO UPDATE SET"
+            " weight=excluded.weight, body=excluded.body, tag=excluded.tag"
+            " WHERE news.source='manual'",
+            (day, category, title, body, weight, store.now_bj(), tag),
+        )
+        r = c.execute("SELECT * FROM news WHERE day=? AND category=? AND title=?",
+                      (day, category, title)).fetchone()
+    if r is None or r["source"] != "manual":
+        raise HTTPException(409, "同日同类已有同名公共条目，不能覆盖")
+    return dict(r)
 
 @app.patch("/api/v1/news/{nid}")
 def edit_news(nid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
@@ -4129,7 +3694,7 @@ def rename_tag(payload: dict = Body(...), _: None = Depends(require_auth)):
 
 @app.post("/api/v1/news/{nid}/save")
 def save_news(nid: int, payload: dict = Body(...), _: None = Depends(require_auth)):
-    r = store.toggle_save(nid, int(payload.get("saved", 1)))
+    r = store.toggle_save(nid, _opt_int(payload.get("saved", 1), "saved", 1))
     if not r:
         raise HTTPException(404, "条目不存在")
     if r.get("saved"):
@@ -4138,14 +3703,18 @@ def save_news(nid: int, payload: dict = Body(...), _: None = Depends(require_aut
 
 
 @app.delete("/api/v1/news/{nid}")
-def rm_news(nid: int, _: None = Depends(require_auth)):
-    store.delete_news(nid)
+def rm_news(nid: int, request: Request, _: None = Depends(require_auth)):
+    role = authmu.role_of(current_uid(request))
+    if "role" in inspect.signature(store.delete_news).parameters:
+        store.delete_news(nid, role=role)
+    else:
+        store.delete_news(nid)
     return {"ok": True}
 
 
 # ---------------- 多选删除 ----------------
 @app.post("/api/v1/bulk-delete")
-def bulk_delete(payload: dict = Body(...), _: None = Depends(require_auth)):
+def bulk_delete(request: Request, payload: dict = Body(...), _: None = Depends(require_auth)):
     kind = payload.get("kind") or ""
     ids = payload.get("ids") or []
     if kind not in ("stock", "note", "news"):
@@ -4154,14 +3723,22 @@ def bulk_delete(payload: dict = Body(...), _: None = Depends(require_auth)):
         raise HTTPException(400, "没有选中条目")
     if len(ids) > 500:
         raise HTTPException(400, "一次最多删除 500 项")
-    r = store.bulk_delete(kind, ids, with_notes=bool(payload.get("with_notes")))
+    # store.bulk_delete 若已支持 role 就传（新闻批量删同样按角色判定），否则旧签名
+    if "role" in inspect.signature(store.bulk_delete).parameters:
+        r = store.bulk_delete(kind, ids, with_notes=bool(payload.get("with_notes")),
+                              role=authmu.role_of(current_uid(request)))
+    else:
+        r = store.bulk_delete(kind, ids, with_notes=bool(payload.get("with_notes")))
     return {"ok": True, **r}
 
 
 # ---------------- 回收站 ----------------
 @app.get("/api/v1/trash")
 def trash_list(_: None = Depends(require_auth)):
-    return {"items": store.list_trash(), "days": store.TRASH_DAYS}
+    # deleted_by 透出（store 新版带此字段；旧版补 None，前端可直接读）
+    items = [{**it, "deleted_by": it.get("deleted_by")} if isinstance(it, dict) else it
+             for it in store.list_trash()]
+    return {"items": items, "days": store.TRASH_DAYS}
 
 
 @app.post("/api/v1/trash/{tid}/restore")
@@ -4169,6 +3746,14 @@ def trash_restore(tid: int, _: None = Depends(require_auth)):
     r = store.restore_trash(tid)
     if not r:
         raise HTTPException(404, "回收站里没有这一项")
+    if r.get("conflict"):
+        # A-13 接线：业务唯一键已被新行占用、条目保留在回收站。
+        # 回明确的 409 + code，前端据此提示「未恢复」，不再误报已恢复。
+        return JSONResponse(
+            {"ok": False, "conflict": True, "code": "trash_conflict",
+             "kind": r.get("kind"), "title": r.get("title"),
+             "error": "已有同名条目，未恢复（回收站里仍保留）"},
+            status_code=409)
     return r
 
 
@@ -4261,7 +3846,7 @@ def _trend_key(it):
 
 
 @app.get("/api/v1/wind/fundamentals")
-def wind_fundamentals(code: str = ""):
+def wind_fundamentals(code: str = "", _: None = Depends(require_auth)):
     """个股基本面（Wind 预取结果，只读缓存，不发新请求、不耗积分）。
     数据由 scripts/wind_brief.py 在每次报告前预取，落在 data/wind_cache.db 的
     wind_metrics 表；没有就返回 ok=false，前端显示“暂无”。
@@ -4345,11 +3930,23 @@ def assetver():
                         headers={"Cache-Control": "no-store"})
 
 
+@app.get("/VERSION")
+def version_file():
+    """壳（Android/iOS）按 /stocks/VERSION 比对网页包，触发整包重下。
+    此前该路径 404，热更从未生效；内容只是网页批次标记（如 0.0.12-h1），不参与 APK 版本判定。"""
+    try:
+        v = (BASE / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        v = "0.0.0"
+    return PlainTextResponse(v, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/")
 def index(k: str | None = None):
-    """带上正确的 k 参数（APK 内嵌）即自动登录 365 天，无需输入密码。"""
+    """兼容期内带上正确的 k 参数（APK 内嵌 appkey）即自动登录 365 天；
+    appkey 兼容关闭后不再换 cookie，需登录或设备配对。"""
     r = HTMLResponse(content=_render_index(), headers={"Cache-Control": "no-cache"})
-    if k and hmac.compare_digest(k.strip(), APP_KEY):
+    if k and appkey_compat_enabled() and hmac.compare_digest(k.strip(), webcore.APP_KEY):
         exp = int(time.time()) + APP_TTL
         r.set_cookie("sk", _sign(exp), max_age=APP_TTL, httponly=True, samesite="lax", path="/stocks")
     return r
@@ -4370,11 +3967,15 @@ def _warm_market_loop() -> None:
             st = quotes.market_status() or {}
             if st.get("state") in ("open", "pre", "lunch"):
                 quote_service.market_all(False)
+                jobhealth.record_success("market_warm")
                 time.sleep(45)
             else:
+                jobhealth.record_success("market_warm", "off-hours")
                 time.sleep(150)
         except Exception as e:         # 预热失败不影响主服务
             log.warning("行情预热失败：%s", e)
+            jobhealth.record_failure("market_warm", e)
+            jobhealth.maybe_alert("market_warm", "failure")
             time.sleep(120)
 
 

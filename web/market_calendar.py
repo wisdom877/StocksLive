@@ -13,6 +13,7 @@ FOMC 官方日期每年由 Fed 公布，需要把新年份加进 FOMC_DECISIONS�
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -24,6 +25,7 @@ except Exception:  # pragma: no cover
     requests = None
 
 BJ = timezone(timedelta(hours=8))
+log = logging.getLogger("market_calendar")
 
 # 美联储 2026 年议息会议：决议公布（美东第二天 14:00）换算成北京时间。
 # 夏令时 3/8–11/1 为 02:00，冬令时为 03:00；2026-10-28 会议 → 10-29 02:00。
@@ -192,9 +194,12 @@ def _em_rows(start: str, end: str, max_pages: int = 8) -> list[dict]:
         if not data:
             break
         for r in data:
-            rows[(r.get("START_DATE"), r.get("FE_NAME"))] = r
+            if isinstance(r, dict):
+                rows[(r.get("START_DATE"), r.get("FE_NAME"))] = r
         if len(data) < 100:
             break
+        if page == max_pages:
+            log.warning("东财财经日历超过 %d 页（%d 条），结果可能截断", max_pages, len(rows))
     return list(rows.values())
 
 
@@ -212,17 +217,19 @@ def _match(rules, name: str):
 
 def _classify(row: dict) -> dict | None:
     """把一条东财日历行转成日程候选；不要的返回 None。"""
-    raw = (row.get("FE_NAME") or "").strip()
+    if not isinstance(row, dict):
+        return None
+    raw = str(row.get("FE_NAME") or "").strip()
     name = raw.replace("：", ":")
     if not raw or _NOISE.search(name):
         return None
-    t = (row.get("FE_TYPE") or "").strip()
-    day = (row.get("START_DATE") or "")[:10]
+    t = str(row.get("FE_TYPE") or "").strip()
+    day = str(row.get("START_DATE") or "")[:10]
     if not day:
         return None
-    hm = (row.get("START_DATE") or "")[11:16]
+    hm = str(row.get("START_DATE") or "")[11:16]
     time_s = "" if hm in ("", "00:00") else hm
-    city = (row.get("CITY") or "").strip()
+    city = str(row.get("CITY") or "").strip()
 
     is_cb = ("议息会议" in t or "央行利率决议" in name or "FOMC" in name
              or "美联储议息" in name)
@@ -375,6 +382,8 @@ def remote_events(days: int = 7, today: str | None = None) -> list[dict]:
     except Exception:
         cached = _read_cache_file()
         if cached:
-            return [dict(e) for e in cached if e.get("day", "") <= end.isoformat()]
+            # 磁盘兜底双向过滤（B-34）：过去事件不进「未来 N 天」窗口
+            return [dict(e) for e in cached
+                    if base.isoformat() <= str(e.get("day", "")) <= end.isoformat()]
         return []
 

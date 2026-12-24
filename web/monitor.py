@@ -13,12 +13,14 @@
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import threading
 import time
 from datetime import datetime, timedelta
 
+import jobhealth
 import quotes
 import store
 
@@ -29,11 +31,37 @@ COOLDOWN = 900          # 同一标的 15 分钟内不重复改写，避免抖�
 IDX_BASE = 1.5          # 指数基础阈值（%）
 STK_BASE = 2.5          # 个股 / ETF 基础阈值（%）
 LEVELS = [(2.5, "剧烈异动"), (1.6, "显著异动"), (1.0, "异动")]
-# quotes.fetch 返回裸代码（sh000001 → 000001）
-A_INDEX = ["000001", "399001", "399006", "000300"]
+# 指数必须带市场前缀：裸 000001 会被 secid 判成深市平安银行、000300 判成深市代码。
+# quotes.fetch 返回裸代码为键（sh000001 → 000001），取数时按裸代码回查；
+# 指数批与个股批分开取，避免 sh000001 与 sz000001 同批同键互相覆盖。
+A_INDEX = ["sh000001", "sz399001", "sz399006", "sh000300"]
 IDX_NAME = {"000001": "上证指数", "399001": "深证成指", "399006": "创业板指", "000300": "沪深300"}
 _last: dict[str, float] = {}
 _last_level: dict[str, int] = {}
+_cool_day = ""
+_last_fund_sig: dict[str, tuple] = {}
+
+
+@contextlib.contextmanager
+def _as_uid(uid: str | None):
+    """后台扇出：显式 uid 时在该账号上下文跑，跑完恢复（B-08 模块侧）。"""
+    if not uid:
+        yield
+        return
+    prev = store.uid()
+    store.set_uid(uid)
+    try:
+        yield
+    finally:
+        store.set_uid(prev)
+
+
+def _uids() -> list[str]:
+    try:
+        import authmu
+        return authmu.active_uids() or [store.uid()]
+    except Exception:
+        return [store.uid()]
 _started = False
 _lock = threading.Lock()
 
@@ -89,7 +117,14 @@ def _level(pct: float, thr: float) -> tuple[int, str]:
 
 
 def _cool(key: str, level: int) -> bool:
-    """同档位 15 分钟内不重复；跨档升级立即放行。"""
+    """同档位 15 分钟内不重复；跨档升级立即放行。档位按日+账号重置（B-18/B-08）。"""
+    global _cool_day
+    today = store.today_bj()
+    if _cool_day != today:
+        _cool_day = today
+        _last.clear()
+        _last_level.clear()
+    key = f"{store.uid()}:{key}"
     now = time.time()
     if level <= _last_level.get(key, 0) and now - _last.get(key, 0) < COOLDOWN:
         return False
@@ -103,7 +138,7 @@ def _upsert(kind: str, code: str | None, text: str, tag: str, when: str | None =
     """同一天同一标的只留一条自动记录，内容随行情更新。"""
     day = (when or store.today_bj())[:10]
     try:
-        rows = store.list_notes(kind=kind, day=day, code=code or None, limit=30)
+        rows = store.list_notes(kind=kind, day=day, code=code or None, limit=200)
         for r in rows:
             if tag in (r.get("tags") or []):
                 store.update_note(int(r["id"]), content=text)
@@ -138,18 +173,19 @@ def _money(pct: float, mv: float) -> float:
     return mv - mv / (1 + pct / 100.0) if abs(pct) < 100 else 0.0
 
 
-def check(force: bool = False) -> list[dict]:
+def _check(force: bool = False) -> list[dict]:
     hits: list[dict] = []
     try:
         if not force:
             st = quotes.market_status() or {}
             state = st.get("state", "") if isinstance(st, dict) else (st[0] if st else "")
-            if not quotes.is_trading_day() or state != "open":
+            if not quotes.is_trading_day(store.today_bj()) or state != "open":
                 return hits
 
         idx = quotes.fetch(A_INDEX) or {}
         fired = []
-        for code in A_INDEX:
+        for sym in A_INDEX:
+            code = sym[2:]
             d = idx.get(code) or {}
             pct = d.get("pct")
             if pct is None:
@@ -166,7 +202,7 @@ def check(force: bool = False) -> list[dict]:
         if fired:
             hit_txt = "、".join(f"{x['name']} {x['pct']:+.2f}%" for x in fired)
             rest = [f"{IDX_NAME.get(c, (idx[c].get('name') or c)).replace('指数', '')} {float(idx[c]['pct']):+.2f}%"
-                    for c in A_INDEX if c not in {x['code'] for x in fired}
+                    for c in (x[2:] for x in A_INDEX) if c not in {x['code'] for x in fired}
                     and idx.get(c) and idx[c].get("pct") is not None]
             text = f"{hit_txt}（触发线 {min(x['thr'] for x in fired):.1f}%）"
             if rest:
@@ -205,11 +241,17 @@ def check(force: bool = False) -> list[dict]:
             hits.append({"scope": "holding" if held else "watch", "code": code, "name": name, "pct": p,
                          "level": label, "impact": round(impact, 2)})
     except Exception:
+        log.exception("盘中异动检查失败")
         return hits
     return hits
 
 
-def fund_moves(force: bool = False) -> list[dict]:
+def check(force: bool = False, uid: str | None = None) -> list[dict]:
+    with _as_uid(uid):
+        return _check(force)
+
+
+def _fund_moves(force: bool = False) -> list[dict]:
     """场外基金持仓只在净值更新后才动，所以单独在收盘后（20 点以后）跑一遍。
 
     阈值同样按当日波动放大：净值型没有振幅数据，用基础 3%。
@@ -241,6 +283,12 @@ def fund_moves(force: bool = False) -> list[dict]:
             impact = _money(p, sh * px)
             hits.append({"scope": "fund", "code": r["code"], "name": name, "pct": p,
                          "impact": round(impact, 2), "when": _when(d)})
+        # 同一净值签名不重复 upsert（20 点后每 2 分钟一轮，净值不变就别反复写库）
+        sig = tuple(sorted((h["code"], h["pct"]) for h in hits))
+        if hits and _last_fund_sig.get(store.uid()) == sig:
+            return hits
+        if hits:
+            _last_fund_sig[store.uid()] = sig
         # 同一天多只净值异动不拆成好几条：并成一条组合级记录
         if len(hits) >= 2:
             total = sum(h["impact"] or 0 for h in hits)
@@ -252,28 +300,33 @@ def fund_moves(force: bool = False) -> list[dict]:
             text = f"{_short(h['name'])} 净值 {h['pct']:+.2f}%｜约影响组合 {h['impact']:+,.0f} 元"
             _upsert("note", h["code"], text, "自动异动", h.get("when"))
     except Exception:
+        log.exception("净值异动检查失败")
         return hits
     return hits
 
 
+def fund_moves(force: bool = False, uid: str | None = None) -> list[dict]:
+    with _as_uid(uid):
+        return _fund_moves(force)
+
+
 def _loop() -> None:
     while True:
-        try:
-            check()
-        except Exception as e:
-            log.warning("盘中异动失败：%s", e)
-        try:
-            fund_moves()
-        except Exception as e:
-            log.warning("净值异动失败：%s", e)
-        try:
-            global_check()
-        except Exception as e:
-            log.warning("海外异动失败：%s", e)
-        try:
-            news_check()
-        except Exception as e:
-            log.warning("要闻记录失败：%s", e)
+        errors = []
+        for uid in _uids():          # B-08：按启用账号扇出，不再只服务 owner
+            for fn, label in ((check, "盘中异动"), (fund_moves, "净值异动"),
+                              (global_check, "海外异动"), (news_check, "要闻记录")):
+                try:
+                    fn(uid=uid)
+                except Exception as e:
+                    log.warning("%s失败（%s）：%s", label, uid, e)
+                    errors.append(f"{label}({uid}): {e}")
+        # 任务健康：一轮全过记成功，任一子检查失败记失败并告警（限频）
+        if errors:
+            jobhealth.record_failure("monitor", "; ".join(errors))
+            jobhealth.maybe_alert("monitor", "failure")
+        else:
+            jobhealth.record_success("monitor")
         time.sleep(INTERVAL)
 
 
@@ -288,7 +341,7 @@ GLOBAL_STOCKS = ["usNVDA", "usAAPL", "usTSLA", "usMSFT", "usGOOGL", "usAMZN",
 G_IDX_BASE = 2.0
 G_STK_BASE = 4.0
 GLOBAL_TAG = "海外异动"
-_last_global = 0.0
+_last_global: dict[str, float] = {}
 
 
 def _global_upsert(day: str, text: str, when: str) -> None:
@@ -307,13 +360,12 @@ def _global_upsert(day: str, text: str, when: str) -> None:
         log.warning("海外异动记录失败：%s", e)
 
 
-def global_check(force: bool = False) -> list[dict]:
+def _global_check(force: bool = False) -> list[dict]:
     """港美股指数与关注度高的美股：指数 ±2%、个股 ±4%（按振幅自适应抬高）。"""
-    global _last_global
     now = time.time()
-    if not force and now - _last_global < GLOBAL_INTERVAL:
+    if not force and now - _last_global.get(store.uid(), 0.0) < GLOBAL_INTERVAL:
         return []
-    _last_global = now
+    # 节流戳在抓取成功后才记（见下）：失败也记会把重试压掉 10 分钟（B-18）
     hits: list[dict] = []
     # 指数和个股一次问完：连发两个请求时上游失败退避，第二拍会直接拿到空
     try:
@@ -323,6 +375,8 @@ def global_check(force: bool = False) -> list[dict]:
         return hits
     if not q:
         log.warning("海外行情为空（上游可能限流），本轮跳过")
+        return hits
+    _last_global[store.uid()] = now
     fired: list[tuple[str, float, float, int, dict]] = []
     for code in GLOBAL_IDX:
         bare = code[2:]
@@ -374,6 +428,11 @@ def global_check(force: bool = False) -> list[dict]:
     return hits
 
 
+def global_check(force: bool = False, uid: str | None = None) -> list[dict]:
+    with _as_uid(uid):
+        return _global_check(force)
+
+
 # ---------------- 要闻：重大快讯第一时间落成记录 ----------------
 NEWS_TAG = "自动要闻"
 NEWS_WINDOW = 30                 # 只看最近 30 分钟，避免启动时把历史新闻全灌进来
@@ -403,26 +462,27 @@ def _news_seen_today() -> set[str]:
             if str(r.get("created_at") or "").startswith(store.today_bj()[:10])}
 
 
-def news_check(force: bool = False, window: int = NEWS_WINDOW) -> list[dict]:
+def _news_check(force: bool = False, window: int = NEWS_WINDOW) -> list[dict]:
     """A 级、财联社重点、或命中「暴涨暴跌/突发/财报」的 B 级，落一条记录。"""
     hits: list[dict] = []
     try:
-        rows = store.list_live(limit=100) or []
+        rows = store.list_live(limit=500) or []
     except Exception as e:
         log.warning("要闻读取失败：%s", e)
         return hits
     now_bj = datetime.now(quotes.BJ)
+    now_s = now_bj.strftime("%Y-%m-%d %H:%M")
     cutoff = (now_bj - timedelta(minutes=window)).strftime("%Y-%m-%d %H:%M")
-    # 服务重启 / 上游抖动期间可能漏掉几分钟，用游标续上（最多回溯 6 小时，防止一次灌满）
+    # 游标按账号分开（meta 是全局表，扇出时共用会让先跑的账号替别人推进，B-08）；
+    # 停机后从游标续上、最多回溯 6 小时（B-18：旧逻辑 last<=cutoff 时只回溯 30 分钟）
+    meta_key = f"news_check_ts:{store.uid()}"
     try:
-        last = str(store.get_meta("news_check_ts", "") or "")
+        last = str(store.get_meta(meta_key, "") or store.get_meta("news_check_ts", "") or "")
         floor = (now_bj - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M")
-        if last and last > cutoff:
-            cutoff = max(last, floor)
-    except Exception:
-        pass
-    try:
-        store.set_meta("news_check_ts", now_bj.strftime("%Y-%m-%d %H:%M"))
+        if last and floor <= last <= now_s:
+            cutoff = last
+        elif last and last < floor:
+            cutoff = floor
     except Exception:
         pass
     today = store.today_bj()[:10]
@@ -431,9 +491,9 @@ def news_check(force: bool = False, window: int = NEWS_WINDOW) -> list[dict]:
         got = sum(1 for r in store.list_notes(tag=NEWS_TAG, day=today, limit=200))
     except Exception:
         got = 0
-    for r in rows:
-        if got >= NEWS_PER_DAY:
-            break
+    # list_live 倒序；按时间正序处理，触上限/失败时游标停在最早未处理处，下轮续上
+    pending_from = ""
+    for r in sorted(rows, key=lambda x: str(x.get("published_at") or "")):
         when = str(r.get("published_at") or "")
         if not when or when < cutoff:
             continue
@@ -442,25 +502,41 @@ def news_check(force: bool = False, window: int = NEWS_WINDOW) -> list[dict]:
             continue
         lvl = str(r.get("level") or "C").upper()
         hot = bool(NEWS_HOT.search(title))
-        if not (lvl == "A" or int(r.get("alert") or 0) or (lvl == "B" and hot)):
+        try:
+            alert = int(r.get("alert") or 0)
+        except (TypeError, ValueError):
+            alert = 0
+        if not (lvl == "A" or alert or (lvl == "B" and hot)):
             continue
         pfx = _news_prefix(title)
         if pfx in seen:
             continue
-        tag2 = ""
-        # 财联社 title 往往是整段电报，记录里只留标题句 + 一句，避免一行压倒整个记录页
+        if got >= NEWS_PER_DAY:
+            pending_from = pending_from or when
+            break
         body = title if len(title) <= 150 else title[:148].rstrip("，。、 ") + "…"
-        tags = [NEWS_TAG] + ([tag2] if tag2 else [])
         try:
-            store.add_note(body, tags, r.get("stock_code") or None,
+            store.add_note(body, [NEWS_TAG], r.get("stock_code") or None,
                            kind="note", when=when)
         except Exception as e:
             log.warning("要闻记录失败：%s", e)
-            continue
+            pending_from = pending_from or when
+            break
         seen.add(pfx)
         got += 1
         hits.append({"scope": "news", "code": r.get("stock_code") or "", "name": title[:40], "pct": 0})
+    # 处理完才推进游标；有未处理（上限/失败）停在该条时间，靠 seen 去重续跑
+    try:
+        store.set_meta(meta_key, pending_from or now_s)
+    except Exception:
+        pass
     return hits
+
+
+def news_check(force: bool = False, window: int = NEWS_WINDOW,
+               uid: str | None = None) -> list[dict]:
+    with _as_uid(uid):
+        return _news_check(force, window)
 
 
 def start() -> None:

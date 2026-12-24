@@ -6,12 +6,15 @@
 """
 from __future__ import annotations
 
+import contextlib
+import logging
 import re
 import threading
 import time
 from datetime import datetime, timedelta
 
 import hot
+import jobhealth
 import market
 import store
 
@@ -19,7 +22,8 @@ REPORT_ID = 0            # 专用占位 id：不和真实报告（report_id>=1�
 KIND = "post"
 _TTL = 900               # 15 分钟重新生成一次（盘中数字会变）
 _lock = threading.Lock()
-_last = {"at": 0.0, "day": ""}
+_last: dict[str, dict] = {}   # uid -> {at, day}，多用户各算各的（B-08）
+log = logging.getLogger("brief")
 
 import json  # noqa: F401  (预留，便于本地调试落盘)
 
@@ -60,12 +64,28 @@ def _fmt_num(x, nd=2) -> str:
 
 
 def _today_data_day(m: dict) -> str:
+    now = datetime.now(store.BJ)
     for row in (m.get("a") or []):
         t = str(row.get("time") or "")
         mo = re.match(r"(\d{2})-(\d{2})", t)
         if mo:
-            return f"{datetime.now(store.BJ).year}-{mo.group(1)}-{mo.group(2)}"
-    return datetime.now(store.BJ).strftime("%Y-%m-%d")
+            # 跨年：1 月初看到 12 月数据是去年，别拼成今年 12 月的未来日期（B-13 附带）
+            year = now.year - 1 if (now.month == 1 and mo.group(1) == "12") else now.year
+            return f"{year}-{mo.group(1)}-{mo.group(2)}"
+    return now.strftime("%Y-%m-%d")
+
+
+@contextlib.contextmanager
+def _as_uid(uid: str | None):
+    if not uid:
+        yield
+        return
+    prev = store.uid()
+    store.set_uid(uid)
+    try:
+        yield
+    finally:
+        store.set_uid(prev)
 
 
 def _glue(text: str) -> str:
@@ -243,12 +263,13 @@ def _macro_text(news: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def generate(force: bool = False) -> dict:
+def _generate(force: bool = False) -> dict:
     """生成并写入两段分析；15 分钟内不重复生成（force 强制刷新）。"""
     with _lock:
         now = time.time()
-        if not force and now - _last["at"] < _TTL and _last["day"]:
-            return {"ok": True, "cached": True, "day": _last["day"]}
+        last = _last.get(store.uid()) or {"at": 0.0, "day": ""}
+        if not force and now - last["at"] < _TTL and last["day"]:
+            return {"ok": True, "cached": True, "day": last["day"]}
 
         m = market.all_market(False)
         try:
@@ -261,9 +282,11 @@ def generate(force: bool = False) -> dict:
         # 上游偶发把「涨跌幅」当成「点位」回：这时整段指数会缺，直接不写，
         # 保留上一次正常的分析，别让面板出现没有指数、只剩结论的残篇
         if not mtext or "- 指数" not in mtext:
+            # 失败也记时间戳退避，避免无段落时每个请求都同步重试打上游（B-13 附带）
+            _last[store.uid()] = {"at": now, "day": last["day"]}
             return {"ok": False, "err": "行情数据异常，保留上一版"}
         _save(day, mtext, ntext)
-        _last.update(at=now, day=day)
+        _last[store.uid()] = {"at": now, "day": day}
         return {"ok": True, "cached": False, "day": day}
 
 
@@ -277,18 +300,25 @@ def _save(day: str, market_text: str, macro_text: str) -> None:
                 "(report_id,section,stock_code,day,kind,title,content,created_at,user_id)"
                 " VALUES(?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(user_id,report_id,section,stock_code) DO UPDATE SET"
+                " day=excluded.day, kind=excluded.kind, title=excluded.title,"
                 " content=excluded.content, created_at=excluded.created_at",
                 (REPORT_ID, section, "", day, KIND, title, body, ts, store.uid()))
 
 
-def ensure() -> None:
+def generate(force: bool = False, uid: str | None = None) -> dict:
+    with _as_uid(uid):
+        return _generate(force)
+
+
+def ensure(uid: str | None = None) -> None:
     """接口调用前顺手保证有内容：没有段落就生成一次，异常不打扰请求。"""
     try:
-        if store.list_sections("market", 1):
-            return
-        generate()
+        with _as_uid(uid):
+            if store.list_sections("market", 1):
+                return
+            generate()
     except Exception:
-        pass
+        log.exception("brief ensure 失败")
 
 
 def start() -> None:
@@ -297,9 +327,22 @@ def start() -> None:
         time.sleep(3)
         while True:
             try:
-                generate()
-            except Exception as e:  # 上游抖动不影响服务
-                print("brief generate failed:", e)
+                import authmu
+                uids = authmu.active_uids()
+            except Exception:
+                uids = [store.uid()]
+            errors = []
+            for uid in uids:      # B-08：按启用账号扇出，不再只写 owner 名下
+                try:
+                    generate(uid=uid)
+                except Exception as e:  # 上游抖动不影响服务
+                    log.warning("brief generate failed (%s): %s", uid, e)
+                    errors.append(f"{uid}: {e}")
+            if errors:
+                jobhealth.record_failure("brief", "; ".join(errors))
+                jobhealth.maybe_alert("brief", "failure")
+            else:
+                jobhealth.record_success("brief")
             time.sleep(_TTL)
 
     threading.Thread(target=loop, daemon=True).start()

@@ -31,26 +31,35 @@ def main() -> int:
                     help="连日报摘录一起扫（复盘长句常顺手提个股，容易刷屏，默认关）")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
+    if a.hours < 1:
+        ap.error("--hours 必须 >= 1")
+    if a.limit < 1:
+        ap.error("--limit 必须 >= 1")
 
     store.init()
-    since = (datetime.now(BJ) - timedelta(hours=max(1, a.hours))).strftime("%Y-%m-%d %H:%M:%S")
+    since = (datetime.now(BJ) - timedelta(hours=a.hours)).strftime("%Y-%m-%d %H:%M:%S")
     with store.conn() as c:
         rows = c.execute(
             "SELECT title, source, weight, level, published_at, created_at FROM news"
-            " WHERE COALESCE(published_at, created_at) >= ?"
+            " WHERE COALESCE(NULLIF(published_at, ''), created_at) >= ?"
             "   AND (source != 'report' OR ?)"
             "   AND (source != 'live' OR weight >= 8 OR UPPER(COALESCE(level,'')) IN ('A','B'))"
             " ORDER BY id DESC LIMIT ?",
-            (since, 1 if a.include_report else 0, max(1, a.limit)),
+            (since, 1 if a.include_report else 0, a.limit + 1),
         ).fetchall()
+    truncated = len(rows) > a.limit
+    rows = rows[:a.limit]
+    if truncated:
+        print(f"警告：窗口内新闻超过 --limit {a.limit} 条，更早的未扫到，"
+              "请加大 --limit 重跑", file=sys.stderr)
 
     added, hits = 0, []
     for r in rows:
         n = store.flag_scan(
             r["title"],
-            source=("实时新闻" if r["source"] == "live" else "日报"),
+            source={"live": "实时新闻", "report": "日报"}.get(r["source"], r["source"] or "新闻"),
             kind="news",
-            published_at=(r["published_at"] or r["created_at"])[:16],
+            published_at=((r["published_at"] or "").strip() or r["created_at"])[:16],
         )
         if n:
             added += n

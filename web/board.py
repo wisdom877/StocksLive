@@ -96,8 +96,8 @@ def _strip_suffix(name: str) -> str:
     return re.sub(r"(概念|板块|租赁|设备|材料|零部件|服务|应用|产业|主题|指数)$", "", name or "").strip()
 
 
-def _board_count(name: str) -> int:
-    """只查 count，用来判断东财 F10 里有没有这个板块。"""
+def _board_count(name: str) -> int | None:
+    """只查 count 判断有没有这个板块；上游失败返回 None，与「不存在=0」区分（B-16）。"""
     if not name:
         return 0
     try:
@@ -108,12 +108,14 @@ def _board_count(name: str) -> int:
             "pageNumber": 1, "pageSize": 1,
         }, headers=HEADERS, timeout=10)
         res = r.json().get("result") or {}
+        if not isinstance(res, dict):
+            return None
         return int(res.get("count") or 0)
     except Exception:
-        return 0
+        return None
 
 
-def _suggest_boards(q: str) -> list[str]:
+def _suggest_boards(q: str) -> list[str] | None:
     """东财搜索联想里的板块名（Classify=BK / 板块）。"""
     if not q:
         return []
@@ -123,9 +125,11 @@ def _suggest_boards(q: str) -> list[str]:
         }, headers=SUGGEST_HEADERS, timeout=8)
         rows = ((r.json().get("QuotationCodeTable") or {}).get("Data") or [])
     except Exception:
-        return []
+        return None     # 失败与「无联想」区分，失败不负缓存（B-16）
     out: list[str] = []
     for x in rows:
+        if not isinstance(x, dict):
+            continue
         if x.get("Classify") == "BK" or x.get("SecurityTypeName") == "板块":
             name = (x.get("Name") or "").strip()
             if name and name not in out:
@@ -159,9 +163,14 @@ def resolve_tag(tag: str) -> dict:
         add(stripped)
         add(ALIASES.get(stripped))
 
+    upstream_failed = False
     # 1) 精确名 / 常见别名
     for name in candidates:
-        if _board_count(name) > 0:
+        cnt = _board_count(name)
+        if cnt is None:
+            upstream_failed = True
+            continue
+        if cnt > 0:
             res = {"tag": name, "requested": raw, "resolved": name != raw,
                    "suggestions": [], "error": ""}
             with _resolve_lock:
@@ -171,17 +180,30 @@ def resolve_tag(tag: str) -> dict:
     # 2) 东财搜索联想
     suggestions: list[str] = []
     for q in [raw, stripped, ALIASES.get(raw), ALIASES.get(stripped)]:
-        for name in _suggest_boards(q or ""):
+        sug = _suggest_boards(q or "")
+        if sug is None:
+            upstream_failed = True
+            continue
+        for name in sug:
             if name in suggestions:
                 continue
             suggestions.append(name)
-            if _board_count(name) > 0:
+            cnt = _board_count(name)
+            if cnt is None:
+                upstream_failed = True
+                continue
+            if cnt > 0:
                 res = {"tag": name, "requested": raw, "resolved": name != raw,
                        "suggestions": [], "error": ""}
                 with _resolve_lock:
                     _resolve_cache[raw] = (now, res)
                 return res
 
+    if upstream_failed:
+        # 上游抖动不负缓存成「没有这个板块」10 分钟（B-16）
+        return {"tag": raw, "requested": raw, "resolved": False,
+                "suggestions": suggestions[:5],
+                "error": "板块接口暂时不可用，请稍后重试"}
     res = {"tag": raw, "requested": raw, "resolved": False,
            "suggestions": suggestions[:5],
            "error": f"东财没有「{raw}」这个板块"}
@@ -211,16 +233,21 @@ def _fetch_members(board: str) -> list[dict]:
         j = r.json()
         res = j.get("result") or {}
         batch = res.get("data") or []
-        if not batch:
+        if not isinstance(batch, list) or not batch:
             break
-        rows.extend(batch)
-        total = int(res.get("count") or 0)
-        if len(rows) >= total or len(rows) >= MAX_ROWS:
+        rows.extend(x for x in batch if isinstance(x, dict))
+        try:
+            total = int(res.get("count") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        # count 缺失/为 0 时以「本页不满」为终止，别首页就截断（B-16）
+        if len(batch) < 1000 or (total > 0 and len(rows) >= total) or len(rows) >= MAX_ROWS:
             break
         page += 1
 
-    with _members_lock:
-        _members_cache[board] = (now, rows)
+    if rows:        # 空结果不缓存 300s，上游恢复后立刻能取到
+        with _members_lock:
+            _members_cache[board] = (now, rows)
     return rows
 
 

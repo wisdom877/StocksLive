@@ -9,6 +9,10 @@
   python3 scripts/analysis_notes.py --answer 12 "今天的答案…"
                                                     # 写回回答（answer）+ 打「已分析」；
                                                     # 回答里可以有换行：用 --answer-file 或传 "-" 从 stdin 读
+  python3 scripts/analysis_notes.py --answer-file 12 /tmp/ans.txt
+
+参数错误（未知参数/非数字 id/天数<=0/缺文件名）一律 exit 2，不再静默 exit 0；
+目标条目不存在或回答为空 exit 1，cron 能靠退出码感知失败。
 
 输出格式（每条形如）：
   #12 [10-24 21:03] 关联:002179宏昌电子 标签:待验证,PCB
@@ -19,6 +23,8 @@
 """
 from __future__ import annotations
 
+import argparse
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -35,10 +41,28 @@ def _cutoff(days: int) -> str:
 
 
 def _analysis_rows() -> list[dict]:
-    """「需分析」= kind 为 analysis 的条目，或标签里写了「需分析」的条目。"""
-    rows = store.list_notes(limit=500)
-    return [r for r in rows
-            if r.get("kind") == "analysis" or "需分析" in (r.get("tags") or [])]
+    """「需分析」= kind 为 analysis 的条目，或标签里写了「需分析」的条目。
+
+    在 SQL 层按 kind/标签过滤后全量取回，不再先 LIMIT 500 再内存过滤
+    （更新的普通笔记再多也不会把待分析条目挤出窗口）。
+    """
+    with store.conn() as c:
+        rows = c.execute(
+            "SELECT * FROM notes WHERE deleted=0 AND user_id=?"
+            " AND (kind='analysis' OR tags LIKE ?)"
+            " ORDER BY pinned DESC, created_at DESC",
+            (store.uid(), '%"需分析"%'),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["tags"] = json.loads(d.get("tags") or "[]")
+        except (ValueError, TypeError):
+            d["tags"] = []
+        if d.get("kind") == "analysis" or "需分析" in d["tags"]:
+            out.append(d)
+    return out
 
 
 def pending(days: int = 14, include_done: bool = False) -> list[dict]:
@@ -55,17 +79,18 @@ def pending(days: int = 14, include_done: bool = False) -> list[dict]:
 
 
 def mark_done(ids: list[int]) -> int:
+    by_id = {r["id"]: r for r in _analysis_rows()}
     n = 0
     for nid in ids:
-        rows = [r for r in _analysis_rows() if r["id"] == nid]
-        if not rows:
-            print(f"#{nid} 不存在或不是需分析条目，跳过")
+        row = by_id.get(nid)
+        if row is None:
+            print(f"#{nid} 不存在或不是需分析条目，跳过", file=sys.stderr)
             continue
-        tags = list(rows[0].get("tags") or [])
+        tags = list(row.get("tags") or [])
         if DONE_TAG not in tags:
             tags.append(DONE_TAG)
             store.update_note(nid, tags=tags)
-            n += 1
+        n += 1
     return n
 
 
@@ -73,11 +98,11 @@ def answer_note(nid: int, text: str) -> bool:
     """把复盘结论写回这条「分析」并在标签里打上「已分析」。"""
     rows = [r for r in _analysis_rows() if r["id"] == nid]
     if not rows:
-        print(f"#{nid} 不存在或不是分析条目，跳过")
+        print(f"#{nid} 不存在或不是分析条目，跳过", file=sys.stderr)
         return False
     text = (text or "").strip()
     if not text:
-        print(f"#{nid} 回答为空，跳过")
+        print(f"#{nid} 回答为空，跳过", file=sys.stderr)
         return False
     tags = list(rows[0].get("tags") or [])
     if DONE_TAG not in tags:
@@ -87,36 +112,60 @@ def answer_note(nid: int, text: str) -> bool:
     return True
 
 
-def main() -> None:
-    args = sys.argv[1:]
-    if "--answer-file" in args or "--answer" in args:
-        key = "--answer-file" if "--answer-file" in args else "--answer"
-        i = args.index(key)
-        rest = args[i + 1:]
-        if not rest or not rest[0].isdigit():
-            print("用法：--answer <id> <文本>  或  --answer <id> - （从 stdin 读）")
-            return
-        nid = int(rest[0])
-        body = rest[1] if len(rest) > 1 else ""
-        if key == "--answer-file" or body == "-":
-            src = body if key == "--answer-file" else None
-            body = Path(src).read_text(encoding="utf-8") if src else sys.stdin.read()
-        answer_note(nid, body)
-        return
-    if "--done" in args:
-        ids = [int(x) for x in args[args.index("--done") + 1:] if x.isdigit()]
-        print(f"已标记 {mark_done(ids)} 条为「{DONE_TAG}」")
-        return
-    days = 14
-    if "--days" in args:
+def _positive_id(text: str) -> int:
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"id 必须是正整数：{text!r}")
+    if v <= 0:
+        raise argparse.ArgumentTypeError(f"id 必须是正整数：{text!r}")
+    return v
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="列出/标记/回答「需分析」条目")
+    ap.add_argument("--days", type=int, default=14, help="回看天数（默认 14）")
+    ap.add_argument("--all", action="store_true", help="连已分析的也列出来")
+    ap.add_argument("--done", type=_positive_id, nargs="+", metavar="ID",
+                    help="给这些 id 追加「已分析」标签")
+    ap.add_argument("--answer", nargs=2, metavar=("ID", "TEXT"),
+                    help="写回回答并打「已分析」；TEXT 为 - 时从 stdin 读")
+    ap.add_argument("--answer-file", nargs=2, metavar=("ID", "FILE"),
+                    help="从文件读回答写回；FILE 为 - 时从 stdin 读")
+    a = ap.parse_args(argv)
+    if a.days <= 0:
+        ap.error("--days 必须为正整数")
+    modes = sum(bool(x) for x in (a.done, a.answer, a.answer_file))
+    if modes > 1:
+        ap.error("--done / --answer / --answer-file 只能选一个")
+
+    if a.answer or a.answer_file:
+        raw_id, body = a.answer or a.answer_file
         try:
-            days = int(args[args.index("--days") + 1])
-        except (IndexError, ValueError):
-            pass
-    rows = pending(days, include_done="--all" in args)
+            nid = _positive_id(raw_id)
+        except argparse.ArgumentTypeError as e:
+            ap.error(str(e))
+        if a.answer_file:
+            if body == "-":
+                text = sys.stdin.read()
+            else:
+                try:
+                    text = Path(body).read_text(encoding="utf-8")
+                except OSError as e:
+                    print(f"读回答文件失败：{e}", file=sys.stderr)
+                    return 2
+        else:
+            text = sys.stdin.read() if body == "-" else body
+        return 0 if answer_note(nid, text) else 1
+    if a.done:
+        n = mark_done(a.done)
+        print(f"已标记 {n} 条为「{DONE_TAG}」")
+        return 0 if n == len(a.done) else 1
+    days = a.days
+    rows = pending(days, include_done=a.all)
     if not rows:
         print(f"近 {days} 天没有待分析的需分析条目")
-        return
+        return 0
     print(f"待分析 {len(rows)} 条（近 {days} 天）：")
     for r in rows:
         code = r.get("stock_code") or ""
@@ -141,7 +190,8 @@ def main() -> None:
         else:
             print("    [待回答]")
         print()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -18,13 +18,62 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import store  # noqa: E402
+
+KINDS = ("news", "announcement", "report", "policy")
+_CODE_RX = re.compile(r"^[A-Za-z0-9.]{1,16}$")
+
+
+def validate_items(items) -> str | None:
+    """入库前整批校验：任一不合法整批拒绝，避免先入库后崩溃/部分成功。"""
+    if not isinstance(items, list) or not items:
+        return "items 必须是非空数组"
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            return f"第 {i + 1} 条不是对象"
+        code = it.get("code")
+        if not isinstance(code, str) or not _CODE_RX.match(code.strip()):
+            return f"第 {i + 1} 条 code 不合法：{code!r}"
+        title = it.get("title")
+        if not isinstance(title, str) or len(title.strip()) < 6:
+            return f"第 {i + 1} 条 title 缺失或太短"
+        kind = it.get("kind") or "announcement"
+        if kind not in KINDS:
+            return f"第 {i + 1} 条 kind 不合法：{kind!r}（只收 {'/'.join(KINDS)}）"
+        url = it.get("url") or ""
+        if not isinstance(url, str):
+            return f"第 {i + 1} 条 url 必须是字符串"
+        if url:
+            u = urlparse(url)
+            if u.scheme not in ("http", "https") or not u.netloc:
+                return f"第 {i + 1} 条 url 只收 http/https：{url!r}"
+        source = it.get("source") or ""
+        if not isinstance(source, str):
+            return f"第 {i + 1} 条 source 必须是字符串"
+        published = it.get("published_at") or ""
+        if not isinstance(published, str):
+            return f"第 {i + 1} 条 published_at 必须是字符串"
+        if published:
+            ok = False
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    datetime.strptime(published.strip(), fmt)
+                    ok = True
+                    break
+                except ValueError:
+                    continue
+            if not ok:
+                return f"第 {i + 1} 条 published_at 格式不合法：{published!r}"
+    return None
 
 
 def main() -> int:
@@ -40,7 +89,8 @@ def main() -> int:
     ap.add_argument("--stocks", action="store_true", help="列出站点里的持仓/关注（定时任务用来确认代码）")
     a = ap.parse_args()
 
-    store.init()
+    if a.stocks or a.list:
+        store.init()
     if a.stocks:
         for s in store.list_stocks():
             p = s.get("priority") or ""
@@ -70,6 +120,11 @@ def main() -> int:
         items = [{"code": a.code, "title": a.title, "kind": a.kind,
                   "source": a.source, "url": a.url, "published_at": a.published_at}]
 
+    err = validate_items(items)
+    if err:
+        print(f"校验失败，整批拒绝（未入库）：{err}", file=sys.stderr)
+        return 2
+    store.init()
     n = store.flag_push(items)
     print(f"新增红标 {n} 条")
     for it in items:

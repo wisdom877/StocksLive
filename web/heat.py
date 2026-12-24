@@ -37,15 +37,20 @@ def _ths(limit: int) -> list[dict]:
     data = (r.json().get("data") or {}).get("stock_list") or []
     out = []
     for x in data[:limit]:
-        out.append({
-            "rank": int(x.get("order") or 0),
-            "code": str(x.get("code") or "").zfill(6),
-            "name": x.get("name") or "",
-            "pct": round(float(x.get("rise_and_fall") or 0), 2),
-            "heat": x.get("rate") or "",
-            "tag": _flat_tag(x.get("tag")) or x.get("analyse_title") or "",
-            "reason": (x.get("analyse") or "").replace("\n", " ")[:180],
-        })
+        if not isinstance(x, dict):
+            continue
+        try:    # 单行字段异常只跳过该行，不整榜失败（B-29）
+            out.append({
+                "rank": int(x.get("order") or 0),
+                "code": str(x.get("code") or "").zfill(6),
+                "name": x.get("name") or "",
+                "pct": round(float(x.get("rise_and_fall") or 0), 2),
+                "heat": x.get("rate") or "",
+                "tag": _flat_tag(x.get("tag")) or x.get("analyse_title") or "",
+                "reason": str(x.get("analyse") or "").replace("\n", " ")[:180],
+            })
+        except (TypeError, ValueError):
+            continue
     return out
 
 
@@ -113,7 +118,7 @@ def _dfcf(limit: int) -> list[dict]:
               "marketType": "", "pageNo": 1, "pageSize": min(max(limit, 10), 100)},
         headers={"User-Agent": UA, "Content-Type": "application/json"}, timeout=10,
     )
-    rows = r.json().get("data") or []
+    rows = [x for x in (r.json().get("data") or []) if isinstance(x, dict)]
     codes = []
     for x in rows:
         sc = str(x.get("sc") or "")
@@ -138,8 +143,9 @@ def get(src: str = "ths", limit: int = 50) -> dict:
     limit = max(5, min(int(limit or 50), 100))
     now = time.time()
     hit = _cache.get(src)
-    if hit and now - hit[0] < TTL:
-        return dict(hit[1], cached=True)
+    # 缓存按已抓的最大 limit 存、返回时切片（B-29）：小份缓存不能冒充大份
+    if hit and now - hit[0] < TTL and len(hit[1].get("items") or []) >= limit:
+        return dict(hit[1], items=list(hit[1]["items"][:limit]), cached=True)
 
     try:
         items = _ths(limit) if src == "ths" else _dfcf(limit)
@@ -154,5 +160,6 @@ def get(src: str = "ths", limit: int = 50) -> dict:
 
     out = {"src": src, "name": NAMES[src], "items": items, "note": "",
            "updated_at": datetime.now(quotes.BJ).strftime("%H:%M")}
-    _cache[src] = (now, out)
-    return out
+    if not hit or len(items) >= len(hit[1].get("items") or []) or now - hit[0] >= TTL:
+        _cache[src] = (now, out)
+    return dict(out, items=list(items[:limit]))

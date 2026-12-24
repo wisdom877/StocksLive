@@ -18,7 +18,7 @@ def snapshot() -> dict:
     try:
         with store.conn() as c:
             rows = [dict(x) for x in c.execute(
-                "SELECT code, name, cost, shares FROM stocks WHERE bucket='hold'"
+                "SELECT code, name, cost, shares, dca FROM stocks WHERE bucket='hold'"
                 " AND user_id=?", (store.uid(),))]
     except Exception as e:
         log.warning("读取持仓失败：%s", e)
@@ -27,11 +27,22 @@ def snapshot() -> dict:
     items = []
     mv_total = cost_total = today_total = dca_total = 0.0
     day = ""
+    try:
+        fc = quotes.fund_codes()
+    except Exception:
+        fc = set()
     for f in rows:
         code = str(f.get("code") or "")
-        shares = float(f.get("shares") or 0)
-        cost = float(f.get("cost") or 0)
-        dca = float(f.get("dca") or 0)
+        # 只算场外基金（B-27）：hold 桶里的股票别逐只调 fund_profile，
+        # 同码股票/基金撞码（000001 类）更不能算错市值。fc 为空时退回旧口径靠 ok 过滤。
+        if fc and code not in fc:
+            continue
+        try:
+            shares = float(f.get("shares") or 0)
+            cost = float(f.get("cost") or 0)
+            dca = float(f.get("dca") or 0)
+        except (TypeError, ValueError):
+            continue
         if shares <= 0:
             continue
         try:
@@ -40,8 +51,11 @@ def snapshot() -> dict:
             continue
         if not prof.get("ok") or not prof.get("nav"):
             continue
-        nav = float(prof["nav"])
-        pct = prof.get("pct") or 0.0
+        try:
+            nav = float(prof["nav"])
+            pct = float(prof.get("pct") or 0.0)
+        except (TypeError, ValueError):
+            continue
         prev_nav = nav / (1 + pct / 100.0) if pct > -100 else nav
         mv = shares * nav
         today = mv - shares * prev_nav

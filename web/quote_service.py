@@ -52,6 +52,22 @@ def ttl_of(kind: str, default: float = 60.0) -> float:
     return float(TTL.get(kind, default))
 
 
+def _empty(v: Any) -> bool:
+    """失败/空响应判定（B-10）：{ok:False}、{items:[]}、{quotes:{}} 都不算成功。"""
+    if v is None:
+        return True
+    if isinstance(v, list):
+        return not v
+    if isinstance(v, dict):
+        if not v or v.get("ok") is False:
+            return True
+        if isinstance(v.get("items"), list) and not v["items"]:
+            return True
+        if isinstance(v.get("quotes"), dict) and not v["quotes"]:
+            return True
+    return False
+
+
 class SWR:
     """stale-while-revalidate 缓存：命中即回、过期先回旧的、后台单飞刷新。"""
 
@@ -60,7 +76,9 @@ class SWR:
     def __init__(self, name: str, ttl: float | None = None, stale_max: float | None = None):
         self.name = name
         self.ttl = float(ttl if ttl is not None else ttl_of(name))
-        self.stale_max = float(stale_max if stale_max is not None else DEFAULT_STALE_MAX)
+        # stale_max 必须大于 ttl，否则长 TTL 槽位过期必超 stale_max、SWR 永不先回旧值（B-11）
+        self.stale_max = float(stale_max if stale_max is not None
+                               else max(DEFAULT_STALE_MAX, self.ttl * 2))
         self._data: Any = None
         self._ts = 0.0
         self._lk = threading.Lock()
@@ -76,7 +94,14 @@ class SWR:
         if data is not None and age <= self.stale_max:
             self._kick(build)
             return data, True, age
-        fresh = self._compute(build)
+        # 同步计算也单飞（B-11）：并发过期请求只放一个打上游，其余等它算完吃新缓存
+        with self._fly:
+            with self._lk:
+                data2, ts2 = self._data, self._ts
+            age2 = time.time() - ts2
+            if data2 is not None and age2 < self.ttl:
+                return data2, False, age2
+            fresh = self._compute(build)
         if fresh is not None:
             return fresh, False, 0.0
         return (data, True, age) if data is not None else (None, True, age)
@@ -108,7 +133,10 @@ class SWR:
         if data is None:
             return None
         with self._lk:
-            self._data, self._ts = data, time.time()
+            # 失败/空结果只留作「上次结果」形状兜底，时间戳拨到已过期，
+            # 下一请求立刻后台重试，绝不缓存满 TTL（B-10）
+            self._data = data
+            self._ts = time.time() - (self.ttl + 1) if _empty(data) else time.time()
         return data
 
 
@@ -161,15 +189,12 @@ def _box(kind: str, key: str, ttl: float | None = None, stale_max: float | None 
 
 def _tag(payload: Any, stale: bool, age: float, source: str = "") -> Any:
     if isinstance(payload, dict):
+        payload = dict(payload)   # 不改缓存原对象，stale/age 不污染后续响应
         payload["stale"] = bool(stale)
         payload["age"] = round(age, 1) if age >= 0 else None
         if source:
             payload["source"] = payload.get("source") or source
     return payload
-
-
-def _empty(v: Any) -> bool:
-    return v is None or (isinstance(v, dict) and not v) or (isinstance(v, list) and not v)
 
 
 def read(kind: str, key: str, build: Callable[[], Any], ttl: float | None = None,
@@ -235,6 +260,7 @@ def quotes_snapshot(codes: list[str]) -> dict:
         # 空账户（新用户还没加自选）也要给出完整骨架，board 直接取 server_time/market
         return {"server_time": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S"),
                 "market": quotes.market_status(), "quotes": {},
+                "source_status": quotes.source_status({}),
                 "stale": True, "age": -1.0}
     try:
         fc = quotes.fund_codes()
@@ -248,9 +274,8 @@ def quotes_snapshot(codes: list[str]) -> dict:
         if not group:
             continue
         data, stale, age = read(kind, ",".join(group),
-                                lambda g=group: quotes.snapshot(g), ttl=ttl,
-                                backups=[("sina", lambda g=group: quotes.snapshot(g))]
-                                if kind == "quote" else None)
+                                lambda g=group: quotes.snapshot(g), ttl=ttl)
+        # 注：quotes.snapshot 内部已有腾讯→新浪→东财降级，不再挂同函数假备份（B-10）
         if not isinstance(data, dict):
             continue
         merged.setdefault("server_time", data.get("server_time"))
@@ -258,13 +283,26 @@ def quotes_snapshot(codes: list[str]) -> dict:
         merged.setdefault("quotes", {}).update(data.get("quotes") or {})
         stale_any = stale_any or bool(stale)
         age_max = max(age_max, float(age or 0.0))
+    # 源状态按本次实际下发的数据重算（SWR 旧快照里的状态可能已过期）；
+    # SWR 旧值超过 30 秒还没刷出来，按沿用旧数据降级提示
+    status = quotes.source_status(merged.get("quotes") or {})
+    # 非交易时段 SWR 旧快照是正常状态（收盘后沿用），不报行情源异常
+    _trading = (merged.get("market") or quotes.market_status()).get("state") in ("open", "pre")
+    if _trading and stale_any and age_max > 30 and not status["degraded"]:
+        status = {**status, "degraded": True, "level": "stale",
+                  "message": "行情源异常，沿用上次数据"}
+    merged["source_status"] = status
     return _tag(merged, stale_any, age_max)
 
 
 def quotes_fetch(codes: list[str]) -> dict:
     key = ",".join(sorted({str(c) for c in codes if c}))
     data, stale, age = read("quote", key or "-", lambda: quotes.fetch(codes))
-    return _tag(data or {}, stale, age)
+    out = _tag(data or {}, stale, age)
+    if isinstance(out, dict):
+        out["source_status"] = quotes.source_status(
+            {k: v for k, v in out.items() if isinstance(v, dict)})
+    return out
 
 
 def kline(code: str, period: str = "day", limit: int = 160) -> dict:
@@ -278,8 +316,23 @@ def market_all(force: bool = False) -> dict:
     def _build() -> dict:
         return market.all_market(force=force)
 
+    def _global_backup() -> dict:
+        # global_markets 是 {hk,us} 形状，与 all_market 不同构，必须适配成骨架再下发（B-10）
+        g = market.global_markets(force=force) or {}
+        rows = list(g.get("hk") or []) + list(g.get("us") or [])
+        if not rows:
+            return {}
+        return {"a": [], "global": rows, "commodity": [], "commodity_groups": [],
+                "breadth": {}, "turnover": {}, "market": quotes.market_status(),
+                "quotes_at": g.get("at") or "", "quotes_stale": True,
+                "global_at": g.get("at") or "", "global_stale": True,
+                "commodity_at": "", "commodity_stale": True, "fallback": True,
+                "source_status": {"degraded": True, "level": "backup",
+                                  "message": "行情源降级，备用源数据",
+                                  "sources": ["tencent"]}}
+
     data, stale, age = read("market", "all", _build, force=force,
-                            backups=[("global", lambda: market.global_markets(force=force))])
+                            backups=[("global", _global_backup)])
     return _tag(data or {}, stale, age)
 
 
@@ -290,8 +343,20 @@ def market_global(force: bool = False) -> dict:
 
 
 def fund_profile(code: str) -> dict:
+    def _kline_backup() -> dict:
+        # kline 形状 {items:[{t,c}]} 与 fund_profile 不同构，适配后再下发（B-10）
+        d = kline_mod.fetch(code, "day", 400) or {}
+        items = [x for x in (d.get("items") or []) if isinstance(x, dict) and x.get("c")]
+        if not items:
+            return {}
+        hist = [{"date": str(x.get("t") or "")[:10], "nav": x.get("c"), "pct": 0.0}
+                for x in items]
+        return {"code": code, "ok": True, "name": d.get("name") or "",
+                "nav": items[-1].get("c"), "nav_date": hist[-1]["date"],
+                "pct": None, "history": hist, "periods": [], "fallback": True}
+
     data, stale, age = read("fund_profile", code, lambda: quotes.fund_profile(code),
-                            backups=[("kline_fund", lambda: kline_mod.fetch(code, "day", 400))])
+                            backups=[("kline_fund", _kline_backup)])
     return _tag(data or {}, stale, age)
 
 

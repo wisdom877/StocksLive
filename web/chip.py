@@ -16,13 +16,14 @@ def fetch(code: str, days: int = 120) -> dict:
     q = quotes.fetch([code]).get(code) or {}
     try:
         vol = float(q.get("volume") or 0)      # 手
-        turnover = float((q.get("turnover") or "0").strip("%") or 0) / 100.0
-    except (TypeError, ValueError):
+        turnover = float(str(q.get("turnover") or "0").strip().strip("%") or 0) / 100.0
+    except (TypeError, ValueError, AttributeError):
         vol, turnover = 0.0, 0.0
     float_shares = (vol * 100 / turnover) if turnover > 0 else 0.0
 
     k = kline.fetch(code, "day", days)
-    bars = k.get("items") or []
+    bars = [b for b in (k.get("items") or [])
+            if isinstance(b, dict) and all(b.get(x) is not None for x in ("h", "l", "c", "v"))]
     if len(bars) < 20 or float_shares <= 0:
         return {"code": code, "ok": False, "reason": "数据不足（缺换手率或K线）"}
 

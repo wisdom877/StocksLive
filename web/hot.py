@@ -24,6 +24,7 @@ from pathlib import Path
 
 import requests
 
+import jobhealth
 import kline
 import quotes
 
@@ -103,23 +104,42 @@ def weekday(day: str) -> str:
 
 
 def _em(ep: str, day: str, pagesize: int = 300) -> dict:
-    """东财涨停/炸板/跌停池；非交易日会自动回退到最近一个交易日（qdate）。"""
-    try:
-        r = requests.get(EM + ep, params={
-            "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
-            "Pageindex": 0, "pagesize": pagesize, "sort": "fbt:asc", "date": _d(day),
-        }, headers=H_EM, timeout=12)
-        d = r.json().get("data") or {}
-    except Exception:
-        return {"qdate": "", "tc": 0, "pool": []}
-    qdate = str(d.get("qdate") or "")
+    """东财涨停/炸板/跌停池；非交易日会自动回退到最近一个交易日（qdate）。
+
+    按 tc 翻页取全（B-12）：涨停>300 的日子只取第一页会让总数/板块/炸板率全错。
+    pagesize 很小（如只探 qdate 的 1）时不翻页。
+    """
+    pool: list = []
+    qdate, tc = "", 0
+    for page in range(10):
+        try:
+            r = requests.get(EM + ep, params={
+                "ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt",
+                "Pageindex": page, "pagesize": pagesize, "sort": "fbt:asc", "date": _d(day),
+            }, headers=H_EM, timeout=12)
+            d = r.json().get("data") or {}
+        except Exception:
+            break
+        if not isinstance(d, dict):
+            break
+        qdate = str(d.get("qdate") or qdate or "")
+        try:
+            tc = int(d.get("tc") or tc or 0)
+        except (TypeError, ValueError):
+            pass
+        batch = d.get("pool") or []
+        if not isinstance(batch, list) or not batch:
+            break
+        pool.extend(batch)
+        if pagesize < 50 or len(pool) >= tc or len(batch) < pagesize:
+            break
     return {"qdate": _md(qdate) if len(qdate) == 8 else "",
-            "tc": int(d.get("tc") or 0), "pool": d.get("pool") or []}
+            "tc": tc, "pool": pool, "truncated": bool(tc and len(pool) < tc)}
 
 
 def _ths_pool(day: str) -> list[dict]:
     out: list[dict] = []
-    for page in range(1, 4):
+    for page in range(1, 11):  # 按 total 翻页，上限 1000 条（B-12 同类）
         try:
             r = requests.get(THS_POOL, params={
                 "page": page, "limit": 100, "field": THS_FIELDS,
@@ -343,7 +363,7 @@ def build(day: str | None = None) -> dict:
         })
     sectors.sort(key=lambda x: (-x["count"], -x["max_board"], -x["fund"]))
 
-    zt_total = len(stocks) or zt["tc"]
+    zt_total = max(len(stocks), zt["tc"])   # 总数以 tc 为准，明细截断另标 truncated
     lian = sum(1 for s in stocks if s["lbc"] > 1)
     zb_n = zb["tc"]
     top = max(stocks, key=lambda s: s["lbc"]) if stocks else None
@@ -354,7 +374,7 @@ def build(day: str | None = None) -> dict:
         "max_board": top["lbc"] if top else 0,
         "max_name": top["name"] if top else "",
         "max_days": top["days"] if top else "",
-        "zhaban": zb_n,
+        "zhaban": zb_n, "truncated": bool(zt.get("truncated")),
         "zhaban_rate": round(zb_n / (zt_total + zb_n) * 100, 1) if zt_total + zb_n else 0,
         "dieting": dt["tc"], "yi": sum(1 for s in stocks if s["type"] == "一字板"),
         "sectors": sectors, "stocks": stocks,
@@ -748,18 +768,21 @@ def text(kind: str = "am") -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main() -> int:
     args = sys.argv[1:]
     if "--snapshot" in args:
         kind = args[args.index("--snapshot") + 1] if len(args) > args.index("--snapshot") + 1 else "live"
         s = save(kind)
         if not s.get("total"):
             print(f"热门板块数据未取到（涨停池为空，{datetime.now(BJ):%H:%M}），本次快照跳过。")
-            return
+            return 1
         print(text(kind if kind == "am" else "am"))
-        return
+        return 0
     print(text("am"))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    if "--snapshot" in sys.argv:
+        sys.exit(jobhealth.run_main("hot_snapshot", main))
+    sys.exit(main())

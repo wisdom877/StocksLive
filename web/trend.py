@@ -495,7 +495,10 @@ def _ths_today(code: str) -> tuple[str, float]:
     if i < 0 or j <= i:
         raise FetchError("同花顺 today.js 格式异常")
     obj = json.loads(text[i + 1:j])
-    v = obj.get(f"hs_{code}") or next(iter(obj.values()), {})
+    # 本股 key 缺失就失败走兜底源，绝不拿任意一只股票的收盘价冒充（B-15）
+    v = obj.get(f"hs_{code}") if isinstance(obj, dict) else None
+    if not isinstance(v, dict):
+        raise FetchError(f"同花顺 today.js 无 hs_{code}")
     raw_day, raw_close = str(v.get("1") or ""), v.get("11")
     if len(raw_day) != 8 or raw_close in (None, ""):
         raise FetchError("同花顺今日 K 线缺失")
@@ -1205,9 +1208,28 @@ def scan(workers: int = DEFAULT_WORKERS, limit: int = 0, force: bool = False,
                            "passed": len(hits)},
                 "items": hits,
             }
-            _atomic_json(LATEST_PATH, out)
-            HISTORY_DIR.mkdir(parents=True, exist_ok=True)
-            _atomic_json(HISTORY_DIR / f"{latest}.json", out)
+            # 发布门（B-07）：调试（--limit）/盘中（--intraday）/覆盖不全/高失败率
+            # 的残缺结果绝不覆盖生产 latest+history，只落 debug 文件供查看。
+            attempted = len(tasks)
+            fail_ratio = (len(failed) / attempted) if attempted else 0.0
+            block = ""
+            if limit and limit > 0:
+                block = "limit 调试扫描不发布"
+            elif intraday:
+                block = "盘中扫描不发布"
+            elif not coverage_ok:
+                block = "覆盖校验未过不发布"
+            elif attempted and fail_ratio > 0.2:
+                block = f"失败率 {fail_ratio:.0%} 超 20% 不发布"
+            out["published"] = not block
+            out["publish_blocked_reason"] = block
+            if block:
+                log.warning("趋势扫描结果未发布（%s），保留上一版 latest/history", block)
+                _atomic_json(OUT_DIR / "debug-latest.json", out)
+            else:
+                _atomic_json(LATEST_PATH, out)
+                HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+                _atomic_json(HISTORY_DIR / f"{latest}.json", out)
             log.info("趋势扫描完成：命中 %d / 深扫 %d / 全市场 %d，失败 %d，用时 %.1fs",
                      len(hits), len(fresh), len(items), len(failed),
                      time.time() - started)

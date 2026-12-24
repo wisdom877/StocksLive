@@ -117,6 +117,20 @@ def parse(text: str, today: date | None = None) -> list[dict]:
     spare: dict[str, str] = {}
 
     for m in DATE_RE.finditer(text):
+        # 比例/指标误认日期（B-33）：「市盈率3/5」「3/5的仓位」这类斜杠写法，
+        # 前面紧贴指标词或后面跟 %/倍/仓 等量词时不是日期。带年月日字样的不受影响。
+        frag = m.group(0)
+        if "/" in frag and not m.group("y"):
+            before = text[max(0, m.start() - 6):m.start()]
+            after = text[m.end():m.end() + 4]
+            if re.search(r"(市盈率|市净率|比例|占比|仓位|胜率|概率|涨幅|跌幅|PE|PB)$", before) \
+                    or re.match(r"\s*(%|倍|仓|成|的仓位|概率)", after):
+                continue
+            # 「3/5」紧贴汉字指标名且无日期上下文（如 率3/5）同样跳过；
+            # 正常写法 10/29 前面通常是空格/标点/括号
+            if before and re.search(r"[\u4e00-\u9fa5]$", before) and \
+                    not re.search(r"(于|在|到|至|是|：|:)$", before):
+                continue
         day = _resolve(m.group("y"), int(m.group("m")), int(m.group("d")), today)
         if not day or (day - today).days > 400:
             continue

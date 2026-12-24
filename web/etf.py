@@ -94,6 +94,9 @@ def _fetch(code: str) -> dict:
     if not j.get("Success") or str(j.get("ErrCode")) not in ("0", "None"):
         raise RuntimeError(str(j.get("ErrMsg") or "天天基金暂未返回持仓"))
     d = j.get("Datas") or {}
+    if not isinstance(d, dict) or not d:
+        # Datas 空多半是上游空响应而非真无披露：抛错走旧缓存/短重试，别当成功缓存 7 天（B-21）
+        raise RuntimeError("天天基金持仓为空响应")
     stocks, bonds = [], []
     for x in d.get("fundStocks") or []:
         w = _weight(x.get("JZBL"))
@@ -559,12 +562,14 @@ def get_perf(code: str, force: bool = False) -> dict:
         finally:
             c.close()
     cached = None
+    stale_cached = None
     if row:
         try:
             cached = json.loads(row["payload"])
         except Exception:
             cached = None
-        # 旧缓存（没有 v2 / 波动率字段）当作失效重算一次
+        # 旧缓存（没有 v2 / 波动率字段）失效重算，但保留作失败兜底，别直接丢弃（B-21）
+        stale_cached = cached
         if cached is not None and (cached.get("v") != 2 or "volatility" not in (cached.get("ytd") or {})):
             cached = None
         if not force and cached is not None and time.time() - float(row["fetched_ts"]) < PERF_TTL:
@@ -572,10 +577,10 @@ def get_perf(code: str, force: bool = False) -> dict:
     try:
         data = _fetch_perf(code)
     except Exception as e:
-        if cached is not None:
-            cached["stale"] = True
-            cached["error"] = str(e)[:200]
-            return cached
+        fallback = cached if cached is not None else stale_cached
+        if fallback is not None:
+            fallback = dict(fallback, stale=True, error=str(e)[:200])
+            return fallback
         return {"ok": False, "code": code, "error": str(e)[:200]}
     data["fetched_at"] = _now()
     with _lock:

@@ -30,7 +30,9 @@ _cache_lock = threading.Lock()
 
 
 def _code(code: str) -> str:
-    c = code.strip()
+    c = str(code or "").strip()
+    if not c:
+        return ''
     if c.startswith(("sh", "sz", "bj")):
         return c[2:] + "." + c[:2].upper()
     # 北交所 920xxx 要放在 9 开头（沪 B）之前
@@ -73,14 +75,17 @@ def _fetch_tags(code: str, max_tags: int) -> list[str]:
     if not isinstance(j, dict):
         return []
     boards = j.get("ssbk") or []
+    if not isinstance(boards, list):
+        return []
+    boards = [b for b in boards if isinstance(b, dict)]
     if not boards:
         return []
 
-    stock_name = (boards[0].get("SECURITY_NAME_ABBR") or "").strip()
+    stock_name = str(boards[0].get("SECURITY_NAME_ABBR") or "").strip()
     industries: list[tuple[int, str]] = []
     concepts: list[tuple[int, str, bool]] = []
     for b in boards:
-        raw = (b.get("BOARD_NAME") or "").strip()
+        raw = str(b.get("BOARD_NAME") or "").strip()
         name = _clean(raw)
         if not raw or not name or SKIP.search(name):
             continue
@@ -91,7 +96,7 @@ def _fetch_tags(code: str, max_tags: int) -> list[str]:
         if rank <= 3:
             industries.append((rank, name))
         else:
-            concepts.append((rank, name, b.get("IS_PRECISE") == "1"))
+            concepts.append((rank, name, str(b.get("IS_PRECISE")) == "1"))
 
     industry = ""
     if industries:
@@ -105,7 +110,7 @@ def _fetch_tags(code: str, max_tags: int) -> list[str]:
     texts = [
         f"{h.get('KEYWORD') or ''} {h.get('MAINPOINT_CONTENT') or ''}".strip()
         for h in (j.get("hxtc") or [])
-        if h.get("KEY_CLASSIF_CODE") == "003"
+        if isinstance(h, dict) and str(h.get("KEY_CLASSIF_CODE")) == "003"
     ]
     texts = [t for t in texts if t]
 
@@ -132,7 +137,10 @@ def _fetch_tags(code: str, max_tags: int) -> list[str]:
 
 def auto_tags(code: str, max_tags: int = 4) -> list[str]:
     """返回最多 max_tags 个外网 API 标签；成功结果缓存 10 分钟。"""
-    key = (code.strip(), max_tags)
+    code = str(code or "").strip()
+    if not code:
+        return []
+    key = (code, max_tags)
     now = time.time()
     with _cache_lock:
         hit = _CACHE.get(key)

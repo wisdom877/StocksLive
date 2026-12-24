@@ -5,7 +5,11 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+# D-16: 路径注入统一——根目录与 scripts/ 都按本文件位置算，不依赖 cwd
+_ROOT = Path(__file__).resolve().parent.parent
+for _p in (str(_ROOT), str(_ROOT / "scripts")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import news_digest as nd  # noqa: E402
 
 

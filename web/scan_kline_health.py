@@ -21,6 +21,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 
+import jobhealth  # noqa: E402
 import kline  # noqa: E402
 import store  # noqa: E402
 
@@ -66,6 +67,15 @@ def main() -> int:
     ap.add_argument("--out", default="data/kline_health.json")
     ap.add_argument("--workers", type=int, default=5)
     args = ap.parse_args()
+    # B-36: --workers 钳制 1..16，防误传大数把上游打爆；结果目录先建，
+    # 别扫完才发现写不进去。退出码语义不变（完成即 0）。
+    workers = max(1, min(int(args.workers or 1), 16))
+    if workers != args.workers:
+        print(f"[!] --workers {args.workers} 超出范围，钳制为 {workers}")
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = BASE / out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
 
     targets = universe(args.all, args.codes)
     print(f"巡检 {len(targets)} 只 · 周期 {[p for p, _ in PERIODS]}")
@@ -100,8 +110,8 @@ def main() -> int:
         if done[0] % 50 == 0:
             print(f"  {done[0]}/{len(targets)} 只 … 异常 {len(bad)}")
 
-    if args.workers > 1 and len(targets) > 20:
-        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
+    if workers > 1 and len(targets) > 20:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
             for f in [ex.submit(check, t) for t in targets]:
                 f.add_done_callback(tick)
     else:
@@ -119,8 +129,15 @@ def main() -> int:
         "elapsed": round(time.time() - t0, 1),
         "items": bad,
     }
-    (BASE / args.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    out_path.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"\n完成：{ok[0]} 项正常，{len(bad)} 项异常，用时 {out['elapsed']}s → {args.out}")
+    # 任务健康：巡检跑完记成功（异常项数进 detail）；全部取不到数据算失败
+    if targets and ok[0] == 0:
+        jobhealth.record_failure("kline_health", f"全部 {len(bad)} 项异常")
+        jobhealth.maybe_alert("kline_health", "failure")
+    else:
+        jobhealth.record_success(
+            "kline_health", f"targets={len(targets)} ok={ok[0]} failed={len(bad)}")
     for b in bad[:30]:
         print(f"  [{b['kind']:5s}] {b['code']} {b['name'][:12]} {b['period']:5s} src={b.get('source', '-')}")
     if len(bad) > 30:
@@ -129,4 +146,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except BaseException as _e:
+        jobhealth.record_failure("kline_health", f"{type(_e).__name__}: {_e}")
+        jobhealth.maybe_alert("kline_health", "failure")
+        raise

@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import digest_tts  # noqa: E402
+import jobhealth  # noqa: E402
 import store  # noqa: E402
 
 BJ = store.BJ
@@ -762,6 +763,31 @@ def _previous_digest() -> dict | None:
             "sections": sections, "must": must[:10]}
 
 
+_NEWS_LIMIT = 4000
+
+
+def _news_window(start: str, end: str) -> tuple[list[dict], bool]:
+    """窗口取数（脚本层直查，不走 store.news_between）。
+
+    published_at 为空串时回退 created_at（NULLIF 口径，与 flags_sync 一致）；
+    时间统一截到分钟比较，带秒/不带秒口径一致；超上限取最新并报截断，
+    不再静默丢最新。返回 (rows 按时间升序, 是否截断)。
+    """
+    with store.conn() as c:
+        rows = c.execute(
+            "SELECT id,day,category,title,body,source,level,published_at,created_at FROM news"
+            " WHERE substr(COALESCE(NULLIF(published_at,''), created_at),1,16) >= ?"
+            "   AND substr(COALESCE(NULLIF(published_at,''), created_at),1,16) <= ?"
+            " ORDER BY substr(COALESCE(NULLIF(published_at,''), created_at),1,16) DESC, id DESC"
+            " LIMIT ?",
+            (start, end, _NEWS_LIMIT + 1),
+        ).fetchall()
+    truncated = len(rows) > _NEWS_LIMIT
+    rows = [dict(r) for r in rows[:_NEWS_LIMIT]]
+    rows.reverse()
+    return rows, truncated
+
+
 def collect(hours: float = 12, end: datetime | None = None, slot: str | None = None) -> dict:
     end = end or datetime.now(BJ)
     slot = (slot or slot_for(end)).strip().lower()
@@ -772,7 +798,10 @@ def collect(hours: float = 12, end: datetime | None = None, slot: str | None = N
     stock_names = _all_stock_names()
     start = end - timedelta(hours=hours)
     fmt = "%Y-%m-%d %H:%M"
-    rows = store.news_between(start.strftime(fmt), end.strftime(fmt))
+    rows, rows_truncated = _news_window(start.strftime(fmt), end.strftime(fmt))
+    if rows_truncated:
+        print(f"警告：窗口内新闻超过 {_NEWS_LIMIT} 条，已取最新 {_NEWS_LIMIT} 条，"
+              "更早的未进统计", file=sys.stderr)
     # 先按完整标题去重（同一电报可能被多次入库）
     seen: set[str] = set()
     items: list[dict] = []
@@ -848,11 +877,22 @@ def collect(hours: float = 12, end: datetime | None = None, slot: str | None = N
             "portfolio": portfolio, "portfolio_hits": _portfolio_hits(items, portfolio),
             "portfolio_radar": _portfolio_radar(items, portfolio),
             "calendar": _calendar(2, slot, end), "report": _latest_report(slot),
+            "rows_truncated": rows_truncated,
             "previous": previous, "deltas": deltas,
             "stories": stories, "story_changes": story_changes}
 
 
-_TIME_RX = re.compile(r"\d{1,2}:\d{2}|\d{1,2}点(?:\d{1,2}分)?|\d{1,2}时(?:\d{1,2}分)?")
+_TIME_RX = re.compile(r"(\d{1,2}):(\d{2})|(\d{1,2})[点时](?:(\d{1,2})分)?")
+
+
+def _has_valid_time(s: str) -> bool:
+    """有合法时点（00-23 时、00-59 分）才算带时点，99:99 / 25点99分 不算。"""
+    for m in _TIME_RX.finditer(s):
+        hour = int(m.group(1) or m.group(3))
+        minute = int(m.group(2) or m.group(4) or 0)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return True
+    return False
 
 
 def check_times(text: str) -> list[str]:
@@ -871,7 +911,7 @@ def check_times(text: str) -> list[str]:
         if ("无跨卡延续故事" in s or "无个股级新消息" in s or "无个股级新闻" in s
                 or "该时段无重要消息" in s or "无重要日程" in s):
             continue
-        if not _TIME_RX.search(s):
+        if not _has_valid_time(s):
             bad.append(f"[{current}] {s[:100]}")
     return bad
 
@@ -988,7 +1028,52 @@ def render(data: dict, bullets: int = 0) -> str:
     return "\n".join(out)
 
 
-def main() -> None:
+def _validate_stats(data, day: str, slot: str) -> str | None:
+    """--post 入库前校验统计口径：拿错/残缺 stats 文件时拒绝入库，不覆盖已有卡。"""
+    if not isinstance(data, dict):
+        return "stats 不是 JSON 对象"
+    for key in ("day", "total", "window"):
+        if key not in data:
+            return f"stats 缺少 {key}"
+    if str(data["day"])[:10] != day:
+        return f"stats 的 day={data['day']} 与目标卡片日期 {day} 不一致"
+    stats_slot = str(data.get("slot") or slot).strip().lower()
+    if stats_slot not in store.DIGEST_SLOTS:
+        return f"stats 的 slot 不合法：{stats_slot!r}"
+    if stats_slot != slot:
+        return f"stats 的 slot={stats_slot} 与目标时段 {slot} 不一致"
+    total = data["total"]
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        return f"stats 的 total 不合法：{total!r}"
+    sections = data.get("sections")
+    if isinstance(sections, list) and sections:
+        try:
+            section_total = sum(int(x.get("count") or 0) for x in sections
+                                if isinstance(x, dict))
+        except (TypeError, ValueError):
+            return "stats 的 sections count 不合法"
+        if section_total != total:
+            return f"stats 的 total={total} 与各领域条数之和 {section_total} 不一致"
+    for key in ("deduped_total", "raw_total"):
+        v = data.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and total > v:
+            return f"stats 的 total={total} 大于 {key}={v}，口径自相矛盾"
+    window = data["window"]
+    if not (isinstance(window, list) and len(window) == 2):
+        return "stats 的 window 必须是 [start, end]"
+    try:
+        w0 = datetime.strptime(str(window[0])[:16], "%Y-%m-%d %H:%M")
+        w1 = datetime.strptime(str(window[1])[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return f"stats 的 window 格式不合法：{window!r}"
+    if w1 < w0:
+        return "stats 的 window 结束早于开始"
+    if (w1 - w0).total_seconds() > 48 * 3600:
+        return "stats 的 window 跨度超过 48 小时，疑似拿错统计文件"
+    return None
+
+
+def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", default="auto",
                     help="统计窗口小时数；auto=从上一张卡的 window_end 起算（6~24h），默认 auto")
@@ -1004,7 +1089,11 @@ def main() -> None:
     a = ap.parse_args()
 
     if a.check:
-        text = Path(a.check).read_text(encoding="utf-8")
+        try:
+            text = Path(a.check).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"读文件失败：{e}", file=sys.stderr)
+            return 2
         bad_t = check_times(text)
         bad_c = check_citations(text)
         if bad_t:
@@ -1016,15 +1105,36 @@ def main() -> None:
             for x in bad_c:
                 print(" -", x)
         if bad_t or bad_c:
-            raise SystemExit(1)
+            return 1
         print(f"OK: {a.check} 每条总结都带时点和来源")
-        return
+        return 0
+
+    if a.file and not a.post:
+        print("--file 只配合 --post 使用", file=sys.stderr)
+        return 2
+    if a.day:
+        try:
+            datetime.strptime(a.day[:10], "%Y-%m-%d")
+        except ValueError:
+            ap.error("--day 格式应为 YYYY-MM-DD")
 
     now = datetime.now(BJ)
+    # 显式 --slot/--day 是目标口径，stats 与之不一致时拒绝，不再被 stats 静默覆盖
     slot = slot_for(now) if a.slot == "auto" else a.slot
     if a.stats:
-        data = json.loads(Path(a.stats).read_text(encoding="utf-8"))
-        slot = (data.get("slot") or slot).strip().lower()
+        try:
+            data = json.loads(Path(a.stats).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"读 stats 失败：{e}", file=sys.stderr)
+            return 2
+        if not isinstance(data, dict):
+            print("stats 不是 JSON 对象，拒绝", file=sys.stderr)
+            return 2
+        if a.slot == "auto" and data.get("slot"):
+            slot = str(data["slot"]).strip().lower()
+            if slot not in store.DIGEST_SLOTS:
+                print(f"stats 的 slot 不合法：{slot!r}", file=sys.stderr)
+                return 2
     else:
         try:
             hours = resolve_hours(a.hours, now, slot)
@@ -1034,8 +1144,28 @@ def main() -> None:
     if a.json_out and not a.stats:
         Path(a.json_out).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     if a.post:
-        day = (a.day or data["day"])[:10]
-        content = Path(a.file).read_text(encoding="utf-8").strip() if a.file else render(data, a.bullets)
+        day = (a.day or str(data.get("day") or now.strftime("%Y-%m-%d")))[:10]
+        err = _validate_stats(data, day, slot)
+        if err:
+            print(f"校验失败，拒绝入库（未覆盖已有卡片）：{err}", file=sys.stderr)
+            return 2
+        try:
+            content = Path(a.file).read_text(encoding="utf-8").strip() if a.file else render(data, a.bullets)
+        except OSError as e:
+            print(f"读正文文件失败：{e}", file=sys.stderr)
+            return 2
+        if not content.strip():
+            print("校验失败，拒绝入库：正文为空，不覆盖已有卡片", file=sys.stderr)
+            return 2
+        bad_t = check_times(content)
+        bad_c = check_citations(content)
+        if bad_t or bad_c:
+            print("校验失败，拒绝入库：正文未通过时点/来源检查", file=sys.stderr)
+            for x in bad_t:
+                print(f"  缺时点 {x}", file=sys.stderr)
+            for x in bad_c:
+                print(f"  缺来源 {x}", file=sys.stderr)
+            return 2
         content = sort_digest_by_time(content)
         store.upsert_digest(
             day, content, data["total"], slot,
@@ -1050,12 +1180,13 @@ def main() -> None:
         print(json.dumps({"ok": True, "day": day, "slot": slot, "chars": len(content),
                           "total": data["total"], "window": data.get("window")},
                          ensure_ascii=False))
-        return
-    if a.file:
-        print("--file 只配合 --post 使用")
-        return
+        return 0
     print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    # 只有 cron 的 --post 算后台任务；手动统计/--check 不记健康状态
+    if "--post" in sys.argv:
+        sys.exit(jobhealth.run_main("news_digest", main))
+    sys.exit(main())

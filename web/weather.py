@@ -64,7 +64,13 @@ def _read_cache() -> dict | None:
 
 
 def _fresh(d: dict | None) -> bool:
-    return bool(d) and time.time() - d.get("_ts", 0) < TTL
+    if not d:
+        return False
+    try:
+        age = time.time() - float(d.get("_ts") or 0)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < TTL   # 未来时间戳不算新鲜（B-28）
 
 
 def _fetch() -> dict | None:
@@ -86,14 +92,24 @@ def _parse(d: dict) -> dict | None:
     """把 open-meteo 原始响应整理成前端用的结构；关键字段缺失返回 None。"""
     now = datetime.now(BJ)
     nl = now.replace(tzinfo=None)
+    if not isinstance(d, dict):
+        return None
     cur = d.get("current") or {}
     hourly = d.get("hourly") or {}
+    if not isinstance(cur, dict) or not isinstance(hourly, dict):
+        return None
     times = hourly.get("time") or []
     if not cur or not times:
         return None
     code_now = cur.get("weather_code", 0)
-    temp = cur.get("temperature_2m")
-    rain_now = float(cur.get("precipitation") or 0) >= 0.05 or int(code_now or 0) in RAIN_CODES
+    try:
+        temp = float(cur["temperature_2m"]) if cur.get("temperature_2m") is not None else None
+    except (TypeError, ValueError):
+        temp = None
+    try:
+        rain_now = float(cur.get("precipitation") or 0) >= 0.05 or int(code_now or 0) in RAIN_CODES
+    except (TypeError, ValueError):
+        rain_now = False
 
     # 未来 6 小时（从当前整点开始）
     nxt = []
@@ -104,24 +120,37 @@ def _parse(d: dict) -> dict | None:
             continue
         if ht < nl.replace(minute=0, second=0, microsecond=0) or ht > nl + timedelta(hours=6):
             continue
-        nxt.append({"t": ht.strftime("%H:%M"),
-                    "p": int((hourly.get("precipitation_probability") or [0] * len(times))[i] or 0),
-                    "mm": round(float((hourly.get("precipitation") or [0] * len(times))[i] or 0), 2),
-                    "code": (hourly.get("weather_code") or [0] * len(times))[i],
-                    "temp": (hourly.get("temperature_2m") or [None] * len(times))[i]})
+        def _at(key, default=None):
+            arr = hourly.get(key) or []
+            return arr[i] if isinstance(arr, list) and i < len(arr) else default
+        try:
+            nxt.append({"t": ht.strftime("%H:%M"),
+                        "p": int(_at("precipitation_probability", 0) or 0),
+                        "mm": round(float(_at("precipitation", 0) or 0), 2),
+                        "code": _at("weather_code", 0),
+                        "temp": _at("temperature_2m")})
+        except (TypeError, ValueError):
+            continue
     rain_soon = [x for x in nxt if x["mm"] >= 0.1 or x["p"] >= 50]
 
     daily = d.get("daily") or {}
+    if not isinstance(daily, dict):
+        daily = {}
 
     def day(i):
+        def _at(key, default=None):
+            arr = daily.get(key) or []
+            return arr[i] if isinstance(arr, list) and i < len(arr) else default
         try:
-            return {"date": (daily.get("time") or [])[i], "code": (daily.get("weather_code") or [])[i],
-                    "desc": _desc((daily.get("weather_code") or [])[i]),
-                    "tmax": (daily.get("temperature_2m_max") or [])[i],
-                    "tmin": (daily.get("temperature_2m_min") or [])[i],
-                    "rain": round(float((daily.get("precipitation_sum") or [0])[i] or 0), 1),
-                    "prob": int((daily.get("precipitation_probability_max") or [0])[i] or 0)}
-        except (IndexError, TypeError):
+            tmax, tmin = _at("temperature_2m_max"), _at("temperature_2m_min")
+            if tmax is None or tmin is None:
+                return {}
+            return {"date": _at("time", ""), "code": _at("weather_code", 0),
+                    "desc": _desc(_at("weather_code", 0)),
+                    "tmax": float(tmax), "tmin": float(tmin),
+                    "rain": round(float(_at("precipitation_sum", 0) or 0), 1),
+                    "prob": int(_at("precipitation_probability_max", 0) or 0)}
+        except (IndexError, TypeError, ValueError):
             return {}
     today, tomorrow = day(0), day(1)
 
@@ -157,7 +186,11 @@ def _refresh() -> dict | None:
     if not raw:
         _mem["fail_at"] = time.time()
         return None
-    out = _parse(raw)
+    try:
+        out = _parse(raw)
+    except Exception:   # 解析异常也记 fail_at 退避，不打崩 force/后台线程（B-28）
+        _mem["fail_at"] = time.time()
+        return None
     if not out:
         _mem["fail_at"] = time.time()
         return None

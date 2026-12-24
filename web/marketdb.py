@@ -87,12 +87,26 @@ def today_bj() -> str:
     return datetime.now(BJ).strftime("%Y-%m-%d")
 
 
+_inited: set[str] = set()
+
+
+def _valid_day(day: str) -> bool:
+    try:
+        d = datetime.strptime(day, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return False
+    return d.isoformat() <= today_bj()   # 未来日期毒化 latest_date（B-35）
+
+
 @contextmanager
 def conn():
-    """一次连接一次关闭（与 store.conn 同一口径），避免长期运行堆句柄。"""
+    """一次连接一次关闭；首次连接自愈建表，脚本直调新库不崩（B-35）。"""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(DB_PATH, timeout=15)
     c.row_factory = sqlite3.Row
+    if str(DB_PATH) not in _inited:
+        c.executescript(SCHEMA)
+        _inited.add(str(DB_PATH))
     try:
         yield c
         c.commit()
@@ -115,6 +129,8 @@ def init() -> None:
 def save_snap(market: str, rows: list[dict], date: str | None = None) -> int:
     """rows: code/name/price/pct/amount/turnover/pe/cap"""
     day = date or today_bj()
+    if not _valid_day(day):
+        raise ValueError(f"快照日期无效或为未来：{day}")
     ts = now_bj()
     n = 0
     with _lock, conn() as c:
@@ -163,11 +179,12 @@ def rank(market: str = "a", by: str = "pct", limit: int = 30, min_pct: float | N
         sql += " AND pe IS NOT NULL AND pe>0 AND pe<=?"
         args.append(max_pe)
     if q:
-        sql += " AND (code LIKE ? OR name LIKE ?)"
-        args += [f"%{q}%", f"%{q}%"]
+        esc = str(q).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        sql += " AND (code LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')"
+        args += [f"%{esc}%", f"%{esc}%"]
     total_sql = sql
     sql += f" ORDER BY {col} DESC LIMIT ?"
-    args.append(int(limit))
+    args.append(max(1, min(int(limit or 30), 500)))   # 负 limit 在 SQLite 是不限量（B-35）
     with conn() as c:
         rows = [dict(r) for r in c.execute(sql, args).fetchall()]
         total = c.execute(total_sql.replace("SELECT *", "SELECT COUNT(*) AS n"), args[:-1]).fetchone()["n"]
@@ -179,7 +196,7 @@ def save_bars(market: str, code: str, bars: list[dict]) -> int:
     with _lock, conn() as c:
         for b in bars:
             d = str(b.get("t") or "")[:10]
-            if not d:
+            if not _valid_day(d):
                 continue
             c.execute(
                 "INSERT INTO bars(market,code,date,o,h,l,c,vol) VALUES(?,?,?,?,?,?,?,?)"
@@ -192,7 +209,11 @@ def save_bars(market: str, code: str, bars: list[dict]) -> int:
 
 
 def save_idx_snap(group_name: str, payload: list[dict] | dict, date: str | None = None) -> None:
+    if not payload:
+        return      # 空快照不覆盖（B-23）
     day = date or today_bj()
+    if not _valid_day(day):
+        raise ValueError(f"指数快照日期无效或为未来：{day}")
     with _lock, conn() as c:
         c.execute(
             "INSERT INTO idx_snap(date,group_name,payload,updated_at) VALUES(?,?,?,?)"
@@ -207,7 +228,11 @@ def save_cal_events(rows: list[dict]) -> int:
     with _lock, conn() as c:
         for r in rows:
             code, kind, date = str(r.get("code") or ""), str(r.get("kind") or ""), str(r.get("date") or "")[:10]
-            if not (code and kind and date):
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+            except ValueError:
+                continue
+            if not (code and kind):
                 continue
             c.execute(
                 "INSERT INTO cal_events(code,name,kind,date,title,source,updated_at) VALUES(?,?,?,?,?,?,?)"
@@ -223,6 +248,8 @@ def save_cal_events(rows: list[dict]) -> int:
 def cal_events(days: int = 14, limit: int = 30) -> list[dict]:
     from datetime import timedelta
     today = today_bj()
+    days = max(0, min(int(days or 14), 365))
+    limit = max(1, min(int(limit or 30), 500))
     end = (datetime.strptime(today, "%Y-%m-%d") + timedelta(days=days)).strftime("%Y-%m-%d")
     with conn() as c:
         return [dict(r) for r in c.execute(

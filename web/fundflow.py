@@ -26,7 +26,7 @@ def _sina(code: str, days: int) -> list[dict]:
             items.append({
                 "date": x["opendate"],
                 "main": float(x["r0_net"]),
-                "total": float(x.get("netamount") or 0),
+                "total": float(x["netamount"]) if x.get("netamount") not in (None, "") else None,
                 "close": float(x["trade"]),
                 "chg": round(float(x["changeratio"]) * 100, 2),
             })
@@ -73,7 +73,7 @@ def _em(code: str, days: int) -> list[dict]:
         if len(f) < 13:
             continue
         try:
-            items.append({"date": f[0], "main": float(f[1]), "total": float(f[1]),
+            items.append({"date": f[0], "main": float(f[1]), "total": None,  # 东财无总净额口径，不拿主力冒充（B-26）
                           "close": float(f[11]), "chg": float(f[12])})
         except ValueError:
             continue
@@ -102,8 +102,7 @@ def fetch(code: str, days: int = 20) -> dict:
         return round(sum(x["main"] for x in part), 2) if part else None
 
     detail = _detail(code)
-    if detail and items:
-        detail["date"] = items[-1]["date"]
+    # 明细日期不强行标历史末日（B-26）：接口自身无日期就留空，前端按当日明细展示
     return {
         "code": code, "source": src, "items": items, "detail": detail,
         "sum": {"1": total(1), "5": total(5), "10": total(10), "20": total(20)},

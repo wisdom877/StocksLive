@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import jobhealth
 import marketdb
 import quotes
 
@@ -66,7 +67,7 @@ def load_universe() -> list[dict]:
 def batch_a(rid: int, fast: bool) -> int:
     rows = load_universe()
     if not rows:
-        return 0
+        raise RuntimeError("universe 为空，A 股快照未写")
     codes = [r["code"] for r in rows if r.get("code")]
     log(f"A 股 ETF 名单 {len(codes)} 只，取实时报价…")
     q = {}
@@ -94,8 +95,23 @@ def batch_a(rid: int, fast: bool) -> int:
             "turnover": r.get("turnover"), "pe": r.get("pe"),
             "cap": r.get("total_cap") or r.get("float_cap"),
         })
-    n = marketdb.save_snap("a", snap)
-    log(f"A 股快照写入 {n} 行")
+    # 快照日期用行情源日期（B-23）：周末/节假日手动跑别把旧价写成今日快照
+    qdays = []
+    for d in q.values():
+        t = str(d.get("time") or "")
+        if len(t) >= 8 and t[:8].isdigit():
+            qdays.append(f"{t[:4]}-{t[4:6]}-{t[6:8]}")
+        elif len(t) >= 10 and t[4] == "-":
+            qdays.append(t[:10])
+    snap_day = max(qdays) if qdays else ""
+    if not snap_day:
+        today = datetime.now(BJ).strftime("%Y-%m-%d")
+        if not quotes.is_trading_day(today):
+            log("非交易日且无行情日期，跳过 A 股快照写入")
+            return 0
+        snap_day = today
+    n = marketdb.save_snap("a", snap, date=snap_day)
+    log(f"A 股快照写入 {n} 行（{snap_day}）")
 
     if not fast:
         try:
@@ -114,38 +130,32 @@ def batch_a(rid: int, fast: bool) -> int:
 
 
 def _tencent(codes: list[str]) -> dict:
-    """腾讯批量报价。hk/us 代码直接带前缀（hk00700 / usAAPL）。"""
-    import requests
+    """批量报价（hk/us 代码直接带前缀 hk00700 / usAAPL）→ {符号: 子集字段}。
+
+    解析与降级统一走 quotes.fetch_symbols（腾讯→新浪→东财 + 共享缓存），
+    本模块不再自写腾讯解析；返回形状与旧版一致（name/code/price/pct/amount/pe）。
+    """
     out = {}
     for i in range(0, len(codes), 30):
         chunk = codes[i:i + 30]
         try:
-            r = requests.get("https://qt.gtimg.cn/q=" + ",".join(chunk),
-                             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com"},
-                             timeout=10)
-            r.encoding = "gbk"
-            for line in r.text.strip().split(";"):
-                if "=" not in line or '"' not in line:
-                    continue
-                key = line.split("=")[0].strip().replace("v_", "")
-                parts = line.split('"')[1].split("~")
-                if len(parts) < 38:
-                    continue
-                def f(j):
-                    try:
-                        v = float(parts[j])
-                        return v
-                    except Exception:
-                        return None
-                out[key] = {"name": parts[1], "code": parts[2], "price": f(3),
-                            "pct": f(32), "amount": f(37), "pe": f(39)}
+            got = quotes.fetch_symbols(chunk)
         except Exception as e:
-            log(f"腾讯报价失败（{chunk[0]}…）：{e}")
+            log(f"报价失败（{chunk[0]}…）：{e}")
+            continue
+        for sym in chunk:
+            d = got.get(sym)
+            if not d:
+                continue
+            out[sym] = {"name": d.get("name") or "", "code": d.get("code") or "",
+                        "price": d.get("price"), "pct": d.get("pct"),
+                        "amount": d.get("amount"), "pe": d.get("pe")}
     return out
 
 
-def batch_hk_us(fast: bool = False) -> None:
+def batch_hk_us(fast: bool = False) -> int:
     """港股 / 美股头部名单 → snap（榜单用），并补指数与头部个股日线。"""
+    total_rows = 0
     for market, uni, prefix in (("hk", HK_UNIVERSE, "hk"), ("us", US_UNIVERSE, "us")):
         codes = [prefix + c for c, _ in uni]
         q = _tencent(codes)
@@ -155,10 +165,12 @@ def batch_hk_us(fast: bool = False) -> None:
             snap.append({"code": c, "name": d.get("name") or nm, "price": d.get("price"),
                          "pct": d.get("pct"), "amount": d.get("amount"),
                          "turnover": None, "pe": d.get("pe"), "cap": None})
-        n = marketdb.save_snap(market, [x for x in snap if x["price"]])
+        priced = [x for x in snap if x["price"]]
+        n = marketdb.save_snap(market, priced) if priced else 0
+        total_rows += n
         log(f"{'港股' if market == 'hk' else '美股'}快照写入 {n} 行")
     if fast:
-        return
+        return total_rows
     import requests
     q2 = _tencent(["us" + c for c, _ in US_UNIVERSE])
     for code, label, kc in HK_US_INDEX:
@@ -197,54 +209,103 @@ def batch_hk_us(fast: bool = False) -> None:
             except Exception as e:
                 log(f"  {market} {c} 日线失败：{e}")
     log("港美指数/头部个股日线补齐")
+    return total_rows
 
 
-def batch_index() -> None:
+def batch_index() -> int:
+    """指数快照；空结果不覆盖旧快照（B-23），全空抛错让 run 标 partial/fail。"""
+    saved = 0
+    errors = []
     try:
         import market
-        a = market.indices_a()
-        marketdb.save_idx_snap("a", a)
-        log(f"A 股指数快照 {len(a)} 条")
+        a = [x for x in market.indices_a() if x.get("price")]
+        if a:
+            marketdb.save_idx_snap("a", a)
+            saved += len(a)
+            log(f"A 股指数快照 {len(a)} 条")
+        else:
+            errors.append("A股指数为空")
     except Exception as e:
-        log(f"A 股指数快照失败：{e}")
+        errors.append(f"A股指数：{e}")
     try:
         import market
         g = market.global_indices()
-        marketdb.save_idx_snap("global", g)
+        if g:
+            marketdb.save_idx_snap("global", g)
+            saved += len(g)
+        else:
+            errors.append("全球指数为空")
     except Exception as e:
-        log(f"全球指数快照失败：{e}")
+        errors.append(f"全球指数：{e}")
     try:
         import market
         m = market.global_markets()
-        marketdb.save_idx_snap("hk", m.get("hk") or [])
-        marketdb.save_idx_snap("us", m.get("us") or [])
+        for grp in ("hk", "us"):
+            rows = m.get(grp) or []
+            if rows:
+                marketdb.save_idx_snap(grp, rows)
+                saved += len(rows)
         log(f"港美指数快照 {len(m.get('hk') or [])}+{len(m.get('us') or [])} 条")
+        if not (m.get("hk") or m.get("us")):
+            errors.append("港美指数为空")
     except Exception as e:
-        log(f"港美指数快照失败：{e}")
+        errors.append(f"港美指数：{e}")
+    if errors:
+        log("指数快照部分失败：" + "；".join(errors))
+    if not saved:
+        raise RuntimeError("指数快照全空：" + "；".join(errors))
+    return saved
 
 
-def batch_hold_bars() -> None:
+def batch_hold_bars(uid: str | None = None, uids: list[str] | None = None) -> int:
+    """持仓/自选日线：按账号扇出取并集（B-08），不再只补 owner 前 20 只。"""
     try:
         import kline, store
     except Exception as e:
-        log(f"依赖不可用：{e}")
-        return
-    rows = [r for r in store.list_stocks() if float(r.get("shares") or 0) > 0 or r.get("bucket") == "watch"]
-    for r in rows[:20]:
+        raise RuntimeError(f"依赖不可用：{e}") from e
+    if uids is None:
+        if uid:
+            uids = [uid]
+        else:
+            try:
+                import authmu
+                uids = authmu.active_uids()
+            except Exception:
+                uids = [store.uid()]
+    codes: list[str] = []
+    prev = store.uid()
+    try:
+        for u in uids:
+            store.set_uid(u)
+            for r in store.list_stocks():
+                if float(r.get("shares") or 0) > 0 or r.get("bucket") == "watch":
+                    if r.get("code") and r["code"] not in codes:
+                        codes.append(r["code"])
+    finally:
+        store.set_uid(prev)
+    if len(codes) > 100:
+        log(f"持仓/自选共 {len(codes)} 只，夜批上限 100 只，其余跳过")
+        codes = codes[:100]
+    done = 0
+    for code in codes:
         try:
-            items = (kline.fetch(r["code"], "day", 250) or {}).get("items") or []
-            marketdb.save_bars("cn", r["code"], items)
+            items = (kline.fetch(code, "day", 250) or {}).get("items") or []
+            if items:
+                marketdb.save_bars("cn", code, items)
+                done += 1
         except Exception as e:
-            log(f"  {r['code']} 日线失败：{e}")
-    log(f"持仓/自选日线补齐 {min(len(rows), 20)} 只")
+            log(f"  {code} 日线失败：{e}")
+    log(f"持仓/自选日线补齐 {done}/{len(codes)} 只（{len(uids)} 个账号）")
+    return done
 
 
-def batch_calendar() -> None:
+def batch_calendar() -> int:
     """财报预约披露 + 除权除息。东财数据中心取不到就跳过，不写占位数据。"""
     import requests
     base = "https://datacenter-web.eastmoney.com/api/data/v1/get"
     hdr = {"User-Agent": "Mozilla/5.0", "Referer": "https://data.eastmoney.com/"}
     events = []
+    ok_sources = 0
     try:
         r = requests.get(base, params={
             "reportName": "RPT_PUBLIC_BS_APPOIN", "columns": "ALL", "pageNumber": 1, "pageSize": 200,
@@ -256,6 +317,7 @@ def batch_calendar() -> None:
                            "kind": "report", "date": str(it.get("APPOINT_PUBLISH_DATE") or "")[:10],
                            "title": f"预约披露 {it.get('REPORT_YEAR') or ''} 年报表".replace("  ", " "),
                            "source": "eastmoney"})
+        ok_sources += 1
     except Exception as e:
         log(f"财报日历跳过：{e}")
     try:
@@ -275,44 +337,90 @@ def batch_calendar() -> None:
             events.append({"code": str(it.get("SECURITY_CODE") or ""), "name": str(it.get("SECURITY_NAME_ABBR") or ""),
                            "kind": "dividend", "date": str(it.get("EX_DIVIDEND_DATE") or "")[:10],
                            "title": title, "source": "eastmoney"})
+        ok_sources += 1
     except Exception as e:
         log(f"除权日历跳过：{e}")
+    if not ok_sources:
+        raise RuntimeError("财报/除权日历两源都失败")
     if events:
         n = marketdb.save_cal_events(events)
         log(f"日历事件写入 {n} 条")
+        return n
+    return 0
 
 
-def batch_auto_note() -> None:
+def batch_auto_note() -> bool:
     """收盘后自动生成当天的一条「分析」记录（在 app 里的 dashboard 逻辑里写，按日去重）。
 
     放在夜批里跑，是为了保证用户当天第一次打开页面之前记录就已经存在。
+    dashboard(request, ...) 的 request 只用来取 uid（current_uid 读
+    request.state.uid），且持仓/记录都按 store 当前 uid 隔离——夜批没有
+    真实请求，按账号扇出构造最小 request 并同步 set_uid，逐个生成；
+    任一账号失败返回 False，让夜批标 partial 并在 health 里看得见。
     """
+    import types
+
     try:
         import app
-        app.dashboard(_=None)
-        log("今日复盘记录已生成（无重复则跳过）")
+        import authmu
+        import store
     except Exception as e:
         log(f"自动复盘记录跳过：{e}")
+        return False
+    try:
+        uids = authmu.active_uids()
+    except Exception:
+        uids = [store.uid()]
+    prev = store.uid()
+    errors = []
+    try:
+        for uid in uids:
+            store.set_uid(uid)
+            req = types.SimpleNamespace(state=types.SimpleNamespace(uid=uid))
+            try:
+                app.dashboard(req, _=None)
+            except Exception as e:
+                errors.append(f"{uid}: {e}")
+    finally:
+        store.set_uid(prev)
+    if errors:
+        log("自动复盘记录部分失败：" + "; ".join(errors))
+        return False
+    log(f"今日复盘记录已生成（{len(uids)} 个账号，无重复则跳过）")
+    return True
 
 
-def run(fast: bool = False) -> None:
+def run(fast: bool = False) -> dict:
+    """夜批汇总各子批成败（B-23）：全成 ok、部分成 partial、全败 fail，不再恒报 ok。"""
     marketdb.init()
     rid = marketdb.start_run("night")
     t0 = time.time()
-    try:
-        rows = batch_a(rid, fast)
-        batch_index()
-        batch_hk_us(fast)
-        if not fast:
-            batch_hold_bars()
-        batch_calendar()
-        batch_auto_note()
-        marketdb.finish_run(rid, rows, "ok", f"{time.time() - t0:.0f}s fast={fast}")
-        log(f"完成：{rows} 行，用时 {time.time() - t0:.1f}s")
-    except Exception as e:
-        marketdb.finish_run(rid, 0, "fail", str(e))
-        log(f"失败：{e}")
-        raise
+    parts: list[tuple[str, bool, int, str]] = []
+
+    def _part(name, fn):
+        try:
+            n = fn()
+            parts.append((name, True, int(n or 0), ""))
+            return int(n or 0)
+        except Exception as e:
+            parts.append((name, False, 0, str(e)[:160]))
+            log(f"{name} 失败：{e}")
+            return 0
+
+    rows = _part("batch_a", lambda: batch_a(rid, fast))
+    rows += _part("batch_index", batch_index)
+    rows += _part("batch_hk_us", lambda: batch_hk_us(fast))
+    if not fast:
+        _part("batch_hold_bars", batch_hold_bars)
+    _part("batch_calendar", batch_calendar)
+    _part("batch_auto_note", lambda: 1 if batch_auto_note() else (_ for _ in ()).throw(RuntimeError("复盘记录未生成")))
+    ok_n = sum(1 for _, ok, _, _ in parts if ok)
+    status = "ok" if ok_n == len(parts) else ("partial" if ok_n else "fail")
+    note = f"{time.time() - t0:.0f}s fast={fast} " + "; ".join(
+        f"{n}={'ok' if ok else 'FAIL:' + err}" for n, ok, _, err in parts)
+    marketdb.finish_run(rid, rows, status, note)
+    log(f"完成（{status}）：{rows} 行，用时 {time.time() - t0:.1f}s")
+    return {"status": status, "rows": rows, "parts": parts}
 
 
 if __name__ == "__main__":
@@ -321,7 +429,22 @@ if __name__ == "__main__":
     ap.add_argument("--fast", action="store_true")
     a = ap.parse_args()
     if a.once:
-        run(a.fast)
+        # 任务健康：partial/fail 都算失败（子批失败要在 health 里看得见），
+        # 退出码保持 0 不变，避免 timer 语义变化。
+        try:
+            _res = run(a.fast)
+        except BaseException as _e:
+            jobhealth.record_failure("market_batch", f"{type(_e).__name__}: {_e}")
+            jobhealth.maybe_alert("market_batch", "failure")
+            raise
+        if _res.get("status") == "ok":
+            jobhealth.record_success("market_batch", f"rows={_res.get('rows')}")
+        else:
+            _bad = "; ".join(f"{n}:{err}" for n, ok, _c, err in _res.get("parts", [])
+                             if not ok)
+            jobhealth.record_failure(
+                "market_batch", f"status={_res.get('status')} {_bad}")
+            jobhealth.maybe_alert("market_batch", "failure")
     else:
         print(__doc__)
         sys.exit(0)
