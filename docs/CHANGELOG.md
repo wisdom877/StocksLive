@@ -3,6 +3,20 @@
 格式：Keep a Changelog 精简版。版本号唯一真源为 `stock-site/VERSION`，一次上线 PATCH +1，不跳号。
 本记录从 0.0.1 基线起始；此前按 v36/v44/build 22 编号的历史版本不再追溯补录。
 
+## [仓库同步] 2026-12-24
+
+签发：02-版本与发布（线上存量回灌 GitHub）。
+
+### Changed
+
+- 12-06 之后的前端/后端改动一直只在服务器 `/www/wwwroot/stock-site` 上直接改，GitHub `main` 停在 `65c13a0`。本次按线上实测快照回灌：`2ee1a1d` 后端 40+ 模块 + 新增 `webcore/jobhealth/leader/store_alerts/store_digest/store_flags/routers`，`ffdd381` 前端静态层，`adacf9d` 公司概况，`ab51678` 安卓手工打包工程 `web/android/`。
+- 线上 `VERSION` 现为 `0.0.12-h12`，仓库根 `VERSION` 仍是 `0.0.11`：CI（`ipa.yml`）只接受 `x.y.z`，带 `-hN` 后缀会直接校验失败，故本轮**未改**仓库 VERSION，待裁定后再统一。
+- 安卓 `web/android/build_apk.sh` 的签名口令改为外部注入（`$KSPASS` 或 `android/.kspass`），keystore 与 apk/ipa 产物一律不入库。
+
+### Notes
+
+- 仓库同时存在两条安卓路径：`web/android/`（服务器手工 `build_apk.sh` 线）与 `android-native/`（CI `android.yml` 线），保留哪条待定。
+
 ## [0.0.11·b3] 2026-12-06
 
 签发：02-版本与发布（版本号裁定与流水线收口）。
