@@ -117,6 +117,8 @@ struct WorkEntry: TimelineEntry {
     let updatedAt: Date?
     /// 本次没拉到新数据、用的是缓存，视图要标更新时间
     let stale: Bool
+    /// 无数据时的失败原因（如配对码兑换失败），视图显示给老大看
+    var notice: String? = nil
 }
 
 struct WorkProvider: AppIntentTimelineProvider {
@@ -133,18 +135,10 @@ struct WorkProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WorkWidgetIntent, in context: Context) async -> Timeline<WorkEntry> {
-        // 限时 4 秒：网络再慢也先把缓存/同步引导交出去，
-        // 绝不让系统一直停在 placeholder 灰块上等 timeline。
-        let entry = await withTaskGroup(of: WorkEntry?.self) { group in
-            group.addTask { await WorkLoader.load(pairCode: configuration.pairCode) }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? WorkLoader.cachedEntry()
-        }
+        // 直接等 load 完成：之前的 4 秒竞速会 cancelAll 掐死正在飞的
+        // redeem 请求（服务器实测扩展 redeem 从未到达、配对码未被消耗）。
+        // 单请求 5 秒超时封顶，redeem+拉数据最坏约 10 秒，timeline 时限内。
+        let entry = await WorkLoader.load(pairCode: configuration.pairCode)
         let now = entry.date
 
         // 状态翻面时刻：专注结束 / 开始、下一安排到点。各加一个 entry，
@@ -177,7 +171,7 @@ struct WorkProvider: AppIntentTimelineProvider {
 
         // 默认 15 分钟一刷；最近的翻面时刻在 15 分钟内就提前到它之后 20 秒刷，
         // 专注一结束小组件立刻换下一步，不用干等。
-        var reloadAt = now.addingTimeInterval(15 * 60)
+        var reloadAt = now.addingTimeInterval(entry.payload == nil ? 5 * 60 : 15 * 60)
         if let first = picked.first, first < reloadAt {
             reloadAt = max(first.addingTimeInterval(20), now.addingTimeInterval(60))
         }
@@ -208,9 +202,13 @@ enum WorkLoader {
         let usedCode = own.string(forKey: pairCodeUsedKey)
 
         var token: String?
+        var notice: String?
         // 手填了新配对码 = 老大明确要重新配对，优先换，换不到再退回已有 token
         if let usableCode, usableCode != usedCode {
             token = await redeemAndStore(code: usableCode, group: group, own: own)
+            if token == nil {
+                notice = "配对码兑换失败：可能已过期或网络不通，重新生成一个再填"
+            }
         }
         if token == nil {
             token = nonEmpty(group?.string(forKey: WidgetWorkAPI.tokenKey))
@@ -242,7 +240,7 @@ enum WorkLoader {
                     }
                 }
             case .failed:
-                break
+                if notice == nil { notice = "拉数据失败：网络不通，稍后自动重试" }
             }
         }
 
@@ -251,7 +249,8 @@ enum WorkLoader {
            let payload = decode(cache.data) {
             return WorkEntry(date: now, payload: payload, updatedAt: cache.at, stale: true)
         }
-        return WorkEntry(date: now, payload: nil, updatedAt: nil, stale: true)
+        return WorkEntry(date: now, payload: nil, updatedAt: nil, stale: true,
+                         notice: notice)
     }
 
     /// 只读缓存的 entry（placeholder / snapshot 用，不联网）
@@ -402,6 +401,7 @@ private struct WorkNoDataView: View {
     @Environment(\.widgetFamily) private var family
     let title: String
     let icon: String
+    var notice: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -411,9 +411,9 @@ private struct WorkNoDataView: View {
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Text(family == .systemMedium
+            Text(notice ?? (family == .systemMedium
                  ? "打开一次 App 登录后自动配对；或长按小组件 → 编辑，填配对码"
-                 : "打开一次 App，登录后自动配对")
+                 : "打开一次 App，登录后自动配对"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -463,7 +463,7 @@ struct ScheduleWidgetView: View {
         } else if entry.payload != nil {
             emptySchedule
         } else {
-            WorkNoDataView(title: "安排", icon: "checklist")
+            WorkNoDataView(title: "安排", icon: "checklist", notice: entry.notice)
         }
     }
 
@@ -646,7 +646,7 @@ struct FocusWidgetView: View {
         } else if entry.payload != nil {
             emptyFocus
         } else {
-            WorkNoDataView(title: "专注", icon: "timer")
+            WorkNoDataView(title: "专注", icon: "timer", notice: entry.notice)
         }
     }
 
@@ -925,7 +925,7 @@ struct ShiftWidgetView: View {
         } else if entry.payload != nil {
             emptyShift
         } else {
-            WorkNoDataView(title: "班表", icon: "briefcase")
+            WorkNoDataView(title: "班表", icon: "briefcase", notice: entry.notice)
         }
     }
 
