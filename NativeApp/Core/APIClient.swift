@@ -10,7 +10,7 @@ actor APIClient {
 
     func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
         guard let token = WidgetWorkAPI.sharedToken() else { throw APIError.noToken }
-        var req = URLRequest(url: base.appendingPathComponent(path))
+        var req = URLRequest(url: URL(string: base.absoluteString + "/" + path)!)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 15

@@ -74,6 +74,7 @@ struct MarketView: View {
             }
             .background(DS.background(scheme))
             .navigationTitle("行情")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { NavigationLink { SettingsView() } label: { Image(systemName: "gearshape") } } }
             .refreshable { await store.load() }
             .task { await store.load() }
         }
