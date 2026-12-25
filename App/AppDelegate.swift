@@ -1,4 +1,5 @@
 import UIKit
+import SwiftUI
 import UserNotifications
 
 @main
@@ -50,6 +51,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
+        // 纯原生一期：默认保留 Web 壳（设计功能完全保留），
+        // UserDefaults native.enabled=true 时进原生根视图，二期验收后切换默认。
+        if UserDefaults.standard.bool(forKey: "native.enabled") {
+            window.rootViewController = UIHostingController(rootView: NativeRootView())
+            window.backgroundColor = .systemBackground
+            window.makeKeyAndVisible()
+            self.window = window
+            let center = UNUserNotificationCenter.current()
+            center.delegate = self
+            NotificationActions.registerCategories()
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+            return true
+        }
         let vc = WebViewController()
         window.rootViewController = vc
         window.backgroundColor = .systemBackground
