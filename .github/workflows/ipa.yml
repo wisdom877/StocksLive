@@ -67,11 +67,6 @@ jobs:
           BUILD_NUMBER: ${{ env.BUILD_NO }}
         run: bash ./build-ipa.sh StocksLive
 
-      - name: 构建 iPad HD ipa
-        env:
-          BUILD_NUMBER: ${{ env.BUILD_NO }}
-        run: bash ./build-ipa.sh StocksLiveHD
-
       - name: 生成发布清单
         env:
           VER: ${{ steps.ver.outputs.ver }}
@@ -83,12 +78,6 @@ jobs:
         with:
           name: 黄杨科技-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}-iphone
           path: build/黄杨科技-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}.ipa
-          retention-days: 14
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}-ipad
-          path: build/黄杨科技-HD-${{ steps.ver.outputs.ver }}-b${{ env.BUILD_NO }}.ipa
           retention-days: 14
 
       - uses: actions/upload-artifact@v4
