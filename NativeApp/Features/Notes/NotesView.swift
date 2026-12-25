@@ -7,6 +7,9 @@ struct NotesView: View {
     @State private var items: [JSONValue] = []
     @State private var input = ""
     @State private var expanded = false
+    @State private var stage = ""
+    @State private var day = ""
+    @State private var days: [String] = []
     private var kinds: [(String, String)] {
         [("记录", "note"), ("分析", "analysis"), ("批注", "mark")]
     }
@@ -15,6 +18,17 @@ struct NotesView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     WebSeg(items:["记录","分析","批注"], sel:$segment)
+                    if segment == 0 {
+                        ScrollView(.horizontal, showsIndicators:false) { HStack(spacing:8) {
+                            ForEach([("全部",""),("想法","idea"),("计划","plan"),("已执行","done"),("复盘","review")], id:\.1) { t,v in
+                                Button(t) { stage=v; Task{await load()} }
+                                    .font(.system(size:12.5, weight:stage==v ? .semibold : .regular))
+                                    .padding(.horizontal,12).frame(height:28)
+                                    .background(stage==v ? DS.card(scheme) : .clear, in:Capsule())
+                                    .foregroundStyle(DS.text(scheme))
+                            }
+                        } }
+                    }
                     summaryCard
                     inputCard
                     ForEach(Array(filtered.enumerated()), id: \.offset) { _, it in
@@ -81,8 +95,13 @@ struct NotesView: View {
     }
     private func load() async {
         let kind = kinds[segment].1
-        if let v = try? await APIClient.shared.getJSON("notes?kind=\(kind)&limit=100") {
+        var path = "notes?kind=\(kind)"
+        if segment == 0 && !stage.isEmpty { path += "&stage=\(stage)" }
+        if !day.isEmpty { path += "&day=\(day)" }
+        if let v = try? await APIClient.shared.getJSON(path) {
             items = v.firstArray(["items", "notes", "list", "data"])
+            let ds = v["days"].arr.compactMap { $0.str ?? $0["day"].str }
+            if !ds.isEmpty { days = ds }
         }
     }
     private func save() async {

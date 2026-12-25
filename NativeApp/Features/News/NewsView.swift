@@ -7,11 +7,17 @@ struct NewsView: View {
     @State private var digest: JSONValue = .null
     @State private var feed: [JSONValue] = []
     @State private var selected: IdentifiedJSON?
+    @State private var day = ""
+    @State private var days: [String] = []
 
     var body: some View {
             ScrollView {
                 VStack(spacing: 12) {
                     WebSeg(items:["总结","资讯"], sel:$segment)
+                    ScrollView(.horizontal, showsIndicators:false) { HStack(spacing:8) {
+                        chip("全部", day.isEmpty) { day=""; Task{await load()} }
+                        ForEach(days, id:\.self) { d in chip(String(d.suffix(5)), day==d) { day=d; Task{await load()} } }
+                    } }
                     if segment == 0 { digestCard } else { feedList }
                 }.padding(.horizontal,16).padding(.top,4)
             }
@@ -71,10 +77,23 @@ struct NewsView: View {
             }
         }
     }
+    private func chip(_ t:String,_ on:Bool,_ act:@escaping ()->Void) -> some View {
+        Button(t, action:act).font(.system(size:12.5, weight:on ? .semibold : .regular))
+            .padding(.horizontal,12).frame(height:28)
+            .background(on ? DS.card(scheme) : .clear, in:Capsule())
+            .foregroundStyle(DS.text(scheme))
+    }
     private func load() async {
-        if let v = try? await APIClient.shared.getJSON("digest") { digest = v }
-        if let v = try? await APIClient.shared.getJSON("news?limit=60") {
+        let q = day.isEmpty ? "" : "?frm=\(day)&to=\(day)"
+        if let v = try? await APIClient.shared.getJSON("digest\(q)") {
+            let items = v.firstArray(["items"])
+            digest = items.first ?? v
+        }
+        let nq = day.isEmpty ? "news" : "news?day=\(day)"
+        if let v = try? await APIClient.shared.getJSON(nq) {
             feed = v.firstArray(["items", "news", "list", "data"])
+            let ds = v["days"].arr.compactMap { $0.str ?? $0["day"].str }
+            if !ds.isEmpty { days = ds }
         }
     }
 }
