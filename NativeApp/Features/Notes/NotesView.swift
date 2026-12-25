@@ -20,11 +20,11 @@ struct NotesView: View {
                     WebSeg(items:["记录","分析","批注"], sel:$segment)
                     if segment == 0 {
                         ScrollView(.horizontal, showsIndicators:false) { HStack(spacing:8) {
-                            ForEach([("全部",""),("想法","idea"),("计划","plan"),("已执行","done"),("复盘","review")], id:\.1) { t,v in
-                                Button(t) { stage=v; Task{await load()} }
-                                    .font(.system(size:12.5, weight:stage==v ? .semibold : .regular))
+                            ForEach(Array([("全部",""),("想法","idea"),("计划","plan"),("已执行","done"),("复盘","review")].enumerated()), id:\.offset) { _, pair in
+                                Button(pair.0) { stage=pair.1; Task{await load()} }
+                                    .font(.system(size:12.5, weight:stage==pair.1 ? .semibold : .regular))
                                     .padding(.horizontal,12).frame(height:28)
-                                    .background(stage==v ? DS.card(scheme) : .clear, in:Capsule())
+                                    .background(stage==pair.1 ? DS.card(scheme) : .clear, in:Capsule())
                                     .foregroundStyle(DS.text(scheme))
                             }
                         } }
