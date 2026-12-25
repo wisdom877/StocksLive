@@ -4,9 +4,7 @@ import UserNotifications
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControlling, UNUserNotificationCenterDelegate {
     var window: UIWindow?
-    #if !NATIVE_UI
     private weak var web: WebViewController?
-    #endif
     /// 默认竖屏；待机页打开时切成横屏，退出待机再切回来
     private var lockLandscape = false
 
@@ -52,19 +50,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let window = UIWindow(frame: UIScreen.main.bounds)
-        #if NATIVE_UI
-        // 原生根：行情页走 SwiftUI，未原生的页面仍在「网页」页里的 WKWebView 跑。
-        let vc = NativeHost.make()
-        #else
         let vc = WebViewController()
-        #endif
         window.rootViewController = vc
         window.backgroundColor = .systemBackground
         window.makeKeyAndVisible()
         self.window = window
-        #if !NATIVE_UI
-        self.web = vc as? WebViewController
-        #endif
+        self.web = vc
 
         // 到点提醒走系统通知：锁屏 / App 不在前台也能响，声音用系统提示音
         let center = UNUserNotificationCenter.current()
@@ -97,15 +88,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
             return
         }
         if let id = response.notification.request.content.userInfo["id"] as? String {
-            #if NATIVE_UI
-            AlarmRouter.shared.deliver(id)
-            #else
+            // AlarmRouter 已随纯原生删除：提醒 id 直接交 Web 壳（内部 pending+重试）
             if let w = self.web {
                 DispatchQueue.main.async { w.deliverAlarm(id) }
-            } else {
-                AlarmRouter.shared.deliver(id)
             }
-            #endif
         }
         completionHandler()
     }
@@ -117,7 +103,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
                      open url: URL,
                      options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         guard url.scheme?.lowercased() == "stockslive" else { return false }
-        #if !NATIVE_UI
         guard let w = self.web else { return false }
         switch url.host?.lowercased() {
         case "ai":
@@ -134,9 +119,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         default:
             return false
         }
-        #else
-        return false
-        #endif
     }
 
     // F7 APNs 回调转发（PushManager 内部存 token 并上报服务端）

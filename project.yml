@@ -19,13 +19,10 @@ targets:
   StocksLive:
     type: application
     platform: iOS
-    # Web 嵌套版（老大指定默认产物）：根视图走 WebViewController 承载 /stocks/ 网页，
-    # 不定义 NATIVE_UI，AppDelegate 的 #else 分支即 Web 壳。Native/ 源码仍参与编译
-    # （AlarmRouter 等被引用），只是不作根视图；要切回纯原生需恢复 excludes + NATIVE_UI。
+    # Web 嵌套版：根视图 WebViewController 承载 /stocks/ 网页。纯原生已删除。
     sources:
       - path: App
       - path: Shared
-      - path: Native
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks
@@ -39,39 +36,6 @@ targets:
     dependencies:
       - target: DndLiveWidget
         embed: true
-      - sdk: HealthKit.framework
-      - sdk: MediaPlayer.framework
-      - sdk: CoreBluetooth.framework
-      - sdk: WidgetKit.framework
-      - sdk: AppIntents.framework
-
-  # iPad HD：独立 target / 独立 bundle id / 独立 Info.plist / 独立 scheme。
-  # 只替换启动入口，网页和原生能力继续复用同一份源码；iPhone target 不参与这个 target 的编译。
-  StocksLiveHD:
-    type: application
-    platform: iOS
-    sources:
-      - path: HD
-      - path: App
-        excludes:
-          - Info.plist
-          - AppDelegate.swift
-          - WebViewController.swift
-      - path: Shared
-      - path: Native
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks.hd
-        PRODUCT_NAME: StocksLiveHD
-        INFOPLIST_FILE: HD/Info.plist
-        CODE_SIGN_ENTITLEMENTS: App/StocksLive.entitlements
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: "2"
-        SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.0.11"
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "HD_BUILD"
-        CURRENT_PROJECT_VERSION: "4"
-    dependencies:
       - sdk: HealthKit.framework
       - sdk: MediaPlayer.framework
       - sdk: CoreBluetooth.framework
@@ -107,11 +71,3 @@ schemes:
     archive:
       config: Release
 
-  StocksLiveHD:
-    build:
-      targets:
-        StocksLiveHD: all
-    run:
-      config: Debug
-    archive:
-      config: Release

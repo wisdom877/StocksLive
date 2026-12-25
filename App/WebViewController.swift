@@ -97,16 +97,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     })();
     """
 
-    /// 只有 HD target 会注入这个标记：网页据此加载 style-hd.css、切换 iPad 布局。
-    /// iPhone target 的这段编译结果为空字符串，网页完全收不到任何 HD 信号。
-    #if HD_BUILD
-    private static let layoutJS: String = """
-    window.wkHD = true;
-    try { document.documentElement.classList.add('wk-hd'); } catch (e) {}
-    """
-    #else
     private static let layoutJS: String = ""
-    #endif
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
