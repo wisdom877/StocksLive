@@ -7,7 +7,7 @@ struct MarketView: View {
  @State private var rank: [JSONValue] = []; @State private var heat: [JSONValue] = []
  @State private var err:String?; @State private var sel:IdentifiedJSON?
  var stocks:[JSONValue]{board["stocks"].arr}
- var rows:[JSONValue]{stocks.filter{seg==1 ? $0["bucket"].str!="hold" : $0["bucket"].str=="hold"}}
+ var rows:[JSONValue]{stocks.filter{seg == 1 ? $0["bucket"].str != "hold" : $0["bucket"].str == "hold"}}
  var body:some View{
   ScrollView{VStack(spacing:10){
    WebSeg(items:["我的持仓","自选","市场"],sel:$seg)
