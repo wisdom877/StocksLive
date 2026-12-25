@@ -15,5 +15,9 @@
 	<key>aps-environment</key>
 	<string>development</string>
 	-->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)top.wisdomhqq.stocks.shared</string>
+	</array>
 </dict>
 </plist>

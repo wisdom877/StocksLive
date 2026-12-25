@@ -44,23 +44,23 @@ enum WidgetProvisioner {
     }
 
     private static func run() async {
-        guard let group = WidgetWorkAPI.groupDefaults else { return }
+        let group = WidgetWorkAPI.groupDefaults
         let own = UserDefaults.standard
         let now = Date().timeIntervalSince1970
 
-        if let token = group.string(forKey: WidgetWorkAPI.tokenKey), !token.isEmpty {
+        if let token = WidgetWorkAPI.sharedToken() {
             // 已有 token：节流内不重复拉；拉到就写缓存 + reload
             guard now - own.double(forKey: lastCacheFetchKey) >= cacheThrottle else { return }
             own.set(now, forKey: lastCacheFetchKey)
             guard let resp = await WidgetWorkAPI.fetchWork(token: token) else { return }
             if resp.status == 200, WidgetWorkAPI.isValidWorkData(resp.data) {
-                WidgetWorkAPI.storeCache(resp.data, in: group)
+                if let group { WidgetWorkAPI.storeCache(resp.data, in: group) }
                 WidgetCenter.shared.reloadAllTimelines()
                 return
             }
             if resp.status == 401 || resp.status == 403 {
                 // token 失效：清掉，走下面重新配对（配对节流照常生效，防打转）
-                group.removeObject(forKey: WidgetWorkAPI.tokenKey)
+                WidgetWorkAPI.clearSharedToken()
             } else {
                 return
             }
@@ -79,12 +79,12 @@ enum WidgetProvisioner {
             NSLog("WidgetProvisioner: 自动配对未成功，10 分钟后再试")
             return
         }
-        group.set(token, forKey: WidgetWorkAPI.tokenKey)
+        WidgetWorkAPI.storeSharedToken(token)
         NSLog("WidgetProvisioner: 小组件已自动配对")
         // 配完立刻拉一份数据写缓存，小组件不用等自己的下一轮刷新
         if let resp = await WidgetWorkAPI.fetchWork(token: token),
            resp.status == 200, WidgetWorkAPI.isValidWorkData(resp.data) {
-            WidgetWorkAPI.storeCache(resp.data, in: group)
+            if let group { WidgetWorkAPI.storeCache(resp.data, in: group) }
             own.set(Date().timeIntervalSince1970, forKey: lastCacheFetchKey)
         }
         WidgetCenter.shared.reloadAllTimelines()

@@ -6,5 +6,9 @@
 	<array>
 		<string>group.top.wisdomhqq.stocks</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)top.wisdomhqq.stocks.shared</string>
+	</array>
 </dict>
 </plist>

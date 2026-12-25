@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// 工作页小组件（安排 / 专注 / 班表）与 App 自动配对共用的服务端接口层。
 ///
@@ -57,6 +58,68 @@ enum WidgetWorkAPI {
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
+
+
+    // MARK: - 共享钥匙串（LC 签名通道）
+
+    /// LC 通配签会换掉 App Group（随机组、无 ALTAppGroups），但两边
+    /// keychain-access-groups 都是 `<TeamID>.*` 通配相同。token 改存共享
+    /// 钥匙串：写时不指定 access group（落默认组 `<TeamID>.<bundle>`），
+    /// 读时不指定 group 搜索全部有权组——通配覆盖对方默认组，两边互通。
+    /// 正规签则靠 entitlements 里声明的共享组同样互通。缓存体积大不进
+    /// 钥匙串，扩展拿到 token 自己拉数据、缓存各存 defaults。
+    private static let keychainService = "top.wisdomhqq.stocks.widget"
+    private static let keychainAccount = "widget.deviceToken"
+
+    private static var keychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: keychainService,
+         kSecAttrAccount as String: keychainAccount]
+    }
+
+    static func saveTokenToKeychain(_ token: String) {
+        var query = keychainQuery
+        let data = Data(token.utf8)
+        let status = SecItemUpdate(query as CFDictionary,
+                                   [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            query[kSecValueData as String] = data
+            query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(query as CFDictionary, nil)
+        }
+    }
+
+    static func readTokenFromKeychain() -> String? {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let token = String(data: data, encoding: .utf8),
+              !token.isEmpty else { return nil }
+        return token
+    }
+
+    static func deleteTokenFromKeychain() {
+        SecItemDelete(keychainQuery as CFDictionary)
+    }
+
+    /// token 统一入口：钥匙串优先（LC 签），App Group 回退（正规签）。
+    static func sharedToken() -> String? {
+        readTokenFromKeychain()
+            ?? groupDefaults?.string(forKey: tokenKey).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static func storeSharedToken(_ token: String) {
+        saveTokenToKeychain(token)
+        groupDefaults?.set(token, forKey: tokenKey)
+    }
+
+    static func clearSharedToken() {
+        deleteTokenFromKeychain()
+        groupDefaults?.removeObject(forKey: tokenKey)
+    }
 
     // MARK: - 接口
 

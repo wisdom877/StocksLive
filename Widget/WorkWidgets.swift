@@ -182,7 +182,7 @@ enum WorkLoader {
 
         // token 只来自 App Group：主 App 打开登录后自动配对写入共享容器，
         // 扩展直接读——正规厂商逻辑，用户不需要填任何码。
-        let token = nonEmpty(group?.string(forKey: WidgetWorkAPI.tokenKey))
+        let token = WidgetWorkAPI.sharedToken()
             ?? nonEmpty(own.string(forKey: WidgetWorkAPI.tokenKey))
 
         var notice: String?
@@ -194,8 +194,8 @@ enum WorkLoader {
                 if own.string(forKey: WidgetWorkAPI.tokenKey) == token {
                     own.removeObject(forKey: WidgetWorkAPI.tokenKey)
                 }
-                if group?.string(forKey: WidgetWorkAPI.tokenKey) == token {
-                    group?.removeObject(forKey: WidgetWorkAPI.tokenKey)
+                if WidgetWorkAPI.sharedToken() == token {
+                    WidgetWorkAPI.clearSharedToken()
                 }
                 notice = "同步已失效，打开一次日刊会自动重新同步"
             case .failed:
