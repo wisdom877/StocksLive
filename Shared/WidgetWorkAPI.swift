@@ -38,8 +38,8 @@ enum WidgetWorkAPI {
     /// 8 秒超时、不等网络恢复：小组件时间线刷新有系统时限，拖久了整条被丢弃。
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 8
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
@@ -104,7 +104,7 @@ enum WidgetWorkAPI {
         guard let url = URL(string: base + path) else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 8
+        req.timeoutInterval = 5
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let token, !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

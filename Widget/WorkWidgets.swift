@@ -104,8 +104,8 @@ struct WorkWidgetIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "日刊小组件"
     static var description = IntentDescription("一般不用填：打开一次日刊 App 登录后会自动配对同步。仍无数据时，可在日刊「设置 → 设备与推送」生成配对码填到这里。")
 
-    @Parameter(title: "配对码（可选）")
-    var pairCode: String?
+    @Parameter(title: "配对码（可选）", default: "")
+    var pairCode: String
 }
 
 // MARK: - 时间线
@@ -133,7 +133,18 @@ struct WorkProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WorkWidgetIntent, in context: Context) async -> Timeline<WorkEntry> {
-        let entry = await WorkLoader.load(pairCode: configuration.pairCode)
+        // 限时 4 秒：网络再慢也先把缓存/同步引导交出去，
+        // 绝不让系统一直停在 placeholder 灰块上等 timeline。
+        let entry = await withTaskGroup(of: WorkEntry?.self) { group in
+            group.addTask { await WorkLoader.load(pairCode: configuration.pairCode) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? WorkLoader.cachedEntry()
+        }
         let now = entry.date
 
         // 状态翻面时刻：专注结束 / 开始、下一安排到点。各加一个 entry，
@@ -438,6 +449,7 @@ struct ScheduleWidgetView: View {
         content
             .containerBackground(for: .widget) { workBackground(colorScheme) }
             .widgetURL(URL(string: "stockslive://work?tab=sch"))
+            .unredacted()
     }
 
     @ViewBuilder
@@ -618,6 +630,7 @@ struct FocusWidgetView: View {
                     ? Color.clear : workBackground(colorScheme)
             }
             .widgetURL(URL(string: "stockslive://work?tab=focus"))
+            .unredacted()
     }
 
     @ViewBuilder
@@ -898,6 +911,7 @@ struct ShiftWidgetView: View {
         content
             .containerBackground(for: .widget) { workBackground(colorScheme) }
             .widgetURL(URL(string: "stockslive://work?tab=shift"))
+            .unredacted()
     }
 
     @ViewBuilder
