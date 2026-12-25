@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 
 VER="$(tr -d '[:space:]' < VERSION)"
 if ! printf '%s' "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-  echo "VERSION 不合法：$VER（应为 0.0.x）" >&2
+  echo "VERSION 不合法：${VER}（应为 0.0.x）" >&2
   exit 1
 fi
 BUILD="${BUILD_NUMBER:-1}"
@@ -19,7 +19,7 @@ PRODUCT="$SCHEME"
 # 对外文件名用产品名
 case "$SCHEME" in
   StocksLive)   BRAND="黄杨科技" ;;
-  *) echo "未知 scheme：$SCHEME（只支持 StocksLive）" >&2; exit 1 ;;
+  *) echo "未知 scheme：${SCHEME}（只支持 StocksLive）" >&2; exit 1 ;;
 esac
 OUT="${BRAND}-${VER}-b${BUILD}"
 
