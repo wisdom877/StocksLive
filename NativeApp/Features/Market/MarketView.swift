@@ -3,8 +3,8 @@ import SwiftUI
 import Charts
 struct MarketView: View {
  @Environment(\.colorScheme) private var scheme
- @State private var seg=0; @State private var board:JSONValue=.null
- @State private var rank:[JSONValue]=[]; @State private var heat:[JSONValue]=[]
+ @State private var seg = 0; @State private var board: JSONValue = .null
+ @State private var rank: [JSONValue] = []; @State private var heat: [JSONValue] = []
  @State private var err:String?; @State private var sel:IdentifiedJSON?
  var stocks:[JSONValue]{board["stocks"].arr}
  var rows:[JSONValue]{stocks.filter{seg==1 ? $0["bucket"].str!="hold" : $0["bucket"].str=="hold"}}
@@ -14,7 +14,7 @@ struct MarketView: View {
    if seg==0{summary}
    if seg<2{
     GlassCard{VStack(spacing:0){ForEach(Array(rows.enumerated()),id:\.offset){_,r in
-     Button{sel=IdentifiedJSON(value:r)}label{row(r)}.buttonStyle(.plain)
+     Button { sel = IdentifiedJSON(value: r) } label: { row(r) }.buttonStyle(.plain)
      Divider().opacity(0.35)}}}
     if rows.isEmpty{Text(err ?? "暂无数据，下拉刷新").font(.system(size:13)).foregroundStyle(DS.muted(scheme))}
    } else { market }
@@ -27,7 +27,7 @@ struct MarketView: View {
    if let l=board["lead"]["name"].str{Text("领涨 \(l) \(pctText(board["lead"]["pct"].num))").font(.system(size:12)).foregroundStyle(pctColor(board["lead"]["pct"].num))}}
   HStack(spacing:0){cell("市值",money(s["mv"].num));cell("浮动",money(s["pnl"].num),s["pnl"].num);cell("今日",money(s["today"].num),s["today"].num);cell("收益率",pctText(s["pct"].num),s["pct"].num)}
  }}}
- private func cell(_ t:String,_ v:String,_ n:Double?=nil)->some View{VStack(alignment:.leading,spacing:2){
+ private func cell(_ t:String,_ v:String,_ n: Double? = nil)->some View{VStack(alignment:.leading,spacing:2){
   Text(t).font(.system(size:11)).foregroundStyle(DS.muted(scheme))
   Text(v).font(.system(size:15,weight:.semibold).monospacedDigit()).foregroundStyle(n==nil ? DS.text(scheme):pctColor(n)).lineLimit(1).minimumScaleFactor(0.7)
  }.frame(maxWidth:.infinity,alignment:.leading)}
@@ -41,7 +41,7 @@ struct MarketView: View {
  }.padding(.vertical,7).contentShape(Rectangle())}
  private var market:some View{VStack(spacing:10){
   GlassCard{VStack(alignment:.leading,spacing:0){Text("ETF 排行").font(.system(size:13,weight:.semibold)).foregroundStyle(DS.muted(scheme)).padding(.bottom,6)
-   ForEach(Array(rank.enumerated()),id:\.offset){i,r in Button{sel=IdentifiedJSON(value:r)}label{
+   ForEach(Array(rank.enumerated()),id:\.offset){i,r in Button { sel = IdentifiedJSON(value: r) } label: {
     HStack{Text("\(i+1)").font(.system(size:12).monospacedDigit()).foregroundStyle(DS.muted(scheme)).frame(width:24)
      VStack(alignment:.leading,spacing:1){Text(r["name"].str ?? "—").font(.system(size:14)).lineLimit(1)
       Text(r["code"].str ?? "").font(.system(size:11)).foregroundStyle(DS.muted(scheme))}
@@ -60,7 +60,7 @@ struct MarketView: View {
  }
 }
 struct KlineSheet:View{
- let item:JSONValue;@State private var bars:[JSONValue]=[];@State private var period="day"
+ let item:JSONValue;@State private var bars: [JSONValue] = []; @State private var period = "day"
  var body:some View{NavigationStack{ScrollView{VStack(alignment:.leading,spacing:12){
   HStack{Text(item["price"].num.map{String(format:"%.2f",$0)} ?? "—").font(.system(size:28,weight:.semibold).monospacedDigit())
    Text(pctText(item["pct"].num)).foregroundStyle(pctColor(item["pct"].num));Spacer()}
