@@ -125,7 +125,6 @@ struct ArticleSheet: View {
             .navigationTitle("原文")
             .navigationBarTitleDisplayMode(.inline)
             .presentationDragIndicator(.visible)
-        }
     }
     private func save() async {
         let body: [String: Any] = ["content": note, "kind": "mark",
