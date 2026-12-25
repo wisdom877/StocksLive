@@ -65,12 +65,12 @@ jobs:
       - name: 构建 iPhone ipa
         env:
           BUILD_NUMBER: ${{ env.BUILD_NO }}
-        run: ./build-ipa.sh StocksLive
+        run: bash ./build-ipa.sh StocksLive
 
       - name: 构建 iPad HD ipa
         env:
           BUILD_NUMBER: ${{ env.BUILD_NO }}
-        run: ./build-ipa.sh StocksLiveHD
+        run: bash ./build-ipa.sh StocksLiveHD
 
       - name: 生成发布清单
         env:
