@@ -7,7 +7,7 @@
 ## 一、老大手动步骤（Apple 开发者后台，约 10 分钟）
 
 1. 打开 https://developer.apple.com/account → Certificates, Identifiers & Profiles
-   → Identifiers，选 `com.example.stocks`（iPad HD 版 `com.example.stocks.hd` 同样做一遍）。
+   → Identifiers，选 `top.wisdomhqq.stocks`（iPad HD 版 `top.wisdomhqq.stocks.hd` 同样做一遍）。
 2. 勾选 **Push Notifications** capability，Save。
    （如果提示要重新生成 provisioning profile，选确认；Xcode 自动签名会自己更新。）
 3. 建 .p8 密钥：左侧 Keys → ＋ → 名字随便（如 `StocksLive APNs`）
@@ -65,7 +65,7 @@
 export APNS_TEAM_ID=你的TeamID
 export APNS_KEY_ID=你的KeyID
 export APNS_KEY_PATH=/etc/stockslive/AuthKey_XXXXXXXXXX.p8
-export APNS_BUNDLE_ID=com.example.stocks
+export APNS_BUNDLE_ID=top.wisdomhqq.stocks
 pip install 'PyJWT[crypto]' 'httpx[http2]'   # 没有 httpx 时脚本回退系统 curl
 ```
 

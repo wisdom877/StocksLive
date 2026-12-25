@@ -4,7 +4,7 @@ import Foundation
 ///
 /// App 侧（MarketStore / WorkStore）在数据加载成功后各写自己那一半字段，
 /// Widget 扩展只读。两边靠 App Group 的 UserDefaults 共享：
-/// suite `group.com.example.stocks`，key `widget.snapshot`，值是 JSON Data。
+/// suite `group.top.wisdomhqq.stocks`，key `widget.snapshot`，值是 JSON Data。
 /// 日期统一 ISO8601 字符串，字段名即 JSON key，外部（快捷指令）按此容错解析，
 /// 改字段名等于改协议，不要随意动。
 ///
@@ -75,7 +75,7 @@ struct WidgetSnapshot: Codable, Equatable {
 
     // MARK: - App Group 存取
 
-    static let suiteName = "group.com.example.stocks"
+    static var suiteName: String { WidgetWorkAPI.suiteName }
     static let storageKey = "widget.snapshot"
 
     /// App Group 没配好时 suite 可能为 nil；退回 standard 至少 App 内自洽，

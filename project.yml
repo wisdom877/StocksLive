@@ -1,7 +1,7 @@
 name: StocksLive
 
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: top.wisdomhqq
   deploymentTarget:
     iOS: "18.0"
   createIntermediateGroups: true
@@ -28,7 +28,7 @@ targets:
       - path: Native
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks
+        PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks
         PRODUCT_NAME: StocksLive
         INFOPLIST_FILE: App/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/StocksLive.entitlements
@@ -61,7 +61,7 @@ targets:
       - path: Native
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.hd
+        PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks.hd
         PRODUCT_NAME: StocksLiveHD
         INFOPLIST_FILE: HD/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/StocksLive.entitlements
@@ -86,7 +86,7 @@ targets:
       - path: Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.DndLiveWidget
+        PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks.DndLiveWidget
         PRODUCT_NAME: DndLiveWidget
         INFOPLIST_FILE: Widget/Info.plist
         CODE_SIGN_ENTITLEMENTS: Widget/DndLiveWidget.entitlements

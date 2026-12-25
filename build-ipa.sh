@@ -87,6 +87,23 @@ PLIST="$BUNDLE/Info.plist"
 "$PB" -c "Add :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconFiles:2 string AppIcon60x60" "$PLIST" 2>/dev/null || true
 echo "包内图标："; ls "$BUNDLE" | grep -i icon
 
+# ad-hoc 签名把 entitlements 写进 Mach-O：CODE_SIGNING_ALLOWED=NO 的产物
+# 没有 entitlements blob，重签工具（AltStore/SideStore）读不到 App Group
+# 能力声明，就不会给 app 与扩展配共享容器，小组件永远没数据。
+# 先签扩展（各自 entitlements），再签主 app（不加 --deep，免得覆盖扩展的）。
+for appex in "$BUNDLE"/PlugIns/*.appex; do
+  [ -d "$appex" ] || continue
+  codesign --force --sign - --entitlements Widget/DndLiveWidget.entitlements "$appex"
+done
+codesign --force --sign - --entitlements App/StocksLive.entitlements "$BUNDLE"
+for target in "$BUNDLE" "$BUNDLE"/PlugIns/*.appex; do
+  [ -d "$target" ] || continue
+  if ! codesign -d --entitlements - "$target" 2>/dev/null | grep -q "group.top.wisdomhqq.stocks"; then
+    echo "entitlements 缺失 App Group：$target" >&2; exit 1
+  fi
+done
+echo "entitlements 已写入（App Group group.top.wisdomhqq.stocks）"
+
 cd build
 ditto -c -k --sequesterRsrc --keepParent Payload "$OUT.ipa"
 cd ..

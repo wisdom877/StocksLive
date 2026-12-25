@@ -16,8 +16,8 @@ open .                          # 先改 bundle id，见下
 **签名前必须改 bundle id**：`project.yml` 里两处
 
 ```yaml
-PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks              # App
-PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.DndLiveWidget # 扩展，必须是 App id + 后缀
+PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks              # App
+PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks.DndLiveWidget # 扩展，必须是 App id + 后缀
 ```
 
 改成你证书/描述文件里那个 App ID。扩展的 id 不能和 App 相同，也不能缺这一段，否则自签后锁屏卡片不出现。

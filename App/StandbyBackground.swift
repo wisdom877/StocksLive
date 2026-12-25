@@ -15,7 +15,7 @@ import Foundation
 /// （进后台播静音循环保活），给「本地通知不够用、必须让网页定时器跑」的场景兜底。
 ///
 /// ⚠️ 集成方需补（本文件不改 Info.plist / AppDelegate）：
-///   - Info.plist 加 BGTaskSchedulerPermittedIdentifiers = ["com.example.stocks.standby-refresh"]，
+///   - Info.plist 加 BGTaskSchedulerPermittedIdentifiers = ["top.wisdomhqq.stocks.standby-refresh"]，
 ///     并给 UIBackgroundModes 加 "fetch"；没声明就 register 会直接崩，所以下面先查 plist 再注册；
 ///   - registerIfPossible() 最好在 AppDelegate 的 didFinishLaunching 返回前调用
 ///     （系统要求 handler 在启动结束前注册完）；现在 WebViewController.viewDidLoad 里也会调，
@@ -23,7 +23,7 @@ import Foundation
 final class StandbyBackground {
     static let shared = StandbyBackground()
 
-    static let refreshIdentifier = "com.example.stocks.standby-refresh"
+    static let refreshIdentifier = "top.wisdomhqq.stocks.standby-refresh"
     static let keepAliveAudioKey = "standby.keepAliveAudio"
 
     /// 旧静音保活是否启用（默认关）。WebViewController.syncStandbyPlayer 据此决定

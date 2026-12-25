@@ -55,7 +55,7 @@ struct EnterStandbyIntent: AppIntent {
 // MARK: - 查持仓（读 App Group 快照，不拉起 App）
 
 /// 快照约定（与小组件/另一路并行开发共享）：
-/// App Group suite "group.com.example.stocks"，key "widget.snapshot"，
+/// App Group suite "group.top.wisdomhqq.stocks"，key "widget.snapshot"，
 /// 值为 JSON（Data 或 String 均可），字段：
 /// holdPct（持仓盈亏 %）、indexName、indexPrice、indexPct、nextTitle（下一条提醒标题）。
 /// 数字字段可能是 Double 也可能是 String，这里全部容错解析，缺哪个就不报哪个。
@@ -95,7 +95,7 @@ struct CheckHoldingsIntent: AppIntent {
     }
 
     private static func loadSnapshot() -> [String: Any]? {
-        guard let defaults = UserDefaults(suiteName: "group.com.example.stocks") else { return nil }
+        guard let defaults = WidgetWorkAPI.groupDefaults else { return nil }
         let raw = defaults.object(forKey: "widget.snapshot")
         let data: Data?
         switch raw {

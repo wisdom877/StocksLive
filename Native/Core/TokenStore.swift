@@ -3,7 +3,7 @@ import Security
 
 /// 会话令牌存 Keychain：App 重装前一直在，比 cookie 可靠。
 enum TokenStore {
-    private static let service = "com.example.stocks.session"
+    private static let service = "top.wisdomhqq.stocks.session"
     private static let account = "token"
 
     static func read() -> String? {

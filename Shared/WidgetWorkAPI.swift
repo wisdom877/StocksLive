@@ -6,7 +6,7 @@ import Foundation
 /// 不碰 UIKit / WidgetKit / WebKit。两边共用的约定集中放这里，避免 key 和
 /// 端点在小组件与 App 两处各写一份、日后改一处漏一处：
 ///
-/// - App Group suite `group.com.example.stocks`
+/// - App Group suite `group.top.wisdomhqq.stocks`
 /// - 设备 token key `widget.deviceToken`（值是服务端发的 `dt.` token）
 /// - 工作页数据缓存 key `widget.workCache`（原始 JSON Data）+ `widget.workCacheAt`（epoch 秒）
 /// - 接口基址 `https://api.wisdomhqq.top/stocks/api/v1`
@@ -18,7 +18,21 @@ import Foundation
 /// code 取 code / pair_code / pairCode，token 取 token / device_token /
 /// deviceToken / dt，顶层没有就再看一层 data 子对象。
 enum WidgetWorkAPI {
-    static let suiteName = "group.com.example.stocks"
+    /// 正式 App Group（开发者后台注册、两个 App ID 都勾选的那个）。
+    static let declaredSuiteName = "group.top.wisdomhqq.stocks"
+
+    /// 实际生效的共享 suite。正规签名（开发者证书 + 描述文件带 App Group）
+    /// 就是 declaredSuiteName；AltStore/SideStore 重签时会把 group 重映射为
+    /// `<declared>.<TEAMID>` 并把实际授予的 id 写进 app 与每个 appex 的
+    /// Info.plist `ALTAppGroups`，运行时优先读它——写死 declared 的话
+    /// 重签后 app 与扩展各写各的容器，小组件永远没数据（b3-b5 的真因之一）。
+    static var suiteName: String {
+        if let granted = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = granted.first(where: { !$0.isEmpty }) {
+            return first
+        }
+        return declaredSuiteName
+    }
     static let tokenKey = "widget.deviceToken"
     static let cacheKey = "widget.workCache"
     static let cacheAtKey = "widget.workCacheAt"

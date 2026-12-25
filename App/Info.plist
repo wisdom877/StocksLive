@@ -51,7 +51,7 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.example.stocks.standby-refresh</string>
+		<string>top.wisdomhqq.stocks.standby-refresh</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>
@@ -75,7 +75,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.example.stocks</string>
+			<string>top.wisdomhqq.stocks</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>stockslive</string>

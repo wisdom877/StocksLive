@@ -19,7 +19,7 @@ import UserNotifications
 ///
 /// token 上报：POST https://api.wisdomhqq.top/stocks/api/v1/push/token
 /// body {"token","platform":"ios","bundleId","environment"}，Bearer 取 Keychain
-/// （service com.example.stocks.session / account token，与 TokenStore 一致）。
+/// （service top.wisdomhqq.stocks.session / account token，与 TokenStore 一致）。
 /// 服务端该接口需另行实现（按 token upsert）；失败只置待重试标记，下次 start() 再试。
 final class PushManager {
     static let shared = PushManager()
@@ -108,7 +108,7 @@ final class PushManager {
         let body: [String: Any] = [
             "token": hex,
             "platform": "ios",
-            "bundleId": Bundle.main.bundleIdentifier ?? "com.example.stocks",
+            "bundleId": Bundle.main.bundleIdentifier ?? "top.wisdomhqq.stocks",
             "environment": environment,
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -130,7 +130,7 @@ final class PushManager {
     private static func readSessionToken() -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "com.example.stocks.session",
+            kSecAttrService as String: "top.wisdomhqq.stocks.session",
             kSecAttrAccount as String: "token",
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,

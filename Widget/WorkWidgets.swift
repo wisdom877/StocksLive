@@ -1,6 +1,5 @@
 import WidgetKit
 import SwiftUI
-import AppIntents
 
 // MARK: - 工作页小组件（安排 / 专注 / 班表）
 //
@@ -9,13 +8,7 @@ import AppIntents
 // AI 助手创建输入（stockslive://ai）；点主体进工作页对应 tab
 // （stockslive://work?tab=sch|focus|shift）。
 //
-// token 三通道，按顺序解析：
-//   1. App Group 的 widget.deviceToken —— App 打开时自动配对写入，零配置主通道；
-//   2. 小组件自己 UserDefaults.standard 的 token —— 手填配对码换来的存这里；
-//   3. 配置参数 pairCode（长按小组件 → 编辑手填）调 redeem 换 token。
-// 拉取成功把原始 JSON 缓存进 group + 自己 defaults；失败用缓存并标更新时间；
-// 无 token 无缓存显示「打开日刊自动同步」+ AI 按钮，不做死占位。
-//
+// token 来自 App Group 共享容器：主 App 登录后自动配对写入，扩展直接读，免填码。
 // 刷新：15 分钟一刷；专注结束 / 开始、下一安排时刻前另加 entry 让状态准时翻面，
 // 倒计时本身交给 Text(timerInterval:) 由系统逐秒走。
 // 配色中性黑白灰（浅白 / 深近黑），蓝 #0071e3 只给 AI 按钮和强调。
@@ -98,16 +91,6 @@ struct WorkPayload: Codable {
     }
 }
 
-// MARK: - 配置（可选配对码，手填兜底）
-
-struct WorkWidgetIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "日刊小组件"
-    static var description = IntentDescription("一般不用填：打开一次日刊 App 登录后会自动配对同步。仍无数据时，可在日刊「设置 → 设备与推送」生成配对码填到这里。")
-
-    @Parameter(title: "配对码（可选）", default: "")
-    var pairCode: String
-}
-
 // MARK: - 时间线
 
 struct WorkEntry: TimelineEntry {
@@ -121,24 +104,27 @@ struct WorkEntry: TimelineEntry {
     var notice: String? = nil
 }
 
-struct WorkProvider: AppIntentTimelineProvider {
+struct WorkProvider: TimelineProvider {
     typealias Entry = WorkEntry
-    typealias Intent = WorkWidgetIntent
 
     func placeholder(in context: Context) -> WorkEntry {
         WorkLoader.cachedEntry()
     }
 
-    func snapshot(for configuration: WorkWidgetIntent, in context: Context) async -> WorkEntry {
+    func getSnapshot(in context: Context, completion: @escaping (WorkEntry) -> Void) {
         // 画廊预览只读缓存，不联网等结果；没缓存就如实显示同步引导
-        WorkLoader.cachedEntry()
+        completion(WorkLoader.cachedEntry())
     }
 
-    func timeline(for configuration: WorkWidgetIntent, in context: Context) async -> Timeline<WorkEntry> {
+    func getTimeline(in context: Context, completion: @escaping (Timeline<WorkEntry>) -> Void) {
+        Task { completion(await timeline()) }
+    }
+
+    private func timeline() async -> Timeline<WorkEntry> {
         // 直接等 load 完成：之前的 4 秒竞速会 cancelAll 掐死正在飞的
         // redeem 请求（服务器实测扩展 redeem 从未到达、配对码未被消耗）。
         // 单请求 5 秒超时封顶，redeem+拉数据最坏约 10 秒，timeline 时限内。
-        let entry = await WorkLoader.load(pairCode: configuration.pairCode)
+        let entry = await WorkLoader.load()
         let now = entry.date
 
         // 状态翻面时刻：专注结束 / 开始、下一安排到点。各加一个 entry，
@@ -182,10 +168,7 @@ struct WorkProvider: AppIntentTimelineProvider {
 // MARK: - 数据加载（token 三通道 + 缓存）
 
 enum WorkLoader {
-    /// 上次成功 redeem 用的配对码，避免每次刷新都拿同一个（多半一次性的）码去换
-    private static let pairCodeUsedKey = "widget.pairCodeUsed"
-
-    static func load(pairCode rawCode: String?) async -> WorkEntry {
+    static func load() async -> WorkEntry {
         let now = Date()
         let group = WidgetWorkAPI.groupDefaults
         let own = UserDefaults.standard
@@ -197,50 +180,26 @@ enum WorkLoader {
             return WorkEntry(date: now, payload: payload, updatedAt: cache.at, stale: false)
         }
 
-        let code = rawCode?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let usableCode = (code?.isEmpty == false) ? code : nil
-        let usedCode = own.string(forKey: pairCodeUsedKey)
+        // token 只来自 App Group：主 App 打开登录后自动配对写入共享容器，
+        // 扩展直接读——正规厂商逻辑，用户不需要填任何码。
+        let token = nonEmpty(group?.string(forKey: WidgetWorkAPI.tokenKey))
+            ?? nonEmpty(own.string(forKey: WidgetWorkAPI.tokenKey))
 
-        var token: String?
         var notice: String?
-        // 手填了新配对码 = 老大明确要重新配对，优先换，换不到再退回已有 token
-        if let usableCode, usableCode != usedCode {
-            token = await redeemAndStore(code: usableCode, group: group, own: own)
-            if token == nil {
-                notice = "配对码兑换失败：可能已过期或网络不通，重新生成一个再填"
-            }
-        }
-        if token == nil {
-            token = nonEmpty(group?.string(forKey: WidgetWorkAPI.tokenKey))
-                ?? nonEmpty(own.string(forKey: WidgetWorkAPI.tokenKey))
-        }
-        // 没有任何 token 但填过码（比如 token 被清过）：再拿码换一次
-        if token == nil, let usableCode {
-            token = await redeemAndStore(code: usableCode, group: group, own: own)
-        }
-
         if let token {
             switch await fetch(token: token, group: group, own: own) {
             case .fresh(let payload):
                 return WorkEntry(date: now, payload: payload, updatedAt: now, stale: false)
             case .unauthorized:
-                // token 已失效：清掉它（App 下次打开会自动重新配对），
-                // 手里有配对码就当场再换一个重试一次
                 if own.string(forKey: WidgetWorkAPI.tokenKey) == token {
                     own.removeObject(forKey: WidgetWorkAPI.tokenKey)
                 }
                 if group?.string(forKey: WidgetWorkAPI.tokenKey) == token {
                     group?.removeObject(forKey: WidgetWorkAPI.tokenKey)
                 }
-                if let usableCode,
-                   let renewed = await redeemAndStore(code: usableCode, group: group, own: own) {
-                    let retry = await fetch(token: renewed, group: group, own: own)
-                    if case .fresh(let payload) = retry {
-                        return WorkEntry(date: now, payload: payload, updatedAt: now, stale: false)
-                    }
-                }
+                notice = "同步已失效，打开一次日刊会自动重新同步"
             case .failed:
-                if notice == nil { notice = "拉数据失败：网络不通，稍后自动重试" }
+                notice = "拉数据失败：网络不通，稍后自动重试"
             }
         }
 
@@ -282,16 +241,6 @@ enum WorkLoader {
         return .fresh(payload)
     }
 
-    private static func redeemAndStore(code: String, group: UserDefaults?,
-                                       own: UserDefaults) async -> String? {
-        guard let token = await WidgetWorkAPI.redeem(code: code, deviceName: "小组件")
-        else { return nil }
-        own.set(token, forKey: WidgetWorkAPI.tokenKey)
-        own.set(code, forKey: pairCodeUsedKey)
-        // 顺手写进 group：三个小组件共用，一处填码全部通；App 也能读到
-        group?.set(token, forKey: WidgetWorkAPI.tokenKey)
-        return token
-    }
 
     private static func bestCache(group: UserDefaults?, own: UserDefaults)
         -> (data: Data, at: Date)? {
@@ -314,19 +263,19 @@ enum WorkLoader {
 
 struct ScheduleWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "com.example.stocks.work.schedule",
+        StaticConfiguration(kind: "top.wisdomhqq.stocks.work.schedule",
                                provider: WorkProvider()) { entry in
             ScheduleWidgetView(entry: entry)
         }
         .configurationDisplayName("日刊 · 安排")
-        .description("今日待办与下一项，右上角 AI 快速创建。")
+        .description("今日待办与下一项，右上角 AI 快速创建。打开日刊登录后自动同步。")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
 
 struct FocusWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "com.example.stocks.work.focus",
+        StaticConfiguration(kind: "top.wisdomhqq.stocks.work.focus",
                                provider: WorkProvider()) { entry in
             FocusWidgetView(entry: entry)
         }
@@ -338,7 +287,7 @@ struct FocusWidget: Widget {
 
 struct ShiftWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "com.example.stocks.work.shift",
+        StaticConfiguration(kind: "top.wisdomhqq.stocks.work.shift",
                                provider: WorkProvider()) { entry in
             ShiftWidgetView(entry: entry)
         }
@@ -411,9 +360,7 @@ private struct WorkNoDataView: View {
                 .font(.headline)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-            Text(notice ?? (family == .systemMedium
-                 ? "打开一次 App 登录后自动配对；或长按小组件 → 编辑，填配对码"
-                 : "打开一次 App，登录后自动配对"))
+            Text(notice ?? "打开一次日刊，登录后自动同步")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)

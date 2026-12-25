@@ -47,7 +47,7 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.example.stocks.standby-refresh</string>
+		<string>top.wisdomhqq.stocks.standby-refresh</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

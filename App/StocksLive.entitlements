@@ -9,7 +9,7 @@
 	<!-- F1/F2 桌面与锁屏小组件共享数据：开发者后台需给 App ID 开 App Groups 并建此 group -->
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.example.stocks</string>
+		<string>group.top.wisdomhqq.stocks</string>
 	</array>
 	<!-- F7 APNs：拿到推送证书并在后台开 Push Notifications 后取消注释（见 docs/APNS-SETUP.md）
 	<key>aps-environment</key>

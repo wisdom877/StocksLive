@@ -329,8 +329,8 @@ CURRENT_PROJECT_VERSION: "1"      # 构建号，从 1 重新开始
 Bundle ID：
 
 ```yaml
-PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks
-PRODUCT_BUNDLE_IDENTIFIER: com.example.stocks.DndLiveWidget
+PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks
+PRODUCT_BUNDLE_IDENTIFIER: top.wisdomhqq.stocks.DndLiveWidget
 ```
 
 扩展 ID 必须是 App ID + 后缀。自签前改成自己描述文件对应的 App ID。
