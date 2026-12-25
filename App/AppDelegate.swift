@@ -53,7 +53,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         let window = UIWindow(frame: UIScreen.main.bounds)
         // 纯原生一期：默认保留 Web 壳（设计功能完全保留），
         // UserDefaults native.enabled=true 时进原生根视图，二期验收后切换默认。
-        UserDefaults.standard.register(defaults: ["native.enabled": true])
+        UserDefaults.standard.register(defaults: ["native.enabled": false])
         if UserDefaults.standard.bool(forKey: "native.enabled") {
             window.rootViewController = UIHostingController(rootView: NativeRootView())
             window.backgroundColor = .systemBackground

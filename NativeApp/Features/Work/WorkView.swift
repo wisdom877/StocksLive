@@ -10,23 +10,17 @@ struct WorkView: View {
     @State private var busy = false
 
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    Picker("工作", selection: $segment) {
-                        Text("安排").tag(0); Text("专注").tag(1); Text("班表").tag(2)
-                    }.pickerStyle(.segmented)
+                    WebSeg(items:["安排","专注","班表"], sel:$segment)
                     aiCard
                     if segment == 0 { arrange }
                     else if segment == 1 { focus }
                     else { shift }
-                }.padding(16)
+                }.padding(.horizontal,16).padding(.top,4)
             }
-            .background(DS.background(scheme))
-            .navigationTitle("工作")
             .refreshable { await load() }
             .task { await load() }
-        }
     }
     private var aiCard: some View {
         GlassCard { VStack(alignment: .leading, spacing: 8) {

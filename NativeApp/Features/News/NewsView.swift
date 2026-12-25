@@ -9,21 +9,15 @@ struct NewsView: View {
     @State private var selected: IdentifiedJSON?
 
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    Picker("新闻", selection: $segment) {
-                        Text("总结").tag(0); Text("资讯").tag(1)
-                    }.pickerStyle(.segmented)
+                    WebSeg(items:["总结","资讯"], sel:$segment)
                     if segment == 0 { digestCard } else { feedList }
-                }.padding(16)
+                }.padding(.horizontal,16).padding(.top,4)
             }
-            .background(DS.background(scheme))
-            .navigationTitle("新闻")
             .refreshable { await load() }
             .task { await load() }
             .sheet(item: $selected) { item in ArticleSheet(item: item.value) }
-        }
     }
     private var digestCard: some View {
         let blocks = digest.firstArray(["blocks", "sections", "items"])
@@ -95,7 +89,6 @@ struct ArticleSheet: View {
     @State private var note = ""
     @State private var saved = false
     var body: some View {
-        NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(item["title"].str ?? "新闻原文")

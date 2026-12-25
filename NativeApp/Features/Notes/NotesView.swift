@@ -14,9 +14,7 @@ struct NotesView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
-                    Picker("笔记", selection: $segment) {
-                        ForEach(0..<3, id: \.self) { Text(kinds[$0].0).tag($0) }
-                    }.pickerStyle(.segmented)
+                    WebSeg(items:["记录","分析","批注"], sel:$segment)
                     summaryCard
                     inputCard
                     ForEach(Array(filtered.enumerated()), id: \.offset) { _, it in
@@ -42,7 +40,7 @@ struct NotesView: View {
                 }.padding(16)
             }
             .background(DS.background(scheme))
-            .navigationTitle("笔记")
+            .navigationTitle("记录").navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }
             .task { await load() }
             .onChange(of: segment) { Task { await load() } }
