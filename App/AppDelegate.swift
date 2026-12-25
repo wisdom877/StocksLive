@@ -110,6 +110,32 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         completionHandler()
     }
 
+    /// 小组件深链 stockslive://ai（AI 助手创建输入）/ stockslive://work?tab=sch|focus|shift
+    /// （工作页对应 tab）。冷启动时 web 已建好但页面没加载完，WebViewController
+    /// 内部存 pending、didFinish 后执行。
+    func application(_ app: UIApplication,
+                     open url: URL,
+                     options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        guard url.scheme?.lowercased() == "stockslive" else { return false }
+        #if !NATIVE_UI
+        guard let w = self.web else { return false }
+        switch url.host?.lowercased() {
+        case "ai":
+            w.openDeepLink(.ai)
+            return true
+        case "work":
+            let tab = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "tab" })?.value ?? "sch"
+            w.openDeepLink(.work(tab))
+            return true
+        default:
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
     // F7 APNs 回调转发（PushManager 内部存 token 并上报服务端）
     func application(_ application: UIApplication,
                      didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

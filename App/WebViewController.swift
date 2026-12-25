@@ -34,6 +34,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     private var pendingAlarmID: String?
     private var alarmRetry: DispatchWorkItem?
     private var alarmAttempt = 0
+    /// 小组件深链（stockslive://ai / stockslive://work?tab=…）：页面没就绪先存着，
+    /// didFinish 后执行，和提醒 id 同一套 pending + 重试打法
+    private var pendingDeepLink: DeepLink?
+    private var deepLinkRetry: DispatchWorkItem?
+    private var deepLinkAttempt = 0
+    private var deepLinkAt: Date?
     private var failedURL = URL(string: "https://api.wisdomhqq.top/stocks/")!
     /// 网络状态监视：断网时给一句人话，网络恢复立刻把页面拉回来（原来只有一张报错卡，用户得自己点重试）
     private let netMonitor = NWPathMonitor()
@@ -190,6 +196,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         }
         wentBackground = false
         sendForeground()
+        WidgetProvisioner.kick()   // 回前台顺手给小组件配对 / 刷缓存（内部节流）
         guard errorShown else { return }
         autoRetry = 0
         triedFallback = false
@@ -372,6 +379,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         BridgeQueue.shared.markReady()   // O6：页面就绪，补发排队中的健康/心率/音乐/电量等最新状态
         pushSafeArea()
         pushPendingAlarm()
+        pushPendingDeepLink()   // 小组件深链：页面就绪了再执行，别打进加载中的页面
+        WidgetProvisioner.kick()   // 登录态下自动给小组件配对 / 刷缓存（内部节流）
         autoRetry = 0
         webView.isHidden = false       // 内容先亮出来，让启动层在它上面淡出，是交叉溶解不是切
         boot?.finish()
@@ -383,7 +392,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             // 没在加载、App 在前台、没进失败态才刷；刷新失败走原有 fallback/重试逻辑。
             cacheFirstFramePending = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                // 刚从小组件深链进来（AI / 工作页 tab）就别静默刷新，
+                // reload 会把刚打开的 AI 面板 / 切好的 tab 冲掉
+                let deepLinkFresh = self?.deepLinkAt
+                    .map { Date().timeIntervalSince($0) < 5 } ?? false
                 guard let self, !self.errorShown, !self.standbyOn, self.netUp,
+                      !deepLinkFresh, self.pendingDeepLink == nil,
                       !self.webView.isLoading, self.webView.url == self.homeURL,
                       UIApplication.shared.applicationState == .active else { return }
                 BridgeQueue.shared.markNotReady()
@@ -1078,6 +1092,68 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
                 let delay = min(1.0, 0.25 + Double(self.alarmAttempt) * 0.15)
                 let task = DispatchWorkItem { [weak self] in self?.pushPendingAlarm() }
                 self.alarmRetry = task
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
+            }
+        }
+    }
+
+    // MARK: - 小组件深链（stockslive://）
+
+    /// ai = 打开工作页 AI 助手创建输入；work = 切工作页对应 pane（sch/focus/shift）
+    enum DeepLink: Equatable {
+        case ai
+        case work(String)
+    }
+
+    /// AppDelegate 收到 stockslive:// 深链后转到这里。
+    /// 页面可能还没加载完（冷启动点小组件），先存 pending，didFinish 后执行，
+    /// 和 deliverAlarm 同一套路。
+    func openDeepLink(_ link: DeepLink) {
+        pendingDeepLink = link
+        deepLinkAttempt = 0
+        deepLinkAt = Date()
+        pushPendingDeepLink()
+    }
+
+    /// 只认网页明确回了 true 才算送达（ensureLazy / setView 已注册）；
+    /// 没就绪就隔几百毫秒重试，冷启动加载慢也等得起。
+    /// JS 全局函数：setView / ensureLazy 在 app-base，wkSetPane / openWorkAi
+    /// 在懒加载的 app-work，所以先 ensureLazy(["work"]) 再切页调函数；
+    /// openWorkAi 自带聚焦输入框。
+    private func pushPendingDeepLink() {
+        guard let link = pendingDeepLink, let webView = self.webView else { return }
+        deepLinkRetry?.cancel()
+        let action: String
+        switch link {
+        case .ai:
+            action = "if (typeof openWorkAi === \"function\") openWorkAi();"
+        case .work(let rawTab):
+            // tab 只认白名单，拼进 JS 前先洗干净
+            let tab = ["sch", "focus", "shift"].contains(rawTab) ? rawTab : "sch"
+            action = "if (typeof wkSetPane === \"function\") wkSetPane(\"\(tab)\");"
+        }
+        let js = """
+        (function () {
+          try {
+            if (typeof ensureLazy !== "function" || typeof setView !== "function") return false;
+            ensureLazy(["work"]).then(function () { setView("work"); \(action) });
+            return true;
+          } catch (e) { return false; }
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self = self, self.pendingDeepLink == link else { return }
+                if error == nil, let ok = result as? Bool, ok {
+                    self.pendingDeepLink = nil
+                    self.deepLinkAttempt = 0
+                    return
+                }
+                guard self.deepLinkAttempt < 60 else { return }
+                self.deepLinkAttempt += 1
+                let delay = min(1.0, 0.25 + Double(self.deepLinkAttempt) * 0.15)
+                let task = DispatchWorkItem { [weak self] in self?.pushPendingDeepLink() }
+                self.deepLinkRetry = task
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: task)
             }
         }

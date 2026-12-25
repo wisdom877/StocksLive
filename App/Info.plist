@@ -70,5 +70,17 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<!-- 小组件深链：stockslive://ai 打开 AI 助手，stockslive://work?tab=sch|focus|shift 切工作页 tab -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.example.stocks</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>stockslive</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
