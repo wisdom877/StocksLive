@@ -123,6 +123,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         case "ai":
             w.openDeepLink(.ai)
             return true
+        case "market":
+            w.openDeepLink(.market)
+            return true
         case "work":
             let tab = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "tab" })?.value ?? "sch"

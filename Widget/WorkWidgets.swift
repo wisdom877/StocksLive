@@ -60,6 +60,18 @@ struct WorkPayload: Codable {
         var today: Day?
         var active: Active?
         var next: Next?
+        var week: [WeekDay]?
+
+        struct WeekDay: Codable {
+            var day: String?
+            var name: String?
+            var short: String?
+            var start: String?
+            var end: String?
+            var kind: String?
+            var rest: Bool?
+            var is_today: Bool?
+        }
 
         struct Day: Codable {
             var name: String?
@@ -299,16 +311,16 @@ struct ShiftWidget: Widget {
 
 // MARK: - 通用视图件
 
-private let workAccent = Color(red: 0, green: 113.0 / 255.0, blue: 227.0 / 255.0) // #0071e3
+let workAccent = Color(red: 0, green: 113.0 / 255.0, blue: 227.0 / 255.0) // #0071e3
 
-private func workBackground(_ colorScheme: ColorScheme) -> Color {
+func workBackground(_ colorScheme: ColorScheme) -> Color {
     // 中性底：浅色纯白、深色近黑，文字走 primary/secondary 自动适配
     colorScheme == .dark ? Color(red: 0.05, green: 0.05, blue: 0.06) : .white
 }
 
 /// 右上角 AI 快捷按钮：点开 App 直达 AI 助手创建输入。
 /// Link 在小组件里优先于整块的 widgetURL，主体点击仍进对应 tab。
-private struct AIButton: View {
+struct AIButton: View {
     var body: some View {
         Link(destination: URL(string: "stockslive://ai")!) {
             HStack(spacing: 3) {
@@ -326,7 +338,7 @@ private struct AIButton: View {
 }
 
 /// 小组件顶栏：图标 + 标题，右边 AI 按钮
-private struct WorkHeader: View {
+struct WorkHeader: View {
     let title: String
     let icon: String
 
@@ -346,7 +358,7 @@ private struct WorkHeader: View {
 }
 
 /// 无 token 无缓存时的同步引导（带 AI 按钮，不是死占位）
-private struct WorkNoDataView: View {
+struct WorkNoDataView: View {
     @Environment(\.widgetFamily) private var family
     let title: String
     let icon: String
@@ -371,7 +383,7 @@ private struct WorkNoDataView: View {
 }
 
 /// 用缓存时标的更新时间；数据新鲜时不占地方
-private struct StaleNote: View {
+struct StaleNote: View {
     let entry: WorkEntry
 
     var body: some View {

@@ -312,6 +312,12 @@ struct DndLiveWidgetBundle: WidgetBundle {
         ScheduleWidget()
         FocusWidget()
         ShiftWidget()
+        TodayWidget()
+        FocusLockWidget()
+        NextWidget()
+        MarketWidget()
+        AIWidget()
+        WeekShiftWidget()
     }
 }
 

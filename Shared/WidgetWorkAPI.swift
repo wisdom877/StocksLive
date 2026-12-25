@@ -130,6 +130,12 @@ enum WidgetWorkAPI {
                       token: token, cookie: nil, json: nil)
     }
 
+    /// 拉行情速览（指数 + 自选涨跌），token 与工作页共用。
+    static func fetchMarket(token: String) async -> Response? {
+        await request(path: "/widget/market", method: "GET",
+                      token: token, cookie: nil, json: nil)
+    }
+
     /// 用配对码换 dt token。配对码多半一次性，换成功后调用方要把 token 存下来，
     /// 不要每次刷新都拿同一个码去换。
     static func redeem(code: String, deviceName: String) async -> String? {

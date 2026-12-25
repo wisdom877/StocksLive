@@ -1103,6 +1103,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
     enum DeepLink: Equatable {
         case ai
         case work(String)
+        case market
     }
 
     /// AppDelegate 收到 stockslive:// 深链后转到这里。
@@ -1127,20 +1128,35 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         switch link {
         case .ai:
             action = "if (typeof openWorkAi === \"function\") openWorkAi();"
+        case .market:
+            action = ""
         case .work(let rawTab):
             // tab 只认白名单，拼进 JS 前先洗干净
             let tab = ["sch", "focus", "shift"].contains(rawTab) ? rawTab : "sch"
             action = "if (typeof wkSetPane === \"function\") wkSetPane(\"\(tab)\");"
         }
-        let js = """
-        (function () {
-          try {
-            if (typeof ensureLazy !== "function" || typeof setView !== "function") return false;
-            ensureLazy(["work"]).then(function () { setView("work"); \(action) });
-            return true;
-          } catch (e) { return false; }
-        })()
-        """
+        let js: String
+        if link == .market {
+            js = """
+            (function () {
+              try {
+                if (typeof setView !== "function") return false;
+                setView("hold");
+                return true;
+              } catch (e) { return false; }
+            })()
+            """
+        } else {
+            js = """
+            (function () {
+              try {
+                if (typeof ensureLazy !== "function" || typeof setView !== "function") return false;
+                ensureLazy(["work"]).then(function () { setView("work"); \(action) });
+                return true;
+              } catch (e) { return false; }
+            })()
+            """
+        }
         webView.evaluateJavaScript(js) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self = self, self.pendingDeepLink == link else { return }
