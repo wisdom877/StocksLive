@@ -1090,11 +1090,14 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
 
     // MARK: - 小组件深链（stockslive://）
 
-    /// ai = 打开工作页 AI 助手创建输入；work = 切工作页对应 pane（sch/focus/shift）
+    /// ai = 打开工作页 AI 助手创建输入；work = 切工作页对应 pane（sch/focus/shift）；
+    /// market = 行情（旧链）；page = 通知深链页名（hold/note/analysis/mark/news/agent/inbox，
+    /// 白名单在 AppDelegate 与下面 JS 两处都洗一遍）
     enum DeepLink: Equatable {
         case ai
         case work(String)
         case market
+        case page(String)
     }
 
     /// AppDelegate 收到 stockslive:// 深链后转到这里。
@@ -1119,7 +1122,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
         switch link {
         case .ai:
             action = "if (typeof openWorkAi === \"function\") openWorkAi();"
-        case .market:
+        case .market, .page:
             action = ""
         case .work(let rawTab):
             // tab 只认白名单，拼进 JS 前先洗干净
@@ -1127,7 +1130,40 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKNavig
             action = "if (typeof wkSetPane === \"function\") wkSetPane(\"\(tab)\");"
         }
         let js: String
-        if link == .market {
+        if case .page(let rawPage) = link {
+            // 页名只认白名单，拼进 JS 前先洗干净；优先调网页的 wkOpenView（与 ?view= 同一套），
+            // 老缓存网页还没有它时走下面的等价兜底（setView/ensureLazy 现有函数）。
+            let page = ["hold", "note", "analysis", "mark", "news", "agent", "inbox"]
+                .contains(rawPage) ? rawPage : "hold"
+            js = """
+            (function () {
+              try {
+                if (typeof setView !== "function") return false;
+                var v = "\(page)";
+                if (typeof window.wkOpenView === "function") return !!window.wkOpenView(v);
+                if (v === "hold") { setView("hold"); return true; }
+                if (v === "agent" || v === "inbox") {
+                  setView("agent");
+                  var ib = document.getElementById("agp-inbox");
+                  var btn = document.getElementById("agp-inbox-btn");
+                  if (ib && btn && ((v === "inbox") === ib.classList.contains("hidden"))) btn.click();
+                  return true;
+                }
+                if (typeof ensureLazy !== "function") return false;
+                if (v === "news") {
+                  ensureLazy(["note", "tag"]).then(function () {
+                    if (typeof openDigestPanel === "function") openDigestPanel();
+                  });
+                  return true;
+                }
+                // note / analysis / mark：记录页三档，先定档再切页
+                if (typeof state !== "undefined" && state) { state.noteKind = v; state.noteTag = ""; }
+                ensureLazy(["note", "tag"]).then(function () { setView("note"); });
+                return true;
+              } catch (e) { return false; }
+            })()
+            """
+        } else if link == .market {
             js = """
             (function () {
               try {

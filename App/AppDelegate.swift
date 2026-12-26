@@ -111,15 +111,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
         completionHandler()
     }
 
-    /// 小组件深链 stockslive://ai（AI 助手创建输入）/ stockslive://work?tab=sch|focus|shift
-    /// （工作页对应 tab）。冷启动时 web 已建好但页面没加载完，WebViewController
+    /// 深链 stockslive://<页>：通知（Bark url）与小组件共用。
+    /// ai=AI 助手创建输入，market=行情（旧链），work?tab=sch|focus|shift=工作页对应 tab，
+    /// hold=行情持仓，note/analysis/mark=记录/分析/批注，news=新闻，
+    /// agent=77 页，inbox=77 收件箱；也认 stockslive://open?view=<页>。
+    /// 页名只认白名单，冷启动时 web 已建好但页面没加载完，WebViewController
     /// 内部存 pending、didFinish 后执行。
     func application(_ app: UIApplication,
                      open url: URL,
                      options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         guard url.scheme?.lowercased() == "stockslive" else { return false }
         guard let w = self.web else { return false }
-        switch url.host?.lowercased() {
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var host = url.host?.lowercased() ?? ""
+        if host == "open" || host == "view" {
+            host = comps?.queryItems?.first(where: { $0.name == "view" })?.value?.lowercased() ?? ""
+        }
+        switch host {
         case "ai":
             w.openDeepLink(.ai)
             return true
@@ -127,9 +135,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, OrientationControll
             w.openDeepLink(.market)
             return true
         case "work":
-            let tab = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "tab" })?.value ?? "sch"
+            let tab = comps?.queryItems?.first(where: { $0.name == "tab" })?.value ?? "sch"
             w.openDeepLink(.work(tab))
+            return true
+        case "hold", "note", "analysis", "mark", "news", "agent", "inbox":
+            w.openDeepLink(.page(host))
             return true
         default:
             return false

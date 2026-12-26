@@ -70,7 +70,7 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
-	<!-- 小组件深链：stockslive://ai 打开 AI 助手，stockslive://work?tab=sch|focus|shift 切工作页 tab -->
+	<!-- 深链（通知/小组件）：stockslive://hold|work|note|analysis|mark|news|agent|inbox 进对应页，ai 打开 AI 助手，work?tab=sch|focus|shift 切工作页 tab -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
