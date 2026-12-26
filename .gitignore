@@ -1,42 +1,68 @@
-# ---- iOS ----
+# ---- 通用：本地配置与系统文件 ----
+.DS_Store
+*.local
+.env
+.env.*
+!.env.example
+!web/.env.example
+*.err
+*.log
+
+# ---- 构建产物包（发布走后端 token 化 /dl/ 或 Actions Artifact，不入库）----
+*.ipa
+*.apk
+*.aab
+*.xcarchive
+*.dSYM/
 build/
 DerivedData/
-*.xcarchive
+
+# ---- iOS / Xcode 本地状态 ----
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+.swiftpm/
+Pods/
+fastlane/report.xml
+fastlane/screenshots/
+
+# ---- 签名材料（永不入库）----
+*.p12
+*.cer
+*.mobileprovision
+*.keystore
+*.jks
+.kspass
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# ---- Node ----
+node_modules/
 
 # ---- Web 运行数据与密钥 ----
 web/data/*
+!web/data/.gitkeep
 !web/data/fund_codes.json
 !web/data/digest_prompt.txt
 !web/data/em_calendar.json
 web/**/*.db
 web/**/*.db-*
-web/**/*.log
 web/**/*.bak*
-web/__pycache__/
-web/**/__pycache__/
-web/.pytest_cache/
-web/.ruff_cache/
-web/static/shots/*.png
+web/static/shots/
+web/static/app/
 
 # ---- 工具与本地配置 ----
-tools/node_modules/
-tools/__pycache__/
 tools/deploy.env
-.env
-*.local
-.DS_Store
+tools/perf_history.jsonl
 
-!web/data/.gitkeep
-
-# 安卓原生工程
+# ---- Android ----
 android-native/build/
 android-native/keystore/
-
-# ---- 安卓手工打包（android/）----
 web/android/build/
-web/android/*.keystore
 web/android/.kspass
-web/android/build/*.apk
-# 构建产物包不入库（发布走后端 token 化 /dl/）
-web/static/*.ipa
-web/static/app/
